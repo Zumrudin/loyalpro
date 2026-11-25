@@ -24,7 +24,7 @@ const schema = {
   name: 'create_booking',
   description: 'СОЗДАТЬ запись клиента в YClients. Вызывать ТОЛЬКО после того, как ' +
     'клиент явно подтвердил детали (услуга, мастер, дата/время) текстом. ' +
-    'Перед вызовом обязательно повтори детали клиенту и получи согласие. ' +
+    'Выбор ранее предложенного варианта уже является согласием; не требуй повторного подтверждения неизменившихся условий. ' +
     'Телефон основного пациента чаще всего уже известен системе (см. блок «Идентификация ' +
     'пациента» в промпте) — тогда client_phone можно НЕ передавать, он подставится сам. ' +
     'client_phone передавай, только если номер собран в диалоге (например номер второго гостя).',
@@ -112,10 +112,15 @@ async function run(salonId, input, ctx = {}) {
     // спрашивает оркестратор детерминированно по флагу needs_phone (см. шапку
     // phone-request.js, инцидент 2026-09-18 — прежний error уводил диалог к
     // администратору). invalid_args оставлен ради прежнего контракта.
-    return { needs_phone: true, invalid_args: true, error: phoneRequest.NEEDS_PHONE_ERROR };
+    return { needs_phone: true, needs_name: !String(input?.client_name || ctx.clientName || '').trim(),
+      invalid_args: true, error: phoneRequest.NEEDS_PHONE_ERROR };
   }
   const nowMs = (ctx && ctx.nowMs) || Date.now();
   const thirdParty = tpLimit.isThirdParty(input && input.client_phone, ctx.clientPhone);
+  if ((!thirdParty || !ctx.clientPhone) && ctx.clientName === null && !String(input?.client_name || '').trim()) {
+    return { needs_name: true, needs_phone: false, invalid_args: true,
+      error: 'Имя пациента неизвестно. Система сама уточнит, как обращаться. Затем повтори тот же инструмент с client_name, сохранив выбранные условия и согласие.' };
+  }
   let guardCtx = ctx;
   if (Object.prototype.hasOwnProperty.call(input, 'proposal_id')) {
     const rejection = proposals.rejection(salonId, input, ctx);

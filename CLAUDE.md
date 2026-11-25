@@ -70,6 +70,8 @@ Mobile clients use a separate auth path: `routes/mobile-auth.js` + `routes/mobil
 
 ### Security changes (актуально 17.11.2026, production rollout)
 
+- **Production 25.11.2026 — mila-consent-20261125:** явный выбор ранее предложенного непрерывного визита сохраняется после обсуждения альтернатив; неизвестные имя и телефон собираются перед записью без повторного согласия. Один специалист и услуги подряд описываются одним визитом. Exact production candidate811 / isolated commit809 Jest PASS, HTTPS/auth, 8 SHA-256 и runtime PASS. Предыдущий релиз folders3000-20261124; миграций нет. Отчёт и откат: `docs/2026-11-25-mila-consent-production.json`.
+
 - **Актуальный dev и production — site-taxonomy-20261117:** каталог salon1 приведён к пяти направлениям и 23 разделам peri-clinic.ru; дополнительные услуги сохранены отдельно. 272 услуги, 637 назначений, 33 ссылки прайсов сохранены; шесть вторичных связей для трихологии. Архив категорий и исходная категория учёта защищают расчёты; откат приложения требует сначала обратного переноса данных. Подробности, исключения и backup: `docs/catalog/2026-11-17-peri-taxonomy.md`.
 - **Текущий feature release production и dev — 17.11.2026:** mila-catalog-20261117, код 5b4c433. Единый каталог Settings/экономика/журнал/Мила, назначения и прайсы категорий. Production current → /srv/loyalpro/releases/mila-catalog-20261117; rollback auth-tenant-20261117. Import272/reconcile269/assignments637/photoRefs33/uniqueFiles22/subcats19; 3 zero-duration исключения. Backup и приёмка: docs/superpowers/plans/2026-11-17-mila-unified-catalog-price-images.md. Auth/tenant transport A1–A5 и LLM routing не менялись.
 

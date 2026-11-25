@@ -991,8 +991,12 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     const lastUser = [...messages].reverse().find(m => m && m.role === 'user');
     const previousAssistant = [...messages].reverse().find(m => m && m.role === 'assistant');
     toolCtx.previousAssistantText = stripAllStamps(previousAssistant ? String(previousAssistant.content || '') : '');
+    toolCtx.recentConversation = messages.slice(-8).map(m => ({ role: m.role,
+      content: stripAllStamps(String(m.content || '')) }));
     try {
       const liveOffers = seqOffers.peek(salonId, dialogKey, { nowMs });
+      toolCtx.priorChainOffers = { ...chainConfirmation.priorOffersFromEvents(journalRows),
+        ...(liveOffers ? JSON.parse(JSON.stringify(liveOffers)) : {}) };
       promptOpts.activeOffers = seqOffers.renderOffers(liveOffers, {
         nowMs, preferredIds: chainConfirmation.matchingOffers(liveOffers, toolCtx.previousAssistantText),
       });
@@ -1295,7 +1299,8 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         if (tc.name === 'create_booking') {
           // needs_phone — не провал записи: YClients не звался, ответ предрешён
           // (см. phoneRequested). Иначе прежняя логика.
-          if (phoneRequest.isNeedsPhone(result)) phoneRequested = { datetime: (tc.input || {}).datetime || null };
+          if (phoneRequest.isNeedsContact(result)) phoneRequested = { datetime: (tc.input || {}).datetime || null,
+            needs_phone: result.needs_phone, needs_name: result.needs_name };
           // unverified_slot — предрешённая подсказка «сначала запроси слоты»
           // (slot-evidence), а не провал записи: YClients не звался.
           else if (isError && !(result && (result.unverified_slot || result.requires_reschedule || result.unverified_existing_bookings || result.needs_confirmation))) bookingErrored = true;
@@ -1311,11 +1316,12 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
           else if (isError) bookingErrored = true;
           else bookingSucceeded = true;
         }
-        if (tc.name === 'book_chain' && phoneRequest.isNeedsPhone(result)) {
+        if (tc.name === 'book_chain' && phoneRequest.isNeedsContact(result)) {
           // Первое звено упало на «нет номера» до YClients, records пуст (см.
           // book-chain.needsPhone). Время первого звена в input нет (только
           // option_id) — вопрос уйдёт без времени («это время»).
-          phoneRequested = { datetime: null };
+          phoneRequested = { datetime: null, needs_phone: result.needs_phone,
+            needs_name: result.needs_name, contact_facts: result.contact_facts };
         } else if (tc.name === 'book_chain') {
           // Частичный успех (partial) = записи уже есть → право на «записала»
           // сохраняется (writeSucceeded) и ход нельзя выбрасывать перегенерацией
@@ -1352,7 +1358,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
           } else if (result.needs_confirmation) {
             const ids = result.matching_option_ids || [];
             const option = seqOffers.take(salonId, dialogKey, ids.length === 1 ? ids[0] : tc.input.option_id, { nowMs });
-            const facts = option && chainConfirmation.formatFacts(option.chain);
+            const facts = option && chainConfirmation.formatOffer(option);
             const existingFacts = result.existing_overlap && option
               ? chainConfirmation.formatExisting(result.existing_records, option.chain) : [];
             directChainReply = result.existing_overlap && facts && facts.length && existingFacts.length
@@ -1449,7 +1455,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
       // проходят как обычно. Инцидент 2026-09-18 (tdlib 5245186003).
       if (phoneRequested) {
         logger.info(`dialog ${dialogKey}: запись без номера на канале без телефона — детерминированный запрос номера, без второго прохода провайдера`);
-        replies.push(phoneRequest.buildPhoneRequest({ datetime: phoneRequested.datetime, allowedTimes }));
+        replies.push(phoneRequest.buildPhoneRequest({ ...phoneRequested, allowedTimes }));
         break;
       }
       // Модель зациклилась: итерация целиком состоит из ПОВТОРОВ, то есть ни

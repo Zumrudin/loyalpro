@@ -34,7 +34,7 @@
 
 const NEEDS_PHONE_ERROR =
   'Нет номера телефона клиента. Система САМА попросила номер у пациента этим сообщением — ' +
-  'ничего не отвечай. Когда пациент пришлёт номер, повтори вызов create_booking с client_phone.';
+  'ничего не отвечай. Когда пациент пришлёт контакты, повтори тот же инструмент (create_booking или book_chain), сохранив выбранный вариант и согласие; передай client_phone и client_name.';
 
 // Маркер связи промпт-правила с этим модулем: тест agent-system-prompt.test.js
 // проверяет, что ветка «канал без номера» ссылается на детерминированный запрос.
@@ -42,6 +42,10 @@ const PROMPT_RULE_MARKER = 'система САМА попросит номер'
 
 function isNeedsPhone(result) {
   return !!(result && typeof result === 'object' && result.needs_phone === true);
+}
+
+function isNeedsContact(result) {
+  return isNeedsPhone(result) || !!(result && result.needs_name === true);
 }
 
 function formatSlotMoscow(iso) {
@@ -56,11 +60,15 @@ function formatSlotMoscow(iso) {
 
 // datetime — из аргументов create_booking; allowedTimes — Set «HH:MM» хода
 // (может отсутствовать → время не называем).
-function buildPhoneRequest({ datetime, allowedTimes } = {}) {
+function buildPhoneRequest({ datetime, allowedTimes, needs_name = false, needs_phone = true, contact_facts } = {}) {
   const slot = datetime ? formatSlotMoscow(datetime) : null;
   const timeOk = slot && allowedTimes && typeof allowedTimes.has === 'function' && allowedTimes.has(slot.time);
   const what = timeOk ? `${slot.date} в ${slot.time}` : 'это время';
-  return `Чтобы закрепить ${what}, напишите, пожалуйста, номер телефона 🤍`;
+  const ask = needs_phone
+    ? (needs_name ? 'Подскажите, пожалуйста, как к Вам обращаться и номер телефона для записи 🤍'
+      : `Чтобы закрепить ${what}, напишите, пожалуйста, номер телефона 🤍`)
+    : 'Подскажите, пожалуйста, как к Вам обращаться, чтобы оформить запись 🤍';
+  return Array.isArray(contact_facts) && contact_facts.length ? `${contact_facts.join('\n')}\n${ask}` : ask;
 }
 
-module.exports = { NEEDS_PHONE_ERROR, PROMPT_RULE_MARKER, isNeedsPhone, buildPhoneRequest };
+module.exports = { NEEDS_PHONE_ERROR, PROMPT_RULE_MARKER, isNeedsPhone, isNeedsContact, buildPhoneRequest };

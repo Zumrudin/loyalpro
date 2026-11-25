@@ -492,6 +492,7 @@ describe('runDialog', () => {
       .toHaveBeenCalledWith(1, { staff_yc_id: 55, service_yc_id: 7, date: '2026-07-20' },
         { dialogKey: 'k', clientPhone: '79001112233', clientName: null, nowMs: expect.any(Number),
           channel: null, priceIndex: null, attachments: [], previousAssistantText: '',
+          recentConversation: expect.any(Array), priorChainOffers: {},
           additionalProposalId: null, requireStructuredAdditional: true, patientWatermark: 100,
           liveBookings: [], rescheduleRequested: false,
           // patientText — текст сообщений пациента для generic-booking-guard в
@@ -4094,4 +4095,51 @@ describe('rescheduleRequested — по сообщениям пациента т�
     ];
     expect((await run(messages, conversation)).rescheduleRequested).toBe(true);
   });
+});
+
+test('chain clarification → contacts → same visit without repeated confirmation', async () => {
+  const offers = require('./services/agent/sequential-offers');
+  const chainTool = require('./services/agent/tools/book-chain');
+  const nowMs = Date.parse('2026-10-01T08:00:00+03:00');
+  const key = 'synthetic-contact-flow';
+  const chain = [
+    { staff_yc_id: 1, staff_name: 'Анна', service_yc_id: 1, service_title: 'Услуга А', datetime: '2026-10-02T15:00:00+03:00', seance_length: 1800 },
+    { staff_yc_id: 1, staff_name: 'Анна', service_yc_id: 2, service_title: 'Услуга Б', datetime: '2026-10-02T15:30:00+03:00', seance_length: 1800 },
+  ];
+  offers.remember(1, key, { one: { booking_mode: 'single_record', chain } }, { nowMs });
+  const messages = [
+    { role: 'assistant', content: '2 октября у Анны в 15:00: услуга А и услуга Б. Подойдёт?' },
+    { role: 'user', content: 'Это днем?' },
+    { role: 'assistant', content: 'Да, начало в 15:00.' },
+    { role: 'user', content: 'Давайте в 15:00, запишите.' },
+  ];
+  const crm = { createBooking: jest.fn(async (_sid, input) => input.client_phone
+    ? { created: true, record_id: 100 }
+    : { needs_phone: true, needs_name: true, invalid_args: true }),
+  modifyServices: jest.fn(async () => ({ modified: true, services_count: 2 })) };
+  const deps = makeDeps({
+    handlers: { book_chain: (sid, input, ctx) => chainTool.run(sid, input, ctx, crm) },
+    history: { loadTranscript: async () => ({ messages, watermark: messages.length }) },
+  });
+  deps.registry.schemas.push({ name: 'book_chain' });
+  deps.provider.createMessage.mockResolvedValueOnce(toolResp('book_chain', { option_id: 'one', patient_confirmed: true }));
+  const first = await orchestrator.runDialog(1, key, { deps, nowMs });
+  const reply = first.replies.join('\n');
+  expect(reply).toMatch(/как к Вам обращаться/);
+  expect(reply).toMatch(/номер телефона/);
+  expect(reply).not.toMatch(/Подтвердите|Записать\?/);
+  expect(reply.match(/Анна/g)).toHaveLength(1);
+  expect(reply).not.toContain('15:30');
+  expect(first.bookingFailed).toBeFalsy();
+  expect(crm.modifyServices).not.toHaveBeenCalled();
+  messages.push({ role: 'assistant', content: reply }, { role: 'user', content: 'Тест, номер передан.' });
+  deps.provider.createMessage.mockResolvedValueOnce(toolResp('book_chain', {
+    option_id: 'one', patient_confirmed: true, client_name: 'Тест', client_phone: '70000000000',
+  }));
+  const second = await orchestrator.runDialog(1, key, { deps, nowMs });
+  expect(second.writeSucceeded).toBe(true);
+  expect(crm.modifyServices).toHaveBeenCalledTimes(1);
+  expect(deps.provider.createMessage).toHaveBeenCalledTimes(2);
+  expect(second.replies.join('\n')).toContain('Услуга А, Услуга Б');
+  offers._reset();
 });
