@@ -1,0 +1,94 @@
+{
+  "release": "/srv/loyalpro/releases/mila-consent-20261125",
+  "previousRelease": "/srv/loyalpro/releases/folders3000-20261124",
+  "backup": "/srv/loyalpro-backups/pre-mila-consent-20261125",
+  "deployedAt": "2026-11-25T04:20:09Z",
+  "authorizedOperations": [
+    "deploy and restart LoyalPro",
+    "commit this task"
+  ],
+  "runtimeFiles": {
+    "backend/services/agent/chain-confirmation.js": {
+      "before": "56f0b03ce791e59ccdf90df63f1eee2724d11f29e62cbbc9c8dcfc09c35a9860",
+      "after": "969541d2b9cf1d5cdbac8e584ce12115ff7f3eb0f86e38000bd6cf72b08b1d5f"
+    },
+    "backend/services/agent/phone-request.js": {
+      "before": "7f2c198be029a2aad0997c42f1bcaeb3a5d3b81b7fbeddcc48dedc00d12993a9",
+      "after": "2e4bfc6fbdb78225e39597046f01f1ed796529a98c9266e42fdab5cdaefbd07b"
+    },
+    "backend/services/agent/orchestrator.js": {
+      "before": "29b8b58a0dfad78f869aedbc4e7bcd1b6159e085d77f80c40a70edb3c4633cf1",
+      "after": "630d1506c6d826fd5558549fc41793c039bb8e722c79036bfb7803b3cb80f6ef"
+    },
+    "backend/services/agent/system-prompt.js": {
+      "before": "cedf77a8d00341bbfad945cd5a65587c90ded9193263f034c1b7c79f28bde912",
+      "after": "5bbd4d8f9c266c462f46f4d3d17e768a61a7b5733f51059d0ac9f53bfbf60bc2"
+    },
+    "backend/services/agent/system-prompt-v2.js": {
+      "before": "c8f7bcc4e7bc7654d1031ea51a0923b6e07e64e2daf9da9bb1da94ee8803f4cb",
+      "after": "c116aafc2429f77bac27b34c4277f0a11e142bfe2f5b608355e926dc7b946e2f"
+    },
+    "backend/services/agent/tools/create-booking.js": {
+      "before": "71fc6ed9b7e061ea3cfbd629f0974cd1e30ab7265dd7589815cb1bfbeb13a07c",
+      "after": "bf185c9fa067b3edc386d672e9d2a8b4f141e63b4705556543ab107bde216086"
+    },
+    "backend/services/agent/tools/book-chain.js": {
+      "before": "241cb858d3d1e1bc134c02a6296688bd221777a969b9a20c09819cafa8fe4769",
+      "after": "1d3b1f60a90691c0d723e0a0d4fa9d1b8d1bd9c6ea2a8514ea8d469b8175b725"
+    },
+    "backend/services/agent/tools/get-sequential-slots.js": {
+      "before": "e46bdfae623d14ea6f4fa439910b4814654c7d8dd113697be5dd88f991d6830d",
+      "after": "2ae5d843f65989e01dc45eb6ab12bf3735eccfeeb591a7e56a37b5236faadd12"
+    }
+  },
+  "tests": {
+    "productionCandidate": {
+      "suites": 14,
+      "passed": 811
+    },
+    "isolatedCommit": {
+      "suites": 14,
+      "passed": 809
+    },
+    "syntax": "passed",
+    "diffCheck": "passed",
+    "dependencyLockMatchesProduction": true
+  },
+  "verification": {
+    "hashesMatched": 8,
+    "expectedHashes": 8,
+    "logs": {
+      "loyalpro-error.log": {
+        "preRestartErrorLines": 0,
+        "postRestartErrorLines": 0,
+        "bytesRead": 199
+      },
+      "loyalpro-out.log": {
+        "preRestartErrorLines": 1,
+        "postRestartErrorLines": 0,
+        "bytesRead": 1950
+      }
+    },
+    "status": "online",
+    "restartCount": 50,
+    "cwd": "/srv/loyalpro/releases/mila-consent-20261125/backend",
+    "processStartedAt": "2026-11-25T04:20:06.333000+00:00",
+    "https": {
+      "root": 200,
+      "chatUnauthenticated": 401,
+      "clientsUnauthenticated": 401
+    }
+  },
+  "scope": {
+    "runtimeFiles": 8,
+    "databaseMigrations": false,
+    "environmentPreserved": true,
+    "unrelatedWorkspaceChangesExcluded": true
+  },
+  "rollback": "After checking for newer releases, atomically restore current to previousRelease and run the existing ecosystem startOrRestart for loyalpro as user loyalpro with PM2_HOME=/srv/loyalpro/.pm2; repeat HTTP/auth/runtime checks. No database restore required.",
+  "limitations": [
+    "No patient message or booking was manually sent or created during rollout.",
+    "Live delivery to the owner account remains untested: account and messenger not specified.",
+    "No staff UI or mobile changes; browser E2E and mobile lint not run."
+  ]
+}

@@ -14,6 +14,7 @@ const createBk = require('./create-booking');
 const bookingModify = require('../booking-modify');
 const offers = require('../sequential-offers');
 const confirmation = require('../chain-confirmation');
+const phoneRequest = require('../phone-request');
 const chainReschedule = require('../chain-reschedule');
 const rescheduleBk = require('./reschedule-booking');
 const writeGuard = require('../booking-write-guard');
@@ -49,7 +50,7 @@ const schema = {
       patient_confirmed: { type: 'boolean', description: 'true только после согласия пациента по смыслу на выбранные услуги, специалиста, дату и время. Отказ, вопрос или изменение условий не являются согласием.' },
       option_id: { type: 'string', description: 'option_id выбранного старта из последнего ответа get_sequential_slots.' },
       comment: { type: 'string', description: 'ОБЯЗАТЕЛЬНО: краткий контекст обращения для администратора (как в create_booking).' },
-      client_phone: { type: 'string', description: 'Телефон, если записываем другого человека (иначе не передавай — подставится сам).' },
+      client_phone: { type: 'string', description: 'Номер, сообщённый пациентом при сборе контактов, либо номер другого человека. Если номер основного пациента уже известен системе, не передавай.' },
       client_name: { type: 'string', description: 'Имя пациента, если известно.' },
     },
     required: ['option_id', 'patient_confirmed'],
@@ -133,7 +134,9 @@ async function run(salonId, input, ctx = {}, deps = {}) {
   // Флаг пробрасывается наверх — оркестратор на нём сам спрашивает номер, а не
   // считает цепочку проваленной (см. phone-request.js). records тут пуст всегда.
   const needsPhone = (r) => ({
-    needs_phone: true, invalid_args: true, booked_all: false, partial: false, records: [], error: r.error,
+    needs_phone: r.needs_phone === true, needs_name: r.needs_name === true,
+    contact_facts: confirmation.formatOffer(offer),
+    invalid_args: true, booked_all: false, partial: false, records: [], error: r.error,
   });
 
   if (offer.booking_mode === 'single_record') {
@@ -142,7 +145,7 @@ async function run(salonId, input, ctx = {}, deps = {}) {
     let r1;
     try { r1 = await bookOne(first); }
     catch (e) { return fail(first, e.message); }
-    if (r1 && r1.needs_phone) return needsPhone(r1);
+    if (phoneRequest.isNeedsContact(r1)) return needsPhone(r1);
     if (!bookedOk(r1)) return fail(first, (r1 && r1.error) || 'запись не создана');
     records.push(confirmation.recordFact(first, r1.record_id));
     if (rest.length) {
@@ -171,7 +174,7 @@ async function run(salonId, input, ctx = {}, deps = {}) {
     let r;
     try { r = await bookOne(l); }
     catch (e) { return fail(l, e.message); }
-    if (r && r.needs_phone && !records.length) return needsPhone(r);
+    if (phoneRequest.isNeedsContact(r) && !records.length) return needsPhone(r);
     if (!bookedOk(r)) return fail(l, (r && r.error) || 'запись не создана');
     records.push(confirmation.recordFact(l, r.record_id));
   }

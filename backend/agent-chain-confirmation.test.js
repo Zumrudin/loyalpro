@@ -200,3 +200,104 @@ test('имя специалиста и дата в ответе пациента
   expect(ask('К Юлии 29 октября на 13:00, запишите.', 'tanya').needs_confirmation).toBe(true);
   expect(ask('Давайте на 13:00', 'yulia').needs_confirmation).toBe(true);
 });
+
+describe('continuous visit after a short follow-up', () => {
+  const all = { one: compactOffer };
+  const recent = [
+    { role: 'assistant', content: '1 октября у Анны в 15:00: обе услуги подряд. Подойдёт?' },
+    { role: 'user', content: 'А это дневное время?' },
+    { role: 'assistant', content: 'Да, начало в 15:00.' },
+    { role: 'user', content: 'Давайте в 15:00, запишите.' },
+  ];
+  const context = messages => ({ recentConversation: messages, priorChainOffers: all,
+    previousAssistantText: messages[messages.length - 2].content,
+    patientLastText: messages[messages.length - 1].content });
+  test('earlier complete offer survives a short time clarification', () => {
+    expect(guard.validateChoice(all, 'one', context(recent), { patient_confirmed: true })).toBeNull();
+  });
+  test.each(['no-history', 'other-date', 'other-staff', 'gap', 'no-consent', 'changed-service', 'changed-duration'])
+  ('does not reuse consent with unsafe evidence: %s', kind => {
+    const messages = JSON.parse(JSON.stringify(recent));
+    const opts = JSON.parse(JSON.stringify(all));
+    const input = { patient_confirmed: kind !== 'no-consent' };
+    if (kind === 'no-history') messages.splice(0, 2);
+    if (kind === 'other-date') messages[1].content = 'Хочу 2 октября.';
+    if (kind === 'other-start') messages[1].content = 'Лучше в 16:00.';
+    if (kind === 'other-staff') {
+      opts.other = { ...compactOffer, chain: compactOffer.chain.map(l => ({ ...l, staff_yc_id: 2, staff_name: 'Мария' })) };
+      messages[1].content = 'Лучше к Марии.';
+    }
+    if (kind === 'gap') opts.one.chain[1].datetime = '2026-10-01T16:00:00+03:00';
+    if (kind === 'ambiguous') opts.two = opts.one;
+    if (kind === 'changed-service') opts.one.chain[1].service_yc_id = 99;
+    if (kind === 'changed-duration') opts.one.chain[1].seance_length = 3600;
+    expect(guard.validateChoice(opts, 'one', context(messages), input)?.needs_confirmation).toBe(true);
+  });
+  test('compact contact request retains full offer for the next turn', () => {
+    const facts = guard.formatOffer(compactOffer);
+    expect(facts).toHaveLength(1);
+    expect(facts[0].match(/Анна/g)).toHaveLength(1);
+    expect(facts[0]).toContain('15:00');
+    expect(facts[0]).not.toContain('15:30');
+    const previousAssistantText = `${facts.join('\n')}\nПодскажите имя и номер телефона.`;
+    expect(guard.validateChoice(all, 'one', { previousAssistantText,
+      patientLastText: 'Меня зовут Тест, контакт передан.' }, { patient_confirmed: true })).toBeNull();
+  });
+  test('separate specialists still receive separate facts', () => {
+    expect(guard.formatOffer(mixed)).toHaveLength(2);
+  });
+});
+
+
+test('delivered slot history excludes stale, failed and undelivered evidence', () => {
+  const row = { tool: 'get_sequential_slots', delivered: true, age_ms: 1000,
+    result: { variants: [{ starts: [{ option_id: 'o1', ...compactOffer }] }] } };
+  expect(Object.keys(guard.priorOffersFromEvents([row]))).toHaveLength(1);
+  for (const patch of [{ age_ms: 1800001 }, { age_ms: -1 }, { delivered: false }, { is_error: true }]) {
+    expect(guard.priorOffersFromEvents([{ ...row, ...patch }])).toEqual({});
+  }
+});
+test('explicit start can return to an earlier offered visit after another day was discussed', () => {
+  const later = { ...compactOffer, chain: compactOffer.chain.map(l => ({ ...l,
+    datetime: l.datetime.replace('10-01', '10-02').replace('15:', '16:') })) };
+  const recentConversation = [
+    { role: 'assistant', content: '1 октября у Анны обе услуги в 15:00. Подойдёт?' },
+    { role: 'user', content: 'Есть другие варианты?' },
+    { role: 'assistant', content: '2 октября есть 16:00. Подойдёт?' },
+    { role: 'user', content: 'Давайте в 15:00.' },
+  ];
+  const ctx = { recentConversation, priorChainOffers: { old: compactOffer, later },
+    previousAssistantText: recentConversation[2].content, patientLastText: recentConversation[3].content };
+  expect(guard.validateChoice({ current: compactOffer }, 'current', ctx, { patient_confirmed: true })).toBeNull();
+});
+
+test('explicit date and start return to an earlier offer despite a question about another specialist', () => {
+  const other = { ...compactOffer, chain: compactOffer.chain.map(l => ({ ...l, staff_yc_id: 2,
+    staff_name: 'Мария', datetime: l.datetime.replace('10-01', '10-02') })) };
+  const recentConversation = [
+    { role: 'assistant', content: '1 октября у Анны обе услуги в 15:00.' },
+    { role: 'user', content: 'А к Марии можно?' },
+    { role: 'assistant', content: '2 октября у Марии в 15:00.' },
+    { role: 'user', content: 'Тогда 1 октября в 15:00, запишите.' },
+  ];
+  const ctx = { recentConversation, priorChainOffers: { first: compactOffer, other },
+    previousAssistantText: recentConversation[2].content, patientLastText: recentConversation[3].content };
+  expect(guard.validateChoice({ current: compactOffer }, 'current', ctx, { patient_confirmed: true })).toBeNull();
+});
+
+test('fresh options may include both the latest alternative and the earlier explicitly selected visit', () => {
+  const other = { ...compactOffer, chain: compactOffer.chain.map(l => ({ ...l, datetime: l.datetime.replace('10-01', '10-02') })) };
+  const all = { earlier: compactOffer, other };
+  const recentConversation = [
+    { role: 'assistant', content: '1 октября у Анны в 15:00: обе услуги.' },
+    { role: 'user', content: 'Какие еще дни есть?' },
+    { role: 'assistant', content: '2 октября у Анны в 15:00: обе услуги.' },
+    { role: 'user', content: 'Давайте 1 октября в 15:00.' },
+  ];
+  const ctx = { recentConversation, priorChainOffers: all, previousAssistantText: recentConversation[2].content,
+    patientLastText: recentConversation[3].content };
+  expect(guard.validateChoice(all, 'earlier', ctx, { patient_confirmed: true })).toBeNull();
+  const ambiguous = { ...ctx, patientLastText: 'Давайте в 15:00.',
+    recentConversation: recentConversation.slice(0, -1).concat({ role: 'user', content: 'Давайте в 15:00.' }) };
+  expect(guard.validateChoice(all, 'earlier', ambiguous, { patient_confirmed: true }).needs_confirmation).toBe(true);
+});

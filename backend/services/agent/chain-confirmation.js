@@ -18,6 +18,16 @@ const stem = word => word.replace(/(?:ой|ей|а|я|ы|и|е|у|ю)$/u, '');
 const sameName = (a, b) => stem(a).length >= 3 && stem(b).length >= 3
   && stem(a) === stem(b);
 
+function isContinuousVisit(offer) {
+  const chain = offer && offer.chain;
+  return offer?.booking_mode === 'single_record' && Array.isArray(chain) && chain.length > 0
+    && chain.every((link, i) => link.staff_yc_id != null
+      && String(link.staff_yc_id) === String(chain[0].staff_yc_id)
+      && Number.isFinite(Date.parse(link.datetime))
+      && (!i || (Number(chain[i - 1].seance_length) > 0
+        && Date.parse(link.datetime) === Date.parse(chain[i - 1].datetime) + Number(chain[i - 1].seance_length) * 1000)));
+}
+
 function mentionedStaff(offers, text) {
   const staff = new Map();
   for (const offer of Object.values(offers || {})) {
@@ -78,10 +88,7 @@ function matchingOffers(offers, text, { loose = false } = {}) {
     if (dates.length && !dates.includes(`${dt.slice(8, 10)}.${dt.slice(5, 7)}`)) return false;
     // One continuous visit with one specialist is presented by its start.
     // Separate specialists, gaps and explicitly listed starts retain full checks.
-    const compact = offer.booking_mode === 'single_record' && times.length >= 1
-      && offer.chain.every((link, i, chain) => String(link.staff_yc_id) === String(chain[0].staff_yc_id)
-        && (!i || (Number(chain[i - 1].seance_length) > 0
-          && Date.parse(link.datetime) === Date.parse(chain[i - 1].datetime) + Number(chain[i - 1].seance_length) * 1000)));
+    const compact = isContinuousVisit(offer) && times.length >= 1;
     let timePos = 0;
     let namePos = 0;
     let previousStaff = null;
@@ -153,6 +160,65 @@ function resolveAmongMatching(matching, offers, optionId, patientText, previousT
   return order[ordinal] === optionId ? optionId : null;
 }
 
+// A short follow-up about the start need not repeat the specialist. Carry only
+// a complete, recent delivered proposal for the SAME continuous visit. Never
+// use a bare cached option or an old proposal across conflicting terms.
+function priorOffersFromEvents(rows, ttlMs = 30 * 60 * 1000) {
+  const offers = {};
+  for (const [i, row] of (rows || []).entries()) {
+    if (row.tool !== 'get_sequential_slots' || row.delivered !== true || row.is_error
+        || row.age_ms == null || !Number.isFinite(Number(row.age_ms)) || Number(row.age_ms) < 0 || Number(row.age_ms) > ttlMs) continue;
+    for (const variant of Array.isArray(row.result?.variants) ? row.result.variants : []) {
+      for (const start of Array.isArray(variant.starts) ? variant.starts : []) {
+        if (Array.isArray(start.chain)) offers[`${i}:${start.option_id}`] = {
+          chain: start.chain, booking_mode: start.booking_mode,
+        };
+      }
+    }
+  }
+  return offers;
+}
+
+function contextualChoice(offers, optionId, ctx) {
+  const selected = offers?.[optionId];
+  if (!isContinuousVisit(selected)) return false;
+  const fingerprint = offer => JSON.stringify((offer?.chain || []).map(l =>
+    [l.service_yc_id, l.staff_yc_id, l.datetime, l.seance_length]));
+  const start = selected.chain[0].datetime.slice(11, 16);
+  const patientTimes = extractTimes(ctx.patientLastText || '');
+  if (!patientTimes.includes(start) || patientTimes.some(t => !selected.chain.some(l => l.datetime.slice(11, 16) === t))) return false;
+  const history = Array.isArray(ctx.recentConversation) ? ctx.recentConversation.slice(-8) : [];
+  // Deduplicate identical options across refreshes; keep competing dates,
+  // specialists and service sets so a bare start cannot choose between them.
+  const prior = Object.fromEntries(Object.values(ctx.priorChainOffers || {})
+    .filter(o => !o.booked).map(o => [fingerprint(o), o]));
+  const target = fingerprint(selected);
+  if (!prior[target]) return false;
+  const referenceOffers = { ...prior, ...offers };
+  const shown = new Set();
+  let lastPatientDateText = '', lastPatientStaffText = '';
+  for (const msg of history) {
+    const text = variantPart(msg.content);
+    if (msg.role === 'assistant') {
+      // Administrator statements are not Mila's own delivered proposal.
+      if (text.includes('[сообщение администратора клиники]')) continue;
+      for (const id of matchingOffers(prior, text)) shown.add(id);
+    } else if (msg.role === 'user') {
+      if (datesIn(text).length) lastPatientDateText = text;
+      if (mentionedStaff(referenceOffers, text).length) lastPatientStaffText = text;
+    }
+  }
+  const patient = String(ctx.patientLastText || '');
+  const staffText = mentionedStaff(referenceOffers, patient).length ? patient
+    : datesIn(patient).length ? '' : lastPatientStaffText;
+  if (mentionedStaff(referenceOffers, staffText).some(ids => !ids.includes(String(selected.chain[0].staff_yc_id)))) return false;
+  const selection = [patient,
+    datesIn(patient).length ? '' : lastPatientDateText,
+    (datesIn(patient).length || mentionedStaff(prior, patient).length) ? '' : lastPatientStaffText].join(' ');
+  return resolveAmongMatching([...shown], prior, target, selection, '',
+    { needDiscriminator: true }) === target;
+}
+
 function validateChoice(offers, optionId, ctx, input = {}) {
   // Non-dialog internal callers retain the existing contract. The orchestrator
   // always supplies these server-derived fields, never tool arguments.
@@ -181,13 +247,17 @@ function validateChoice(offers, optionId, ctx, input = {}) {
     { needDiscriminator: matching.length !== 1 }) : null;
   if (consent && resolved === optionId
       && patientTimes.every(t => chainTimes.includes(t))) return null;
+  if (consent && input.patient_confirmed === true
+      && contextualChoice(offers, optionId, ctx)) return null;
   return {
     needs_confirmation: true, booked_all: false, records: [],
     matching_option_ids: matching,
     error: 'Выбранная цепочка не подтверждена последним предложением и согласием пациента. Записи не создавались.',
     hint: consent && matching.length === 1
       ? `Последнему предложению соответствует ${matching[0]}. Используй его без изменения специалистов и времени.`
-      : 'Назови дату, время КАЖДОЙ услуги и специалистов одного варианта и дождись нового согласия. Не оформляй через create_booking.',
+      : isContinuousVisit(selected)
+        ? 'Уточни выбранный вариант: дата, начало визита, все услуги и специалист один раз. Не оформляй через create_booking.'
+        : 'Назови дату, время КАЖДОЙ услуги и специалистов одного варианта и дождись нового согласия. Не оформляй через create_booking.',
   };
 }
 
@@ -206,6 +276,12 @@ function formatFacts(records) {
     const staff = sanitizeLine(r.staff_name, 100) || 'специалист не указан';
     return `${when} — ${title}; специалист: ${staff}.`;
   }).filter(Boolean);
+}
+
+function formatOffer(offer) {
+  if (!isContinuousVisit(offer)) return formatFacts(offer?.chain);
+  const first = offer.chain[0];
+  return formatFacts([{ ...first, services: offer.chain.map(link => link.service_title) }]);
 }
 
 function formatExisting(records, chain) {
@@ -234,4 +310,4 @@ function isBookingCheck(text) {
   return /запис/u.test(s) && /к кому|у кого|к какому|к разным|к одному|точно|проверь|проверить|правильно|ты.*к\s|вы.*к\s|меня.*к\s|я.*к\s|(?:^|\s)к\s.+запис|запис(?:ала|али|ан[аы]?|аны).*к\s/u.test(s);
 }
 
-module.exports = { VARIANT_MARK, matchingOffers, validateChoice, recordFact, formatExisting, confirmationReply, formatFacts, isBookingCheck };
+module.exports = { VARIANT_MARK, matchingOffers, validateChoice, recordFact, formatExisting, confirmationReply, formatFacts, formatOffer, isContinuousVisit, priorOffersFromEvents, isBookingCheck };

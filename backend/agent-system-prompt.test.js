@@ -422,7 +422,7 @@ describe('buildSystemPrompt', () => {
   // читала это как «зови create_booking», хотя цепочку должен оформлять book_chain.
   test('согласие на предложенный вариант И согласие на конкретную запись оговаривают book_chain как альтернативу create_booking', () => {
     const p = buildSystemPrompt({});
-    expect(p).toMatch(/create_booking ТОЛЬКО после того[\s\S]{0,200}book_chain/i);
+    expect(p).toMatch(/create_booking после однозначного согласия[\s\S]{0,300}book_chain/i);
     expect(p).toMatch(/ВЫБОР ВАРИАНТА = СОГЛАСИЕ[\s\S]{0,400}book_chain[\s\S]{0,40}option_id/i);
   });
 

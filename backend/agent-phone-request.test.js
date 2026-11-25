@@ -49,3 +49,15 @@ describe('phone-request: детерминированный запрос ном�
     expect(PROMPT_RULE_MARKER).toMatch(/попросит номер/);
   });
 });
+
+test('unknown identity asks name and phone together, without another confirmation', () => {
+  const text = buildPhoneRequest({ needs_name: true, needs_phone: true });
+  expect(text).toMatch(/как к Вам обращаться/);
+  expect(text).toContain('номер телефона');
+  expect(text).not.toMatch(/подтверд|Записать/);
+});
+test('known phone and missing name asks only name', () => {
+  const text = buildPhoneRequest({ needs_name: true, needs_phone: false });
+  expect(text).toMatch(/как к Вам обращаться/);
+  expect(text).not.toMatch(/телефон/);
+});
