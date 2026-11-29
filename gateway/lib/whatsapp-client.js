@@ -236,6 +236,8 @@ class WhatsappClient {
     this.saveCreds = null;
     this.handlers = [];
     this.connected = false;
+    this.connectionState = 'unknown';
+    this.connectionChangedAt = null;
     this.closed = false;
     this.reconnects = 0;
     this.qrRounds = 0;              // раундов QR («QR refs attempts ended») без open
@@ -278,13 +280,15 @@ class WhatsappClient {
     if (this.closed) { try { sock.end(undefined); } catch (_) { /* уже закрыт */ } return; }
     this.detach();
     this.sock = sock; this.saveCreds = saveCreds;
+    this.connected = false;
+    this.setConnectionState('connecting');
     const guard = (name, fn) => (...a) => Promise.resolve().then(() => fn.apply(this, a)).catch(e => this.log.error(`${name}: ${e.message}`));
     const on = (ev, fn) => { sock.ev.on(ev, fn); this.handlers.push([sock, ev, fn]); };
     on('creds.update', (update) => {
       Promise.resolve(saveCreds()).catch(e => this.log.error(`saveCreds: ${e.message}`));
       if (update && update.me) this.onOwnIdentityUpdate(update.me).catch(e => this.log.warn(`identity: ${e.message}`));
     });
-    on('connection.update', guard('connection.update', this.onConnection));
+    on('connection.update', guard('connection.update', update => this.onConnection(update, sock)));
     on('messages.upsert', guard('messages.upsert', this.onUpsert));
     on('messages.update', guard('messages.update', this.onUpdates));
     on('chats.phoneNumberShare', guard('phoneNumberShare', this.onPhoneShare));
@@ -316,10 +320,29 @@ class WhatsappClient {
     this.wsHandlers = [];
   }
 
-  async onConnection(u) {
+  setConnectionState(state) {
+    if (state === this.connectionState) return;
+    this.connectionState = state;
+    this.connectionChangedAt = this.d.now();
+  }
+
+  connectionHealth() {
+    const socketClosed = this.connected && (!this.sock || this.sock.ws?.isOpen === false);
+    const connectionState = this.closed || socketClosed ? 'disconnected' : this.connectionState;
+    return { connectionState, connectionChangedAt: this.connectionChangedAt };
+  }
+
+  async onConnection(u, sock = this.sock) {
+    if (this.closed || this.sock !== sock) return;
     if (u.isNewLogin) { this.newLogin = true; this.log.info('вход по QR/коду выполнен, ждём переподключения'); }
+    if (u.connection === 'connecting') {
+      this.connected = false;
+      this.setConnectionState('connecting');
+    }
     if (u.qr) {
-      this.qr = await this.d.qrToDataUrl(u.qr).catch(e => { this.log.warn(`qr: ${e.message}`); return null; });
+      const qr = await this.d.qrToDataUrl(u.qr).catch(e => { this.log.warn(`qr: ${e.message}`); return null; });
+      if (this.closed || this.sock !== sock || this.connected || this.connectionState === 'disconnected') return;
+      this.qr = qr;
       if (this.authState !== 'wait_qr') { this.authState = 'wait_qr'; await this.d.repo.setAuth(this.id, 'wait_qr', { error: null }); }
       return;
     }
@@ -328,7 +351,9 @@ class WhatsappClient {
       this.refreshIdentity();
       this.qr = null; this.pairingCode = null; this.reconnects = 0; this.qrRounds = 0; this.newLogin = false;
       this.connected = true;          // входящие офлайн-очереди принимаем сразу, не дожидаясь записи в БД
+      this.setConnectionState('connected');
       await this.d.repo.setAuth(this.id, 'ready', { error: null, phone: this.ownPhone, displayName: this.displayName });
+      if (this.closed || this.sock !== sock || !this.connected) return;
       this.authState = 'ready';   // отправки разрешаем только после записи состояния в БД
       this.lastAuthError = null;
       this.log.info(`готов: ${this.ownPhone || '?'} (${this.displayName || '?'})`);
@@ -341,7 +366,7 @@ class WhatsappClient {
     }
     if (u.connection === 'close') {
       this.connected = false;
-      if (this.closed) return;        // close()/logout() — сами разберутся с состоянием
+      this.setConnectionState('disconnected');
       const code = disconnectCode(u);
       const DR = this.d.disconnectReason;
       this.log.warn(`соединение закрыто (code=${code || '?'})${disconnectDetail(u)}`);
@@ -990,6 +1015,7 @@ class WhatsappClient {
   async close() {
     this.closed = true;
     this.connected = false;
+    this.setConnectionState('disconnected');
     try { this.sock && this.sock.end && this.sock.end(undefined); } catch (_) { /* уже закрыт */ }
     this.detach();
     this.ownSends.clear();

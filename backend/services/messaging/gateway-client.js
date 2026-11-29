@@ -6,8 +6,15 @@
 //   GET  /internal/accounts/:id/status → {authState, phone, displayName, error}
 //   POST /internal/accounts/:id/logout → {ok:true}
 // authState: starting|wait_phone|wait_code|wait_password|ready|logged_out|error
+// Мониторинг передаёт X-Gateway-Salon-Id из авторизованной настройки филиала.
 const axios = require('axios');
 const config = require('../../config');
+
+const DIAGNOSTIC_TIMEOUT_MS = 10000;
+const INTERNAL_ERROR_CODES = new Set([
+  'invalid_scope', 'invalid_destination', 'account_not_found', 'health_unavailable',
+  'sender_unavailable', 'group_forbidden', 'uncertain', 'destination_unknown', 'delivery_not_found', 'delivery_unknown',
+]);
 
 function base() {
   const url = (config.MESSAGING_GATEWAY && config.MESSAGING_GATEWAY.url) || '';
@@ -28,9 +35,33 @@ async function call(method, path, body) {
   }
 }
 
+async function callHealthApi(method, id, endpoint, salonId, { body, params } = {}) {
+  try {
+    const url = `${base()}/internal/accounts/${encodeURIComponent(id)}/${endpoint}`;
+    const { data } = await axios({
+      method, url, data: body, params, headers: { ...headers(), 'X-Gateway-Salon-Id': String(salonId) },
+      timeout: DIAGNOSTIC_TIMEOUT_MS, maxRedirects: 0,
+    });
+    return data;
+  } catch (e) {
+    const responseCode = e.response?.data?.error;
+    const code = INTERNAL_ERROR_CODES.has(responseCode) ? responseCode : 'uncertain';
+    throw Object.assign(new Error(code), { status: e.response?.status || e.status || 502, code });
+  }
+}
+
+function verifyGroup(id, chatId, topicId, salonId) {
+  return callHealthApi('get', id, 'alert-destination', salonId, { params: { chatId, topicId } });
+}
+
 module.exports = {
   start:  (id) => call('post', `/internal/accounts/${id}/start`),
   auth:   (id, step) => call('post', `/internal/accounts/${id}/auth`, step),
   status: (id) => call('get',  `/internal/accounts/${id}/status`),
   logout: (id) => call('post', `/internal/accounts/${id}/logout`),
+  health: (id, salonId) => callHealthApi('get', id, 'health', salonId),
+  alertDestination: (id, chatId, salonId) => verifyGroup(id, chatId, null, salonId),
+  verifyGroup,
+  sendGroup: (id, chatId, topicId, text, salonId) => callHealthApi('post', id, 'alert-deliveries', salonId, { body: { chatId, topicId, text } }),
+  groupDeliveryStatus: (id, deliveryId, salonId) => callHealthApi('get', id, `alert-deliveries/${encodeURIComponent(deliveryId)}`, salonId),
 };

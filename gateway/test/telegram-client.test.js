@@ -49,12 +49,95 @@ function setup(responses = {}, overrides = {}) {
     now: () => 1_700_000_000_000,
     ...overrides,
   };
-  const tg = new TelegramClient({ id: 42, phone: null }, deps);
+  const tg = new TelegramClient({ id: 42, salon_id: 5, phone: null }, deps);
   return { tg, client, repoCalls, delCalls, hooks, tmp };
 }
 
 const ready = { _: 'updateAuthorizationState', authorization_state: { _: 'authorizationStateReady' } };
 const ME = { _: 'user', id: 1000, phone_number: '79250177778', first_name: 'Клиника', last_name: '' };
+const connection = state => ({ _: 'updateConnectionState', state: { _: state } });
+
+test('Telegram health distinguishes authorization from live connection changes', async () => {
+  let now = 10;
+  const { tg, client } = setup({ getMe: ME }, { now: () => now });
+  await tg.start();
+  await client.emit(ready);
+  assert.equal(tg.status().authState, 'ready');
+  assert.deepEqual(tg.connectionHealth(), { connectionState: 'unknown', connectionChangedAt: null });
+  await client.emit(connection('connectionStateReady'));
+  now = 20;
+  await client.emit(connection('connectionStateReady'));
+  assert.deepEqual(tg.connectionHealth(), { connectionState: 'connected', connectionChangedAt: 10 });
+  await client.emit(connection('connectionStateWaitingForNetwork'));
+  assert.deepEqual(tg.connectionHealth(), { connectionState: 'disconnected', connectionChangedAt: 20 });
+  assert.equal(tg.status().authState, 'ready');
+  await client.emit(connection('connectionStateConnectingToProxy'));
+  assert.equal(tg.connectionHealth().connectionState, 'connecting');
+  await client.emit(connection('connectionStateUnexpected'));
+  assert.equal(tg.connectionHealth().connectionState, 'unknown');
+});
+
+test('alert destination verifies the bound member, group and explicit forum topic read-only', async () => {
+  const chatId = -100123;
+  const topicId = 42;
+  const chat = { id: chatId, type: { _: 'chatTypeSupergroup', supergroup_id: 123, is_channel: false }, permissions: { can_send_basic_messages: true } };
+  const group = { _: 'supergroup', is_channel: false, is_forum: true, status: { _: 'chatMemberStatusMember', member_until_date: 0 } };
+  const topic = { info: { chat_id: chatId, forum_topic_id: topicId, is_closed: false } };
+  const { tg, client, delCalls } = setup({ getMe: ME, getChat: chat, getSupergroup: group, getForumTopic: topic });
+  await tg.start();
+  await client.emit(ready);
+  assert.deepEqual(await tg.verifyAlertDestination(chatId, topicId), { verified: false, reasonCode: 'sender_unavailable' });
+  await client.emit(connection('connectionStateReady'));
+  assert.deepEqual(await tg.verifyAlertDestination(chatId), { verified: false, reasonCode: 'topic_required' });
+  assert.deepEqual(await tg.verifyAlertDestination(chatId, topicId), { verified: true });
+  topic.info.is_closed = true;
+  assert.deepEqual(await tg.verifyAlertDestination(chatId, topicId), { verified: false, reasonCode: 'group_forbidden' });
+  group.status = { _: 'chatMemberStatusLeft' };
+  assert.deepEqual(await tg.verifyAlertDestination(chatId, topicId), { verified: false, reasonCode: 'group_forbidden' });
+  chat.type.is_channel = true;
+  assert.deepEqual(await tg.verifyAlertDestination(chatId, topicId), { verified: false, reasonCode: 'group_forbidden' });
+  assert.deepEqual(delCalls, []);
+  assert.equal(client.calls.some(req => req._ === 'sendMessage'), false);
+});
+
+test('service group send confirms its registered delivery and suppresses early and final webhook echoes', async () => {
+  const chatId = -100123;
+  const pending = { id: 55, chat_id: chatId, is_outgoing: true };
+  const sent = { ...pending, id: 56 };
+  const s = setup({ getMe: ME, sendMessage: async (req) => {
+    assert.deepEqual(req.topic_id, { _: 'messageTopicForum', forum_topic_id: 42 });
+    pending.sending_state = { _: 'messageSendingStatePending', sending_id: req.options.sending_id };
+    await s.client.emit({ _: 'updateNewMessage', message: pending });
+    await s.client.emit({ _: 'updateMessageSendSucceeded', old_message_id: pending.id, message: sent });
+    await s.client.emit({ _: 'updateNewMessage', message: sent });
+    return pending;
+  } });
+  await s.tg.start();
+  await s.client.emit(ready);
+  await s.client.emit(connection('connectionStateReady'));
+  assert.equal(await s.tg.sendText({ text: 'Synthetic alert', tdlibUserId: chatId, alert: true, topicId: 42 }), 12);
+  assert.deepEqual(s.delCalls, [
+    ['create', { accountId: 42, salonId: 5, chatId, kind: 'health_alert' }],
+    ['setStatus', 12, [2, 'Отправлено'], { tdlibMessageId: sent.id }],
+  ]);
+  assert.deepEqual(s.hooks, []);
+  assert.equal(s.tg.pendingSends.size, 0);
+});
+
+test('service group rejection and indeterminate errors expose only safe reason codes', async () => {
+  let code = 403;
+  const s = setup({ getMe: ME, sendMessage: () => { throw Object.assign(new Error('synthetic provider details'), { code }); } });
+  await s.tg.start();
+  await s.client.emit(ready);
+  await s.client.emit(connection('connectionStateReady'));
+  const req = { text: 'Synthetic alert', tdlibUserId: -100123, alert: true };
+  await assert.rejects(s.tg.sendText(req), { code: 'group_forbidden', message: 'group_forbidden' });
+  assert.deepEqual(s.delCalls.at(-1)[3], { error: 'alert_send_failed' });
+  code = undefined;
+  await assert.rejects(s.tg.sendText(req), { code: 'uncertain', message: 'uncertain' });
+  assert.deepEqual(s.delCalls.at(-1)[3], { error: 'alert_send_unknown' });
+  assert.deepEqual(s.hooks, []);
+});
 
 test('start: каталоги созданы, клиент создан с api_id/hash, auth_state=starting', async () => {
   const { tg, repoCalls, tmp } = setup();
@@ -143,7 +226,7 @@ test('sendText по tdlib_user_id: createPrivateChat, delivery, reply тольк
   assert.deepEqual(send.reply_to, { _: 'inputMessageReplyToMessage', message_id: 5 });
   assert.equal(send.input_message_content.text.text, 'Здравствуйте');
   assert.deepEqual(delCalls[0], ['create', { accountId: 42, chatId: 777, phone: null, kind: 'text', text: 'Здравствуйте' }]);
-  assert.equal(tg.pendingSends.get(99001), 12);
+  assert.deepEqual(tg.pendingSends.get(99001), { id: 12, kind: 'text' });
 
   // reply из другого чата / Chatpush-эпохи — без reply_to
   await tg.sendText({ text: 'ещё', tdlibUserId: '777', replyToMessageId: '398818547' });
@@ -290,7 +373,7 @@ test('SendSucceeded с неизвестным old_message_id (рестарт) �
   const delCalls = [];
   const { tg, client, hooks } = setup({ getMe: ME, getChat: { id: 777, type: { _: 'chatTypePrivate', user_id: 777 } }, getUser: { id: 777, phone_number: '', first_name: 'Иван' } }, {
     deliveries: { STATUS: { SENT: [2, 'Отправлено'], FAILED: [5, 'x'] }, failStale: async () => 0,
-      findByTempId: async (acc, tmp) => { delCalls.push(['find', acc, tmp]); return tmp === 555 ? 31 : null; },
+      findByTempId: async (acc, tmp) => { delCalls.push(['find', acc, tmp]); return tmp === 555 ? { id: 31, kind: 'text' } : null; },
       setStatus: async (...a) => { delCalls.push(['setStatus', ...a]); } },
   });
   await tg.start(); await client.emit(ready);

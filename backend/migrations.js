@@ -1728,6 +1728,7 @@ async function runMigrations(client) {
       updated_at TIMESTAMP DEFAULT NOW()
     )
   `).catch(() => {});
+  await client.query(MESSENGER_HEALTH_DDL);
   await client.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS messenger_accounts_active_channel_idx
       ON messenger_accounts (salon_id, channel) WHERE status = 'active'
@@ -3547,3 +3548,55 @@ CREATE TABLE IF NOT EXISTS paper_folder_events (
 CREATE INDEX IF NOT EXISTS idx_paper_folder_events_client ON paper_folder_events(salon_id,client_id,id);
 `;
 module.exports.PAPER_FOLDERS_DDL = PAPER_FOLDERS_DDL;
+
+// Messenger connection monitoring: no backfill; sending remains opt-in.
+const MESSENGER_HEALTH_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS messenger_accounts_salon_id_id_uq ON messenger_accounts(salon_id,id);
+CREATE TABLE IF NOT EXISTS messenger_health_settings (
+  salon_id integer PRIMARY KEY REFERENCES salons(id),
+  enabled boolean NOT NULL DEFAULT false,
+  channels text[] NOT NULL DEFAULT ARRAY['tdlib','whatsapp','max'],
+  sender_account_id integer,
+  group_id text, topic_id integer,
+  backup_enabled boolean NOT NULL DEFAULT false,
+  version bigint NOT NULL DEFAULT 1,
+  destination_version bigint NOT NULL DEFAULT 1,
+  verified_at timestamptz, test_delivered_at timestamptz, backup_test_delivered_at timestamptz,
+  lease_token uuid, lease_until timestamptz, next_check_at timestamptz, heartbeat_at timestamptz,
+  manual_check_at timestamptz, manual_test_at timestamptz,
+  FOREIGN KEY(salon_id,sender_account_id) REFERENCES messenger_accounts(salon_id,id)
+);
+CREATE TABLE IF NOT EXISTS messenger_health_states (
+  salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  channel text NOT NULL, account_id integer, provider text,
+  status text, reason_code text, source text, auth_state text, connection_state text,
+  checked_at timestamptz, last_success_at timestamptz,
+  sample_at timestamptz, sample_account_id integer, sample_provider text, first_failure_at timestamptz, failures integer NOT NULL DEFAULT 0, successes integer NOT NULL DEFAULT 0,
+  paused_until timestamptz, PRIMARY KEY(salon_id,channel)
+);
+CREATE TABLE IF NOT EXISTS messenger_health_incidents (
+  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  channel text NOT NULL, reason_code text NOT NULL, affected_channels text[] NOT NULL DEFAULT '{}',
+  opened_at timestamptz NOT NULL, closed_at timestamptz, next_reminder_at timestamptz,
+  reminder_number integer NOT NULL DEFAULT 0, PRIMARY KEY(salon_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS messenger_health_open_uq ON messenger_health_incidents(salon_id,channel) WHERE closed_at IS NULL;
+CREATE TABLE IF NOT EXISTS messenger_health_outbox (
+  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  incident_id bigint, kind text NOT NULL, reminder_number integer NOT NULL DEFAULT 0,
+  destination_version bigint NOT NULL, sender_account_id integer NOT NULL, group_id text NOT NULL, topic_id integer,
+  route text NOT NULL DEFAULT 'mila', status text NOT NULL DEFAULT 'pending', reason_code text,
+  attempts integer NOT NULL DEFAULT 0, poll_count integer NOT NULL DEFAULT 0, delivery_id text,
+  lease_token uuid, lease_until timestamptz, due_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(salon_id,id), FOREIGN KEY(salon_id,incident_id) REFERENCES messenger_health_incidents(salon_id,id),
+  FOREIGN KEY(salon_id,sender_account_id) REFERENCES messenger_accounts(salon_id,id),
+  UNIQUE(salon_id,incident_id,kind,reminder_number,destination_version)
+);
+CREATE INDEX IF NOT EXISTS messenger_health_due_idx ON messenger_health_outbox(salon_id,due_at,id) WHERE status IN ('pending','accepted','sending');
+CREATE TABLE IF NOT EXISTS messenger_health_pause_audit (
+  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  channel text NOT NULL, actor_id integer NOT NULL, paused_until timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(salon_id,id)
+);`;
+module.exports.MESSENGER_HEALTH_DDL = MESSENGER_HEALTH_DDL;

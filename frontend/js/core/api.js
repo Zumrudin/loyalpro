@@ -15,7 +15,10 @@ async function api(method, path, body) {
     if (!r.ok) {
       try {
         const j = await r.json();
-        throw new Error(j.error || 'HTTP ' + r.status);
+        const error = new Error(j.error || 'HTTP ' + r.status);
+        error.status = r.status;
+        error.code = j.code || null;
+        throw error;
       } catch (e) {
         // Если сервер вернул HTML вместо JSON (ошибка 404, 502 и т.д.)
         if (e instanceof SyntaxError) {

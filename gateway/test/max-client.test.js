@@ -90,6 +90,25 @@ function setup(over = {}) {
 
 const lastAuth = (repoCalls) => repoCalls.filter(c => c[0] === 'setAuth').at(-1);
 
+test('MAX health requires an open transport and a fresh acknowledgement with ready auth', async () => {
+  const s = setup({ session: { loginToken: 'synthetic' } });
+  await s.client.start();
+  assert.equal(s.client.authState, 'ready');
+  const loginAt = s.deps.now();
+  assert.deepEqual(s.client.connectionHealth(), { connectionState: 'connected', connectionChangedAt: loginAt, lastTransportAckAt: loginAt });
+  const sent = s.last().calls.length;
+  s.advance(56000);
+  assert.deepEqual(s.client.connectionHealth(), { connectionState: 'disconnected', connectionChangedAt: loginAt + 55000, lastTransportAckAt: loginAt, reasonCode: 'transport_stale' });
+  assert.equal(s.client.authState, 'ready');
+  assert.equal(s.last().calls.length, sent);
+  s.last().lastPingAckAt = s.deps.now();
+  s.last().emit('pingAck', s.deps.now(), null);
+  assert.deepEqual(s.client.connectionHealth(), { connectionState: 'connected', connectionChangedAt: s.deps.now(), lastTransportAckAt: s.deps.now() });
+  s.last().isOpen = false;
+  assert.equal(s.client.connectionHealth().connectionState, 'disconnected');
+  await s.client.close();
+});
+
 test('start без токена: HELLO с deviceId и WEB-профилем, QR_START → wait_qr с data-URL в status()', async () => {
   const s = setup({ handlers: { 288: () => ({ qrLink: 'https://max.ru/:auth/t1', trackId: 't1', ttl: 120000, pollingInterval: 5000, expiresAt: 1_700_000_120_000 }), 289: () => ({ status: {} }) } });
   await s.client.start();

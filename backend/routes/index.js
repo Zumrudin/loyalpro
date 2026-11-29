@@ -63,6 +63,7 @@ function mountRoutes(app) {
   app.use('/api/chat',              require('./chat'));
   app.use('/api/agent',             require('./agent-settings'));
   app.use('/api/messaging',         require('./messaging-accounts'));
+  app.use('/api/messaging/health',  require('./messenger-health'));
   app.use('/api/kb',                require('./knowledge-base'));
   app.use('/api/patient-portfolio', require('./patient-portfolio'));
   app.use('/api/broadcasts',        require('./broadcasts'));

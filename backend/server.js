@@ -132,6 +132,7 @@ app.get('/', (req, res) => {
 });
 
 // Mount all routes (webhook + API)
+app.use('/internal/messenger-health/heartbeat', require('./routes/messenger-health-heartbeat'));
 mountRoutes(app);
 
 app.use((err, _req, res, next) => {
@@ -453,6 +454,12 @@ pool.connect()
       startBroadcastWorker();
       require('./services/broadcast-messengers/worker').start();
       startNotificationWorker();
+      if (config.MESSENGER_HEALTH.enabled) {
+        cron.schedule('* * * * *', async () => {
+          try { await require('./services/messenger-health').tick(); }
+          catch (_) { cronLogger.warn('messenger-health: cycle failed'); }
+        }, { timezone: 'Europe/Moscow' });
+      }
       require('./services/care/worker').startCareWorker();
       require('./services/reminders/worker').startRemindersWorker();
       require('./services/paper-folders').start();

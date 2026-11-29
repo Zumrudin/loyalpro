@@ -84,6 +84,10 @@ function defaultDeps() {
 
 function httpError(message, status) { return Object.assign(new Error(message), { status }); }
 
+function transportAckMaxAge(transport) {
+  return (transport.pingIntervalMs || 30000) + (transport.requestTimeoutMs || 20000) + 5000;
+}
+
 class MaxClient {
   constructor(account, deps = {}) {
     this.d = { ...defaultDeps(), ...deps };
@@ -100,6 +104,9 @@ class MaxClient {
     this.passwordHint = null;
     this.transport = null;
     this.connected = false;
+    this.connectionState = 'unknown';
+    this.connectionChangedAt = null;
+    this.lastLoginAckAt = null;
     this.closed = false;
     this.reconnects = 0;
     this.reconnecting = false;
@@ -165,18 +172,30 @@ class MaxClient {
   // ── Соединение ───────────────────────────────────────────────
   async connect() {
     if (this.closed) return;
-    const t = new this.d.Transport({ url: this.d.config.MAX_WS_URL || DEFAULT_WS_URL, requestTimeoutMs: this.d.config.MAX_REQUEST_TIMEOUT_MS });
+    const t = new this.d.Transport({ url: this.d.config.MAX_WS_URL || DEFAULT_WS_URL, requestTimeoutMs: this.d.config.MAX_REQUEST_TIMEOUT_MS, now: this.d.now });
     const old = this.transport;
     this.transport = t;
+    this.lastLoginAckAt = null;
+    this.setConnectionState('connecting');
     MaxClient.retire(old);
     t.on('push', (f) => { if (this.transport === t) this.onPush(f).catch(e => this.log.error(`push op ${f && f.opcode}: ${e.message}`)); });
     t.on('close', (code, reason) => { if (this.transport === t) this.onClose(code, reason).catch(e => this.log.error(`close: ${e.message}`)); });
+    t.on('pingAck', (at, previous) => {
+      if (this.transport !== t || !this.connected) return;
+      const lastAck = Math.max(previous ?? -Infinity, this.lastLoginAckAt ?? -Infinity);
+      if (at - lastAck > transportAckMaxAge(t)) this.connectionChangedAt = at;
+    });
     t.on('error', (e) => this.log.warn(`транспорт: ${e.message}`));
-    await t.connect();
-    if (this.closed) { t.close(); return; }
-    await this.hello(t);
-    if (this.sess.loginToken) await this.login();
-    else await this.beginQr();
+    try {
+      await t.connect();
+      if (this.closed) { t.close(); return; }
+      await this.hello(t);
+      if (this.sess.loginToken) await this.login();
+      else await this.beginQr();
+    } catch (e) {
+      if (this.transport === t) this.setConnectionState('disconnected');
+      throw e;
+    }
   }
 
   async hello(t) {
@@ -190,6 +209,7 @@ class MaxClient {
   async onClose(code, reason) {
     const wasConnected = this.connected;
     this.connected = false;
+    this.setConnectionState('disconnected');
     if (this.closed) return;
     // Всё, что придёт до следующего входа, подберёт догон; граница — сейчас (запас
     // назад на позднее обнаружение обрыва — CATCHUP_MARGIN_MS). Уже открытый разрыв
@@ -260,6 +280,7 @@ class MaxClient {
     this.log.error(message);
     if (stop) {
       this.closed = true; this.qr = null; this.qrTrack = null;
+      this.setConnectionState('disconnected');
       this.releaseWaiters(false);
       if (this.transport) { try { this.transport.close(); } catch (_) { /* уже закрыт */ } }
       await this.setState('error', { error: message });
@@ -474,6 +495,8 @@ class MaxClient {
     }
     if (pairs.length) this.repoWrite('rememberContacts', [this.id, pairs]);
     this.connected = true;
+    this.lastLoginAckAt = this.d.now();
+    this.setConnectionState('connected');
     this.qr = null; this.qrTrack = null; this.reconnects = 0; this.qrRounds = 0;
     this.releaseWaiters(true);
     await this.setState('ready', { error: null, phone: this.ownPhone, displayName: this.displayName });
@@ -531,6 +554,7 @@ class MaxClient {
 
   async onLoggedOut(reason) {
     this.closed = true; this.connected = false;
+    this.setConnectionState('disconnected');
     this.releaseWaiters(false);
     if (this.transport) { try { this.transport.close(); } catch (_) { /* уже закрыт */ } }
     this.d.session.remove(this.dirs().max);
@@ -735,6 +759,26 @@ class MaxClient {
       codeLength: this.authState === 'wait_code' ? this.codeLength : null,
       passwordHint: this.authState === 'wait_password' ? this.passwordHint : null,
     };
+  }
+
+  setConnectionState(state) {
+    if (state === this.connectionState) return;
+    this.connectionState = state;
+    this.connectionChangedAt = this.d.now();
+  }
+
+  connectionHealth() {
+    const t = this.transport;
+    const pingAck = t?.lastPingAckAt;
+    const lastTransportAckAt = pingAck != null && pingAck > (this.lastLoginAckAt ?? -Infinity) ? pingAck : this.lastLoginAckAt;
+    const result = { connectionState: this.connectionState, connectionChangedAt: this.connectionChangedAt, lastTransportAckAt };
+    if (this.closed || (this.connected && !t?.isOpen)) return { ...result, connectionState: 'disconnected' };
+    if (!this.connected) return result;
+    const staleAt = lastTransportAckAt + transportAckMaxAge(t);
+    if (lastTransportAckAt === null || this.d.now() > staleAt) {
+      return { ...result, connectionState: 'disconnected', connectionChangedAt: lastTransportAckAt === null ? this.connectionChangedAt : staleAt, reasonCode: 'transport_stale' };
+    }
+    return result;
   }
 
   enqueueChat(chatId, fn) {
@@ -956,6 +1000,7 @@ class MaxClient {
     this.markAlive(true);
     this.closed = true;
     this.connected = false;
+    this.setConnectionState('disconnected');
     this.qrTrack = null;
     this.releaseWaiters(false);
     const t = this.transport;

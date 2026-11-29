@@ -12,6 +12,11 @@ async function get(id) {
   return db.oneOrNone(`SELECT * FROM messenger_accounts WHERE id=$1 AND provider='gateway'`, [id]);
 }
 
+async function getActiveForSalon(id, salonId) {
+  return db.oneOrNone(`SELECT auth_state, channel FROM messenger_accounts
+    WHERE id=$1 AND salon_id=$2 AND provider='gateway' AND status='active'`, [id, salonId]);
+}
+
 // 'pending' — аккаунт заведён из админки, но канал на него ещё не переключён
 // (переключается бэкендом по auth_state='ready'): клиент поднимать надо, иначе
 // авторизацию нечем вести. Отправки идут только через 'active' (byToken).
@@ -74,4 +79,4 @@ async function phoneByLid(accountId, lid) {
 // MAX: user_id = id пользователя MAX (тот же столбец, что LID у WhatsApp).
 const phoneByUserId = phoneByLid;
 
-module.exports = { get, listActive, byToken, setAuth, contactUserId, rememberContact, rememberContacts, phoneByLid, phoneByUserId, CONTACTS_BATCH };
+module.exports = { get, getActiveForSalon, listActive, byToken, setAuth, contactUserId, rememberContact, rememberContacts, phoneByLid, phoneByUserId, CONTACTS_BATCH };

@@ -26,7 +26,7 @@
 <script src="js/core/api.js"></script>
 <script src="js/core/theme.js?v=2026-11-08p"></script>
 <script src="js/core/auth.js?v=2026-11-24-cashier-workday"></script>
-<script src="js/core/nav.js?v=2026-11-16-sidebar"></script>
+<script src="js/core/nav.js?v=20261129-messenger-health"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=2026-11-16-sidebar"></script>
 <link rel="stylesheet" href="css/journal.css?v=20261116-goods-filters">
@@ -39,6 +39,7 @@
 <link rel="stylesheet" href="css/finance.css?v=2026-11-12fin2">
 <link rel="stylesheet" href="css/stock.css?v=2026-11-15-sale-form">
 <link rel="stylesheet" href="css/paper-folders.css?v=2026-11-24">
+<link rel="stylesheet" href="css/messaging-health.css?v=20261129">
 </head>
 <body>
 
@@ -741,6 +742,74 @@
             <p id="msg-acc-error" style="color:#c33"></p>
             <button class="btn btn-sec" id="msg-acc-restart" style="display:none" data-static-onclick="s111">Запустить заново</button>
           </div>
+          <section id="msg-health" aria-labelledby="msg-health-title" hidden>
+            <div class="msg-health-header">
+              <div>
+                <h2 id="msg-health-title">Контроль связи</h2>
+                <p id="msg-health-mode"></p>
+              </div>
+              <div class="msg-health-actions">
+                <button class="btn btn-sec" type="button" id="msg-health-refresh">Обновить состояние</button>
+                <button class="btn btn-sec" type="button" id="msg-health-check" disabled>Проверить сейчас</button>
+              </div>
+            </div>
+            <p id="msg-health-feedback" role="status"></p>
+            <div id="msg-health-content" hidden>
+              <p id="msg-health-cycle"></p>
+              <label class="msg-health-pause" id="msg-health-pause" for="msg-health-pause-minutes" hidden>Срок паузы уведомлений
+                <select id="msg-health-pause-minutes">
+                  <option value="15">15 минут</option>
+                  <option value="30" selected>30 минут</option>
+                  <option value="60">1 час</option>
+                  <option value="120">2 часа</option>
+                  <option value="1440">24 часа</option>
+                </select>
+              </label>
+              <ul id="msg-health-states" class="msg-health-states" aria-label="Связь мессенджеров"></ul>
+              <form id="msg-health-settings" class="msg-health-settings" hidden>
+                <fieldset id="msg-health-config">
+                  <legend>Настройки мониторинга</legend>
+                  <div class="msg-health-options">
+                    <label><input name="channel" type="checkbox" value="tdlib"> Telegram</label>
+                    <label><input name="channel" type="checkbox" value="whatsapp"> WhatsApp</label>
+                    <label><input name="channel" type="checkbox" value="max"> MAX</label>
+                  </div>
+                  <div class="msg-health-fields">
+                    <label class="fl" for="msg-health-sender">Telegram-аккаунт Милы
+                      <select id="msg-health-sender" name="senderAccountId"></select>
+                    </label>
+                    <label class="fl" for="msg-health-group">ID служебной группы Telegram
+                      <input id="msg-health-group" name="groupId" type="text" inputmode="text" maxlength="17" autocomplete="off">
+                    </label>
+                    <label class="fl" id="msg-health-topic-field" for="msg-health-topic" hidden>ID темы, если в группе включены темы
+                      <input id="msg-health-topic" name="topicId" type="text" inputmode="numeric" maxlength="10" autocomplete="off">
+                    </label>
+                  </div>
+                  <p id="msg-health-binding"></p>
+                  <div class="msg-health-options" id="msg-health-backup-options" hidden>
+                    <label><input id="msg-health-backup" name="backupEnabled" type="checkbox"> Использовать резервного бота</label>
+                  </div>
+                  <div class="msg-health-options">
+                    <label><input id="msg-health-enabled" name="enabled" type="checkbox" aria-describedby="msg-health-enable-hint"> Включить мониторинг</label>
+                  </div>
+                  <p id="msg-health-enable-hint"></p>
+                  <div class="msg-health-actions">
+                    <button class="btn btn-pri" type="submit" id="msg-health-save">Сохранить настройки</button>
+                    <button class="btn btn-sec" type="button" id="msg-health-test" disabled>Отправить тест в группу</button>
+                    <button class="btn btn-sec" type="button" id="msg-health-test-backup" hidden disabled>Отправить тест резервным ботом</button>
+                  </div>
+                </fieldset>
+              </form>
+              <div class="msg-health-history">
+                <h3>Инциденты</h3>
+                <ul id="msg-health-incidents"></ul>
+                <h3>Уведомления</h3>
+                <p id="msg-health-delivered"></p>
+                <p id="msg-health-delivery-mode">Если Telegram Милы или общий шлюз недоступен, уведомления ожидают восстановления связи.</p>
+                <ul id="msg-health-deliveries"></ul>
+              </div>
+            </div>
+          </section>
         </div>
 
         <!-- ── Уровни и кэшбэк ── -->
@@ -2677,6 +2746,7 @@
 <script src="js/pages/agent-settings.js?v=2026-09-20"></script>
 <script src="js/pages/agent-model.js?v=2026-09-27"></script>
 <script src="js/pages/messaging-accounts.js?v=2026-10-14"></script>
+<script src="js/pages/messaging-health.js?v=20261129-group-validation"></script>
 <script src="js/pages/patient-portfolio.js?v=2026-06-01e"></script>
 <script src="js/pages/staff-dashboard.js?v=2026-11-08p"></script>
 <script src="js/pages/users.js"></script>

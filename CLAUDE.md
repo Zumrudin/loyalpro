@@ -45,6 +45,10 @@ npx jest <имя без .test.js>     # Jest-сьюты
 ```
 Jest идёт в `TZ=Europe/Moscow` — как боевой процесс (`ecosystem.config.js`): `backend/jest.config.js` → `jest.global-setup.js`. ЗАЧЕМ: хост дев-сервера в UTC, и регрессия класса «pg отдаёт DATE полуночью локальной TZ, `toISOString()` даёт вчера» (`messenger-stats.dateKey`, 2026-10-03) на UTC-хосте невидима — тест зеленел и на сломанном коде. `process.env.TZ` внутри тест-файла НЕ действует (песочница Jest), только `globalSetup`.
 
+## Messenger health monitoring
+
+- Connection monitoring and owner-only group tests: `backend/services/messenger-health/`, `backend/routes/messenger-health.js`, and `frontend/js/pages/messaging-health.js`. Both server flags default off; salon alerts require a verified destination and a confirmed test. Setup: `docs/2026-11-29-messenger-health-runbook.md`; production rollout: `docs/2026-11-29-messenger-health-production.md`.
+
 ## Architecture
 
 ### Backend structure

@@ -120,3 +120,16 @@ test('ответ на PING (в т.ч. ошибкой сервера) обнул�
     assert.equal(t.isOpen, true);
   } finally { t.close(); }
 });
+
+test('only a matching successful PING response refreshes the transport acknowledgement', async () => {
+  const t = mk({ now: () => 42 });
+  await t.connect();
+  const request = t.request(1, { interactive: true });
+  FakeWs.last.reply({ cmd: 0, seq: 0, opcode: 1 });
+  FakeWs.last.reply({ cmd: 1, seq: 1, opcode: 1 });
+  assert.equal(t.lastPingAckAt, null);
+  FakeWs.last.reply({ cmd: 1, seq: 0, opcode: 1 });
+  await request;
+  assert.equal(t.lastPingAckAt, 42);
+  t.close();
+});

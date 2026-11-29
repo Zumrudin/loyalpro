@@ -187,6 +187,71 @@ test('GET /internal/accounts/:id/status без живого клиента → �
   assert.equal((await call(app, 'GET', '/internal/accounts/9/status', { headers: H })).status, 404);
 });
 
+const alertHeaders = { 'x-gateway-secret': 'sec', 'x-gateway-salon-id': '5' };
+
+test('internal health is scoped and excludes authorization details from runtime and database replies', async () => {
+  const d = deps({ tg: {
+    account: { salon_id: 5 },
+    connectionHealth: () => ({ connectionState: 'disconnected', connectionChangedAt: 1000, privateDetail: 'synthetic private data' }),
+    status() { throw new Error('monitor must not read full auth status'); },
+  } });
+  d.repo.getActiveForSalon = async (id, salonId) => id === 7 && salonId === 5
+    ? { auth_state: 'ready', auth_error: 'private detail', qr: 'private detail' } : null;
+  const app = createApp(d);
+  const url = '/internal/accounts/7/health';
+  assert.equal((await call(app, 'GET', url)).status, 401);
+  assert.equal((await call(app, 'GET', url, { headers: { 'x-gateway-secret': 'sec' } })).status, 400);
+  assert.equal((await call(app, 'GET', url, { headers: { ...alertHeaders, 'x-gateway-salon-id': '6' } })).status, 404);
+  const runtime = await call(app, 'GET', url, { headers: alertHeaders });
+  assert.equal(runtime.status, 200);
+  assert.ok(Number.isFinite(Date.parse(runtime.json.checkedAt)));
+  assert.deepEqual(runtime.json, {
+    runtimePresent: true, authState: 'ready', connectionState: 'disconnected', source: 'runtime',
+    checkedAt: runtime.json.checkedAt, connectionChangedAt: '1970-01-01T00:00:01.000Z', lastTransportAckAt: null, reasonCode: 'connection_disconnected',
+  });
+  d.registry.get = () => null;
+  const database = await call(app, 'GET', url, { headers: alertHeaders });
+  assert.deepEqual(database.json, {
+    runtimePresent: false, authState: 'ready', connectionState: 'unknown', source: 'database',
+    checkedAt: database.json.checkedAt, connectionChangedAt: null, lastTransportAckAt: null, reasonCode: 'runtime_missing',
+  });
+  d.repo.getActiveForSalon = async () => { throw new Error('private detail'); };
+  assert.deepEqual(await call(app, 'GET', url, { headers: alertHeaders }), { status: 503, json: { error: 'health_unavailable' } });
+});
+
+test('alert routes read or send only scoped verified groups and return safe delivery states', async () => {
+  const calls = [];
+  let verification = { verified: true, title: 'private group title' };
+  let delivery = { status_id: 2, error: 'private provider error' };
+  const d = deps({ tg: {
+    account: { salon_id: 5 },
+    verifyAlertDestination: async (...args) => { calls.push(['verify', ...args]); return verification; },
+    sendText: async args => { calls.push(['send', args]); return 12; },
+  } });
+  d.repo.getActiveForSalon = async (id, salonId) => id === 7 && salonId === 5 ? { channel: 'tdlib' } : null;
+  d.deliveries.getAlert = async (id, salonId, deliveryId) => id === 7 && salonId === 5 && deliveryId === 12 ? delivery : null;
+  const app = createApp(d);
+  const destination = '/internal/accounts/7/alert-destination';
+  const deliver = '/internal/accounts/7/alert-deliveries';
+  const body = { chatId: '-100123', topicId: '42', text: 'Synthetic alert' };
+  assert.equal((await call(app, 'GET', `${destination}?chatId=-100123`)).status, 401);
+  assert.equal((await call(app, 'POST', deliver, { body })).status, 401);
+  assert.equal((await call(app, 'GET', `${deliver}/g12`)).status, 401);
+  assert.equal((await call(app, 'GET', `${destination}?chatId=100123`, { headers: alertHeaders })).status, 400);
+  assert.deepEqual((await call(app, 'GET', `${destination}?chatId=-100123&topicId=42`, { headers: alertHeaders })).json, { verified: true });
+  assert.deepEqual(calls, [['verify', -100123, 42]]);
+  verification = { verified: false, reasonCode: 'group_forbidden' };
+  assert.deepEqual(await call(app, 'POST', deliver, { headers: alertHeaders, body }), { status: 422, json: { error: 'group_forbidden' } });
+  assert.equal(calls.some(c => c[0] === 'send'), false);
+  verification = { verified: true };
+  assert.deepEqual(await call(app, 'POST', deliver, { headers: alertHeaders, body }), { status: 200, json: { deliveryId: 'g12' } });
+  assert.deepEqual(calls.at(-1), ['send', { text: body.text, tdlibUserId: -100123, topicId: 42, alert: true }]);
+  assert.deepEqual((await call(app, 'GET', `${deliver}/g12`, { headers: alertHeaders })).json, { status: 'confirmed' });
+  delivery = { status_id: 5, error: 'raw error or unknown delivery' };
+  assert.deepEqual((await call(app, 'GET', `${deliver}/g12`, { headers: alertHeaders })).json, { status: 'unknown' });
+  assert.equal((await call(app, 'GET', `${deliver}/g12`, { headers: { ...alertHeaders, 'x-gateway-salon-id': '6' } })).status, 404);
+});
+
 test('GET /health — без авторизации, перечисляет аккаунты', async () => {
   const r = await call(createApp(deps()), 'GET', '/health');
   assert.deepEqual(r.json, { ok: true, accounts: [{ id: 7, authState: 'ready' }] });

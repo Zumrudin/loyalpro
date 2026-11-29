@@ -113,6 +113,20 @@ module.exports = {
     secret:        process.env.MESSAGING_GATEWAY_SECRET        || '',
     webhookSecret: process.env.GATEWAY_WEBHOOK_SECRET          || '',
   },
+  // Independent opt-ins: observe without sending when deliveryEnabled=false.
+  MESSENGER_HEALTH: {
+    enabled: process.env.MESSENGER_HEALTH_ENABLED === 'true',
+    deliveryEnabled: process.env.MESSENGER_HEALTH_DELIVERY_ENABLED === 'true',
+    heartbeatSecret: process.env.MESSENGER_HEALTH_HEARTBEAT_SECRET || '',
+    heartbeatSalonId: Number(process.env.MESSENGER_HEALTH_HEARTBEAT_SALON_ID || 0),
+  },
+  // Explicitly bound to one salon AND the configured group; never an implicit ops-chat fallback.
+  MESSENGER_HEALTH_FALLBACK: {
+    salonId: Number(process.env.MESSENGER_HEALTH_FALLBACK_SALON_ID || 0),
+    groupId: process.env.MESSENGER_HEALTH_FALLBACK_GROUP_ID || '',
+    topicId: process.env.MESSENGER_HEALTH_FALLBACK_TOPIC_ID || null,
+    token: process.env.MESSENGER_HEALTH_FALLBACK_BOT_TOKEN || '',
+  },
   // Optional private, loopback-only source for gateway media when the gateway
   // runs outside this release filesystem. Keep empty for the local-file path.
   // The exact origin is deliberately fixed: this endpoint must never become an

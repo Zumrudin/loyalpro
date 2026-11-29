@@ -46,6 +46,8 @@ class MaxTransport extends EventEmitter {
     this.pingInteractive = opts.pingInteractive === undefined ? true : !!opts.pingInteractive;
     this.maxPingFailures = opts.maxPingFailures || 2;
     this.pingFailures = 0;
+    this.lastPingAckAt = null;
+    this.now = opts.now || Date.now;
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs || 15000;
     this.WebSocket = opts.WebSocket || require('ws');
     this.ws = null;
@@ -57,6 +59,7 @@ class MaxTransport extends EventEmitter {
   }
 
   connect() {
+    this.lastPingAckAt = null;
     return new Promise((resolve, reject) => {
       const ws = new this.WebSocket(this.url, { headers: this.headers, handshakeTimeout: this.handshakeTimeoutMs });
       this.ws = ws;
@@ -113,7 +116,14 @@ class MaxTransport extends EventEmitter {
       clearTimeout(p.timer);
       this.pending.delete(key);
       if (frame.cmd === CMD.ERROR) p.reject(new MaxServerError(frame.opcode, frame.payload));
-      else p.resolve(frame.payload);
+      else {
+        if (frame.opcode === Op.PING) {
+          const previous = this.lastPingAckAt;
+          this.lastPingAckAt = this.now();
+          this.emit('pingAck', this.lastPingAckAt, previous);
+        }
+        p.resolve(frame.payload);
+      }
       return;
     }
     this.emit('push', frame);
