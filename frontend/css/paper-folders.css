@@ -19,3 +19,10 @@
   .pf-prepared { margin-left:auto; }
   .pf-number { min-width:60px; font-size:12px; }
 }
+
+.pf-row.pf-primary { background:#edf7ef; border-radius:8px; padding-left:10px; padding-right:10px; }
+.pf-number-block { flex-shrink:0; }
+.pf-number-assigned, .pf-number-note { color:#25633b; }
+.pf-number-note { font-size:10px; margin-top:3px; }
+.pf-primary-badge { display:inline-block; background:#d5eadb; color:#25633b; border-radius:4px; padding:2px 6px; font-size:11px; font-weight:600; }
+.pf-prepared { min-width:32px; min-height:32px; justify-content:center; cursor:pointer; }

@@ -263,7 +263,7 @@ async function day(salonId, date) {
   const effective = applyOverlay(actual, pending).filter(r => live(r) && dayKey(new Date(dateTime(r))) === date);
   const folders = await db.any(`SELECT f.*,o.overlay->'client'->>'phone' AS pending_phone FROM paper_folders f
     LEFT JOIN journal_outbox o ON o.salon_id=f.salon_id AND o.id=f.outbox_id WHERE f.salon_id=$1`, [salonId]);
-  const clients = await db.any(`SELECT id,name,phone,yclients_client_id FROM clients WHERE salon_id=$1 AND
+  const clients = await db.any(`SELECT id,name,phone,yclients_client_id,salon_id,visits_count,last_visit_at FROM clients WHERE salon_id=$1 AND
     (id=ANY($2::integer[]) OR yclients_client_id=ANY($3::bigint[]) OR right(regexp_replace(COALESCE(phone,''),'[^0-9]','','g'),10)=ANY($4::text[]))`,
   [salonId,effective.map(r=>r._clientId).filter(Boolean),effective.map(r=>r.client?.id).filter(Boolean),effective.map(r=>phoneKey(r.client?.phone)).filter(p=>p.length===10)]);
   const items = new Map();
@@ -278,6 +278,7 @@ async function day(salonId, date) {
     const time = new Date(dateTime(r)).toLocaleTimeString('ru', {timeZone:'Europe/Moscow',hour:'2-digit',minute:'2-digit'});
     if (items.has(key)) { const item=items.get(key); item.visits++; if(time<item.time)item.time=time; continue; }
     items.set(key,{key,outboxId:f?.outbox_id ? Number(f.outbox_id) : null,clientId:c?.id ?? null,name:c?.name || r.client?.name || r._name || 'Новая запись',...view(f),time,visits:1,
+      isPrimary: c ? await primary(db, c, actual.filter(record => belongs(record, c))) : Boolean(f?.outbox_id),
       needsNumber:!f?.number,task:!f?.number ? (f?.cycle_started_at ? 'Нет свободного номера папки' : 'Папка не зарегистрирована — проверить')
         : (f.prepared || f.committed) ? 'Подготовить папку к приёму'
           : f.archived ? 'Подготовить новый договор' : 'Создать бумажный пакет'});

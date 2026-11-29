@@ -231,10 +231,10 @@ function wdFolderListHtml(items) {
     const outboxId = Number(item.outboxId);
     const binding = id > 0 ? 'data-folder-prepared="' + id + '"' : 'data-folder-outbox="' + outboxId + '"';
     const number = Number(item.number) > 0 ? '№ ' + Number(item.number) : 'Номер не назначен';
-    return `<div class="wd-row pf-row"><div class="wd-time pf-number">${esc(number)}</div>
-      <div class="wd-main"><div class="wd-name">${esc(item.name || 'Пациент')}${item.archived ? ' · Архив' : ''}</div>
+    return `<div class="wd-row pf-row${item.isPrimary ? ' pf-primary' : ''}"><div class="pf-number-block"><div class="wd-time pf-number${item.isPrimary && Number(item.number) > 0 ? ' pf-number-assigned' : ''}">${esc(number)}</div>${item.isPrimary && Number(item.number) > 0 ? '<div class="pf-number-note">Номер присвоен</div>' : ''}</div>
+      <div class="wd-main"><div class="wd-name">${esc(item.name || 'Пациент')}${item.archived ? ' · Архив' : ''}${item.isPrimary ? ' <span class="pf-primary-badge">Первичный</span>' : ''}</div>
       <div class="wd-sub">${esc(item.time || '')} · ${esc(item.task || (item.archived ? 'Новый договор и пакет документов' : (!item.prepared ? 'Создать пакет документов' : 'Взять папку к приёму')))}</div></div>
-      <label class="pf-prepared"><input type="checkbox" ${binding} ${item.prepared ? 'checked' : ''} ${!item.number ? 'disabled' : ''}> Пакет создан</label></div>`;
+      <label class="pf-prepared"><input type="checkbox" aria-label="Пакет создан" title="Пакет создан" ${binding} ${item.prepared ? 'checked' : ''} ${!item.number ? 'disabled' : ''}></label></div>`;
   }).join('') : '<div class="empty">На выбранную дату пациентов нет</div>';
 }
 async function wdLoadFolders() {

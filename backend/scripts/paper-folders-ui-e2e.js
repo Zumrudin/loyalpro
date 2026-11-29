@@ -60,7 +60,7 @@ async function main() {
           { clientId: 1, name: 'Синтетический пациент 100', number: 100, time: '12:00', prepared: true, task: 'Взять папку' },
           { clientId: 2, name: 'Синтетический пациент 9', number: 9, time: '11:00', archived: true, prepared: false, task: 'Подготовить новый договор' },
           { clientId: 2, name: 'Повторный визит', number: 9, time: '14:00', archived: true, prepared: false },
-          { key: 'pending:synthetic', clientId: null, outboxId: 12, name: 'Новый пациент из очереди', number: 3, time: '10:00', prepared: false, task: 'Создать пакет документов' },
+          { key: 'pending:synthetic', clientId: null, outboxId: 12, isPrimary: true, name: 'Новый пациент из очереди', number: 3, time: '10:00', prepared: false, task: 'Создать пакет документов' },
           { key: 'pending:synthetic', clientId: null, outboxId: 13, name: 'Повторная запись из очереди', number: 3, time: '15:00', prepared: false },
         ];
         return send({ date: url.searchParams.get('date'), capacity: 2000, updatedAt: '2030-01-02T09:30:00Z', occupied: listMode === 'full' ? 2000 : 2, free: listMode === 'full' ? 0 : 1998, items });
@@ -96,6 +96,13 @@ async function main() {
     assert.equal(requestedDates[0], tomorrow);
     assert.deepEqual(await page.$$eval('.pf-number', elements => elements.map(element => element.textContent)), ['№ 3', '№ 9', '№ 100']);
     assert.equal(await page.$$eval('.pf-row', elements => elements.length), 3);
+    assert.equal(await page.$$eval('.pf-primary', elements => elements.length), 1);
+    assert.equal(await page.$eval('.pf-primary', element => getComputedStyle(element).backgroundColor), 'rgb(237, 247, 239)', 'Primary package must have a visible green background');
+    assert(await page.$$eval('.pf-row:not(.pf-primary)', elements => elements.every(element => getComputedStyle(element).backgroundColor !== 'rgb(237, 247, 239)')), 'Returning patients must not receive primary highlighting');
+    assert.equal(await page.$eval('.pf-number-note', element => element.textContent), 'Номер присвоен');
+    assert.equal(await page.$eval('.pf-prepared', element => element.textContent.trim()), '');
+    assert.equal(await page.$eval('.pf-prepared input', element => element.getAttribute('aria-label')), 'Пакет создан');
+
     assert((await page.$eval('#wdFolderCounts', element => element.textContent)).includes('Пациентов: 3'));
     assert.equal(await page.$eval('[data-folder-prepared="2"]', element => element.disabled), false);
     await page.click('[data-folder-outbox="12"]');

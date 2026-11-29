@@ -143,3 +143,19 @@ test('day summary includes server refresh time explicitly in Moscow timezone', a
   expect(elements.get('wdFolderCounts').innerHTML).toContain('Обновлено:');
   expect(elements.get('wdFolderCounts').innerHTML).toContain('12:30 МСК');
 });
+
+test('primary patients highlight assigned numbers without claiming unassigned numbers', () => {
+  const { context } = ui('workday');
+  const assigned = context.wdFolderListHtml([{ clientId: 1, isPrimary: true, number: 24 }]);
+  expect(assigned).toContain('pf-primary-badge');
+  expect(assigned).toContain('Номер присвоен');
+  expect(assigned).toContain('aria-label="Пакет создан"');
+  expect(assigned).not.toContain('> Пакет создан');
+  const missing = context.wdFolderListHtml([{ clientId: 2, isPrimary: true }]);
+  expect(missing).toContain('Первичный');
+  expect(missing).toContain('Номер не назначен');
+  expect(missing).not.toContain('Номер присвоен');
+  const returning = context.wdFolderListHtml([{ clientId: 3, number: 25, isPrimary: false }]);
+  expect(returning).not.toContain('pf-primary');
+  expect(returning).not.toContain('Номер присвоен');
+});
