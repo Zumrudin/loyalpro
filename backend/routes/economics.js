@@ -10,6 +10,8 @@ const { db } = require('../db');
 const store = require('../services/economics/store');
 const report = require('../services/economics/report');
 const sync = require('../services/economics/sync');
+const abonements = require('../services/economics/abonements');
+const goodsPayroll = require('../services/economics/payroll-goods');
 const { FIXED_CATEGORIES } = require('../services/economics/fixed-categories');
 const { EQUIPMENT_SEED } = require('../services/economics/equipment-seed');
 const { equipmentMonthly } = require('../services/economics/allocation');
@@ -49,34 +51,59 @@ function parseIdList(v, label) {
   if (ids.some(x => !x)) return { error: `${label} — целые положительные id` };
   return { value: [...new Set(ids)] };
 }
-// Схема оплаты (спека 2026-10-19-economics-pay-schemes-design.md §2): линии с процентом,
-// базой, коэффициентом ФОТ (null = из настроек салона), фиксом и целями.
+// Новые линии содержат тип позиции и режим оплаты. Старый формат принимается
+// для совместимости API и сохраняет расчёт с фиксом за визит.
 function parsePayScheme(b) {
   b = b || {};
-  const title = String(b.title || '').trim();
+  const title = typeof b.title === 'string' ? b.title.trim() : '';
   if (!title || title.length > 120) return { error: 'Название схемы — 1–120 символов' };
   if (!Array.isArray(b.lines) || !b.lines.length || b.lines.length > MAX_SCHEME_LINES) return { error: `Линии — список из 1–${MAX_SCHEME_LINES}` };
   const lines = [];
   for (const [i, l] of b.lines.entries()) {
     const n = i + 1;
     if (!l || typeof l !== 'object' || Array.isArray(l)) return { error: `Линия ${n}: объект` };
-    const percent = typeof l.percent === 'number' || typeof l.percent === 'string' ? Number(l.percent) : NaN;
+    const explicit = ['itemType', 'payType', 'fixedPerUnit', 'goods', 'goodsCategories'].some(key => Object.hasOwn(l, key));
+    if (explicit && !['service', 'goods'].includes(l.itemType)) return { error: `Линия ${n}: тип позиции service или goods` };
+    if (explicit && !['percent', 'fixed'].includes(l.payType)) return { error: `Линия ${n}: тип оплаты percent или fixed` };
+    const unitFixed = explicit && l.payType === 'fixed';
+    const percent = unitFixed && l.percent == null ? 0
+      : typeof l.percent === 'number' || typeof l.percent === 'string' ? Number(l.percent) : NaN;
     if (l.percent === '' || !Number.isFinite(percent) || percent < 0 || percent > 100) return { error: `Линия ${n}: процент 0–100` };
-    if (!PAY_BASES.includes(l.base)) return { error: `Линия ${n}: база gross или net_of_materials` };
+    const base = unitFixed && l.base == null ? 'gross' : l.base;
+    if (!PAY_BASES.includes(base)) return { error: `Линия ${n}: база gross или net_of_materials` };
+    if (l.itemType === 'goods' && base !== 'gross') return { error: `Линия ${n}: база для товаров — gross` };
     let mult = null;
     if (!(l.payrollMultiplier === undefined || l.payrollMultiplier === null || l.payrollMultiplier === '')) {
       mult = (typeof l.payrollMultiplier === 'number' || typeof l.payrollMultiplier === 'string') ? Number(l.payrollMultiplier) : NaN;
       if (!Number.isFinite(mult) || mult < 1 || mult > 3) return { error: `Линия ${n}: коэффициент ФОТ 1–3 (пусто — из настроек)` };
     }
-    const fixed = l.fixedPerVisit === undefined || l.fixedPerVisit === null || l.fixedPerVisit === '' ? 0 : Number(l.fixedPerVisit);
+    const fixed = l.fixedPerVisit == null || l.fixedPerVisit === '' ? 0
+      : typeof l.fixedPerVisit === 'number' || typeof l.fixedPerVisit === 'string' ? Number(l.fixedPerVisit) : NaN;
     if (!Number.isFinite(fixed) || fixed < 0 || fixed > 1e7) return { error: `Линия ${n}: фикс за визит ≥ 0` };
     const cats = parseIdList(l.categories, `Линия ${n}: категории`); if (cats.error) return cats;
     const svcs = parseIdList(l.services, `Линия ${n}: услуги`); if (svcs.error) return svcs;
-    lines.push({ percent, base: l.base, payroll_multiplier: mult, fixed_per_visit: fixed, categories: cats.value, services: svcs.value });
+    if (!explicit) {
+      lines.push({ percent, base, payroll_multiplier: mult, fixed_per_visit: fixed, categories: cats.value, services: svcs.value });
+      continue;
+    }
+    const fixedPerUnit = !unitFixed && (l.fixedPerUnit == null || l.fixedPerUnit === '') ? 0
+      : (typeof l.fixedPerUnit === 'number' || typeof l.fixedPerUnit === 'string') && l.fixedPerUnit !== '' ? Number(l.fixedPerUnit) : NaN;
+    if (!Number.isFinite(fixedPerUnit) || fixedPerUnit < 0 || fixedPerUnit > 1e7) return { error: `Линия ${n}: фикс за единицу ≥ 0` };
+    if (fixed > 0) return { error: `Линия ${n}: для новой линии укажите фикс за единицу` };
+    if ((unitFixed && percent > 0) || (!unitFixed && fixedPerUnit > 0)) return { error: `Линия ${n}: выберите процент или фикс` };
+    const goods = parseIdList(l.goods, `Линия ${n}: товары`); if (goods.error) return goods;
+    const goodsCats = parseIdList(l.goodsCategories, `Линия ${n}: категории товаров`); if (goodsCats.error) return goodsCats;
+    const isGoods = l.itemType === 'goods';
+    if (isGoods ? cats.value.length || svcs.value.length : goods.value.length || goodsCats.value.length) {
+      return { error: `Линия ${n}: услуги и товары задаются в разных линиях` };
+    }
+    const targets = isGoods ? { goods: goods.value, goods_categories: goodsCats.value } : { categories: cats.value, services: svcs.value };
+    lines.push({ item_type: l.itemType, pay_type: l.payType, percent, fixed_per_unit: fixedPerUnit, base, payroll_multiplier: mult, ...targets });
   }
   const conflicts = schemeLineConflicts(lines);
   if (conflicts.length) return { error: conflictText(conflicts[0]) };
-  return { value: { title, note: String(b.note || '').slice(0, 500), lines } };
+  const note = typeof b.note === 'string' ? b.note.slice(0, 500) : '';
+  return { value: { title, note, lines } };
 }
 function parsePayAssignment(b) {
   b = b || {};
@@ -278,13 +305,14 @@ router.post('/services/:serviceId(\\d+)/tech-card/lookup', async (req, res) => {
 router.get('/dictionaries', async (req, res) => {
   try {
     const salon = await salonOr404(req, res); if (!salon) return;
-    const [local, staff, recentServices] = await Promise.all([
+    const [local, staff, recentServices, goods] = await Promise.all([
       loadCatalog(salon.id), store.listDictionaryStaff(salon.id), store.listRecentServices(salon.id),
+      goodsPayroll.dictionaries(salon.id),
     ]);
     const d = buildDictionaries({ ...local, staff, recentServices });
     d.degraded = false;
     d.unlinked_services = local.unlinkedServices;
-    res.json(d);
+    res.json({ ...d, ...goods });
   } catch (e) { fail(res, 'dictionaries')(e); }
 });
 
@@ -377,6 +405,33 @@ router.get('/payroll-check', async (req, res) => {
     const salon = await salonOr404(req, res); if (!salon) return;
     res.json(await report.payrollCheck(salon, m.slice(0, 7)));
   } catch (e) { fail(res, 'payroll-check')(e); }
+});
+
+// Reads YClients; writes only the local payroll evidence mirror. The same lock
+// as nightly economics prevents overlapping batches from consuming the quota.
+router.post('/payroll-sync', async (req, res) => {
+  const rawMonth = req.body && req.body.month;
+  const month = typeof rawMonth === 'string' && !rawMonth.startsWith('0000-') ? parseMonth(rawMonth) : null;
+  if (!month) return res.status(400).json({ error: 'month в формате YYYY-MM' });
+  const before = req.body.refreshBefore;
+  if (before !== undefined && (typeof before !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(before)
+    || !Number.isFinite(Date.parse(before)) || Date.parse(before)>Date.now())) {
+    return res.status(400).json({ error: 'Некорректная дата начала обновления' });
+  }
+  const refreshBefore = before || new Date().toISOString();
+  try {
+    const salon = await salonOr404(req, res); if (!salon) return;
+    const key = month.slice(0,7);
+    const { daysInMonth } = require('../services/economics/allocation');
+    const result = await sync.runExclusive(salon.id, () => abonements.syncPeriod(salon,
+      `${key}-01`, `${key}-${String(daysInMonth(key)).padStart(2,'0')}`, { limit: 20, refreshBefore }));
+    report.invalidate(salon.id);
+    res.json({ ...result, refreshBefore });
+  } catch (e) {
+    if (e.code === 'BUSY') return res.status(409).json({ error: 'Синхронизация уже идёт' });
+    // No upstream payload or request URL (may contain private identifiers).
+    res.status(502).json({ error: 'Не удалось обновить данные абонементов. Повторите позже.' });
+  }
 });
 
 // ── постоянные расходы и аппараты ──

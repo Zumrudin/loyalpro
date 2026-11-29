@@ -346,6 +346,12 @@ async function runNightly(salon, opts = {}) {
     await step('gaps', () => healGoodsGaps(salon, opts));
     await step('learn', () => learnTechCardLinks(salon, opts));
     await step('lastReceipts', () => store.refreshAllLastReceipts(salon.id));
+    await step('payrollAbonements', async () => {
+      const now = opts.now || new Date();
+      const result = await require('./abonements').syncPeriod(salon, mskDate(now, -31), mskDate(now), { limit: 20 });
+      if (result.failed) out.errors.payrollAbonements = 'payroll_documents_unverified';
+      return result;
+    });
     out.ok = Object.keys(out.errors).length === 0;
     logger.info(`salon=${salon.id}: ночной проход ${out.ok ? 'ok' : 'с ошибками'}: ${JSON.stringify(out.steps)} ${JSON.stringify(out.errors)}`);
     return out;

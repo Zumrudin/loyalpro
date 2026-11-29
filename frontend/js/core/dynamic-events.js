@@ -232,6 +232,18 @@ UIEvents.register({
 "economics-24": function (event, args) {
   ecoEditAssignment(null);
 },
+"economics.line-item-type": function (event, args) {
+  ecoLineField(args[0], 'itemType', this.value);
+  if (this.value === 'goods') ecoLineField(args[0], 'base', 'gross');
+  ecoRenderSchemeForm();
+},
+"economics.line-pay-type": function (event, args) {
+  ecoLineField(args[0], 'payType', this.value);
+  ecoRenderSchemeForm();
+},
+"economics.payroll-sync": function () {
+  ecoPayrollSync();
+},
 "economics-25": function (event, args) {
   ecoPayrollCheck();
 },

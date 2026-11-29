@@ -1729,6 +1729,8 @@ async function runMigrations(client) {
     )
   `).catch(() => {});
   await client.query(MESSENGER_HEALTH_DDL);
+  await client.query(FINANCE_EXTERNAL_DDL);
+  await client.query(PAYROLL_ABONEMENT_DDL);
   await client.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS messenger_accounts_active_channel_idx
       ON messenger_accounts (salon_id, channel) WHERE status = 'active'
@@ -3600,3 +3602,65 @@ CREATE TABLE IF NOT EXISTS messenger_health_pause_audit (
   created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(salon_id,id)
 );`;
 module.exports.MESSENGER_HEALTH_DDL = MESSENGER_HEALTH_DDL;
+
+const FINANCE_EXTERNAL_DDL = `
+CREATE TABLE IF NOT EXISTS finance_external_operations (
+ id BIGSERIAL PRIMARY KEY,
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ yclients_operation_id BIGINT NOT NULL,
+ source_updated_at TIMESTAMPTZ,
+ observed_at TIMESTAMPTZ NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('active','cancelled')),
+ source TEXT NOT NULL DEFAULT 'reconcile',
+ payload JSONB NOT NULL DEFAULT '{}',
+ UNIQUE(salon_id,yclients_operation_id), UNIQUE(salon_id,id)
+);
+ALTER TABLE finance_operations ADD COLUMN IF NOT EXISTS external_operation_id BIGINT;
+CREATE UNIQUE INDEX IF NOT EXISTS finance_ops_external_uq ON finance_operations(salon_id,external_operation_id) WHERE external_operation_id IS NOT NULL;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_operations'::regclass AND conname='finance_ops_external_tenant_fk') THEN
+  ALTER TABLE finance_operations ADD CONSTRAINT finance_ops_external_tenant_fk
+    FOREIGN KEY(salon_id,external_operation_id) REFERENCES finance_external_operations(salon_id,id) NOT VALID;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_operations'::regclass AND conname='finance_operations_kind_v3_check') THEN
+  ALTER TABLE finance_operations DROP CONSTRAINT IF EXISTS finance_operations_kind_check,
+    DROP CONSTRAINT IF EXISTS finance_operations_kind_v2_check,
+    ADD CONSTRAINT finance_operations_kind_v3_check CHECK(kind IN
+    ('visit_payment','payment_reversal','bonus_redemption','bonus_accrual','bonus_adjustment','bonus_opening',
+     'goods_sale','certificate_sale','abonement_sale','deposit','other_income','manual_income','manual_expense','other_expense')) NOT VALID;
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS finance_external_observed ON finance_external_operations(salon_id,observed_at);
+`;
+module.exports.FINANCE_EXTERNAL_DDL = FINANCE_EXTERNAL_DDL;
+
+const PAYROLL_ABONEMENT_DDL = `
+CREATE TABLE IF NOT EXISTS payroll_abonement_checks (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  record_id BIGINT NOT NULL,
+  document_id BIGINT NOT NULL,
+  source_fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('complete', 'failed', 'unsupported')),
+  service_ids BIGINT[] NOT NULL DEFAULT '{}',
+  attempted_at TIMESTAMPTZ NOT NULL,
+  checked_at TIMESTAMPTZ,
+  revision BIGINT NOT NULL DEFAULT 1,
+  PRIMARY KEY (salon_id, record_id, document_id)
+);
+CREATE TABLE IF NOT EXISTS payroll_abonement_usage (
+  salon_id INTEGER NOT NULL,
+  yclients_txn_id BIGINT NOT NULL,
+  record_id BIGINT NOT NULL,
+  document_id BIGINT NOT NULL,
+  sale_item_id BIGINT NOT NULL,
+  service_id BIGINT NOT NULL,
+  status_id INTEGER NOT NULL CHECK (status_id = 1),
+  amount NUMERIC(16,2) NOT NULL CHECK (amount >= 0),
+  PRIMARY KEY (salon_id, yclients_txn_id),
+  FOREIGN KEY (salon_id, record_id, document_id)
+    REFERENCES payroll_abonement_checks (salon_id, record_id, document_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS payroll_abonement_usage_check_idx
+  ON payroll_abonement_usage (salon_id, record_id, document_id);
+`;
+module.exports.PAYROLL_ABONEMENT_DDL = PAYROLL_ABONEMENT_DDL;

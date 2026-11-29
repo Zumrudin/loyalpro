@@ -11,11 +11,24 @@ const { receiptUnitPrice, mskDay, writeoffQty } = require('./price');
 const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const has = (v) => v !== undefined && v !== null;
 
+// Округление накопленной доли сохраняет итог и не переносит копейки на строки с нулевым весом.
+function splitPayrollAmount(amount, weights, totalWeight = weights.reduce((sum, weight) => sum + weight, 0)) {
+  let weight = 0;
+  let allocated = 0;
+  return weights.map(part => {
+    weight += part;
+    const share = totalWeight > 0 ? r2(amount * (weight / totalWeight)) : 0;
+    const result = r2(share - allocated);
+    allocated = share;
+    return result;
+  });
+}
+
 /**
  * Одна запись → строки по услугам (§3.1–3.5).
  * record = { record_id, visit_date:'YYYY-MM-DD', staff_yc_id, staff_name, seance_length (сек),
- *   services:[{id,title,cost_to_pay,first_cost,cost}], consumables:[{good_id, service_id|null, amount, cost, cost_per_unit, unit_equals}],
- *   bonus_redeemed, payments:[{amount, account_title}] }
+ *   services:[{id,title,amount,cost_to_pay,first_cost,cost}], consumables:[{good_id, service_id|null, amount, cost, cost_per_unit, unit_equals}],
+ *   bonus_redeemed, payments:[{amount, account_title}], abonement_status, abonement_by_service:{[serviceId]: amount} }
  * ctx = { durations: Map<svcIdStr,сек>, categories: Map<svcIdStr,catId>, priceFn(goodId,date)→{price,source},
  *   techCardFor(serviceId, staffId)→card|null, pay:{assignments, schemes},
  *   settings:{payroll_multiplier, pay_base_includes_bonuses, acquiring:{[account_title]:pct}} }
@@ -31,7 +44,8 @@ function buildRows(record, ctx) {
       // сверка перезаписывает запись каждую ночь. Умножение first_cost × amount на REST-форме
       // удваивало прайс и показывало разницу «скидкой» (октябрь 2026, Revi strong: 192 000 ₽
       // ложной скидки на 4 визитах × 2). cost_per_unit — за единицу в обеих формах.
-      const qty = Number(s.amount) > 0 ? Number(s.amount) : 1;
+      const amount = n(s.amount);
+      const qty = amount > 0 ? amount : 1;
       // Прайс и «к оплате деньгами» (cost_to_pay; нет — cost). Разрыв между ними
       // объясняется бонусами и скидкой — делится ниже по записи.
       const price = n(has(s.cost_to_pay) ? s.cost_to_pay : s.cost);
@@ -55,6 +69,23 @@ function buildRows(record, ctx) {
   const techCardFor = (ctx && ctx.techCardFor) || (() => null);
   const prices = services.map(s => s.price);
   const minutes = splitMinutes(record.seance_length, services.map(s => durations.get(String(s.id)) || 0));
+  const own = new Map();
+  services.forEach((s, i) => {
+    if (!own.has(s.id)) own.set(s.id, { fact: 0, yc: 0, noPrice: [], idx: [] });
+    own.get(s.id).idx.push(i);
+  });
+
+  const payrollIncomplete = has(record.abonement_status) && record.abonement_status !== 'complete';
+  const abonementParts = services.map(() => 0);
+  const abonements = record.abonement_status === 'complete' && record.abonement_by_service;
+  if (abonements) {
+    for (const [serviceId, { idx }] of own) {
+      const amount = Object.hasOwn(abonements, serviceId) ? n(abonements[serviceId]) : 0;
+      if (amount <= 0) continue;
+      const parts = splitPayrollAmount(amount, idx.map(i => services[i].qty));
+      idx.forEach((i, k) => { abonementParts[i] = parts[k]; });
+    }
+  }
   // Бонусы и скидки (§3.1; правило с 19.10.2026, разбор записи 2006141556): выручка =
   // cost_to_pay ВСЕГДА. YClients вычитает списанные бонусы либо в cost_to_pay (Profhilo
   // 26000 → cost 26000, cost_to_pay 23400), либо в cost И cost_to_pay сразу (Боташев 08.10:
@@ -66,16 +97,16 @@ function buildRows(record, ctx) {
   // нет: строки списаний у нас производные (дельта баланса карты на платёжной операции,
   // loyalty.js) и включают списания за товары и дрейф баланса — поэтому бонус СВЕРХ
   // разрыва до прайса выручку не трогает и остаётся справочным (bonus_redeemed).
-  // bonus_applied — часть бонуса, объясняющая разрыв first_cost×amount − cost_to_pay
-  // (делится по разрывам услуг, не по цене: услуга без разрыва бонуса не получала);
-  // остаток разрыва — скидка. База оплаты врача «до бонусов» = price + bonus_applied.
-  // ОСОЗНАННО: абонементный визит (cost_to_pay 0 при first_cost 6000) даёт выручку 0 и
-  // разрыв показывает скидкой — признавать ли долю абонемента выручкой, решает владелец.
+  // Бонусы применяются в пределах разрыва, оставшегося после абонемента. Выручка
+  // записи остаётся денежной, стоимость использованного абонемента входит в базу врача.
   const bonusRedeemed = n(record.bonus_redeemed);
-  const gaps = services.map(s => s.gap);
+  const gaps = services.map((s, i) => Math.max(0, s.gap - abonementParts[i]));
   const gapTotal = gaps.reduce((a, g) => a + g, 0);
   const bonusParts = splitByWeights(bonusRedeemed, prices);
-  const bonusAppliedParts = splitByWeights(Math.min(bonusRedeemed, gapTotal), gaps);
+  const appliedBonus = Math.min(bonusRedeemed, gapTotal);
+  const bonusAppliedParts = abonementParts.some(part => part > 0)
+    ? splitPayrollAmount(appliedBonus, gaps, gapTotal)
+    : splitByWeights(appliedBonus, gaps);
 
   // Списания (§3.2): со своей услугой — на её строку; без service_id (или с service_id,
   // которого в записи нет) — на запись, делятся между услугами по доле цены. Услуга,
@@ -83,11 +114,6 @@ function buildRows(record, ctx) {
   // её строками по цене (иначе каждая строка получала бы весь факт).
   const cons = Array.isArray(record.consumables) ? record.consumables : [];
   const hasCons = cons.length > 0;
-  const own = new Map();
-  services.forEach((s, i) => {
-    if (!own.has(s.id)) own.set(s.id, { fact: 0, yc: 0, noPrice: [], idx: [] });
-    own.get(s.id).idx.push(i);
-  });
   const rec = { fact: 0, yc: 0, noPrice: [] };
   for (const t of cons) {
     // amount бывает в единицах продажи — writeoffQty приводит к единице списания (цене priceFn).
@@ -156,10 +182,15 @@ function buildRows(record, ctx) {
   });
   const fixedShare = services.map(() => 0);
   const byLine = new Map();
-  hits.forEach((h, i) => { if (h.hit) { const k = `${h.hit.schemeId}:${h.hit.lineIdx}`; if (!byLine.has(k)) byLine.set(k, []); byLine.get(k).push(i); } });
+  hits.forEach(({ hit }, i) => {
+    if (!hit || hit.line.pay_type || !n(hit.line.fixed_per_visit)) return;
+    const key = `${hit.schemeId}:${hit.lineIdx}`;
+    if (!byLine.has(key)) byLine.set(key, []);
+    byLine.get(key).push(i);
+  });
   for (const idx of byLine.values()) {
     const fixed = n(hits[idx[0]].hit.line.fixed_per_visit);
-    if (idx.length === 1 || !fixed) { idx.forEach(i => { fixedShare[i] = fixed; }); continue; }
+    if (idx.length === 1) { fixedShare[idx[0]] = fixed; continue; }
     const parts = splitByWeights(fixed, idx.map(i => prices[i]));
     idx.forEach((i, k) => { fixedShare[i] = parts[k]; });
   }
@@ -174,20 +205,24 @@ function buildRows(record, ctx) {
     const materials_used = hasCons ? materials_fact : (norm ? norm.cost : 0);
     const bonus = bonusParts[i];
     const bonusApplied = bonusAppliedParts[i];
+    const abonementApplied = abonementParts[i];
     const revenue = s.price;
     const { categoryId, hit } = hits[i];
+    const line = hit && hit.line;
     // price для doctorPay — база «до бонусов» (pay_base_includes_bonuses): к оплате плюс
     // бонусы, которые YClients уже вычел из неё (Profhilo 23400 + 2600 → 26000).
-    const dp = doctorPay({ price: s.price + bonusApplied, revenue, materials_used }, hit ? { ...hit.line, fixed_per_visit: fixedShare[i] } : null, settings);
+    const dp = doctorPay({ price: s.price + bonusApplied, revenue, materials_used, qty: s.qty, abonement_applied: abonementApplied },
+      line && !line.pay_type ? { ...line, fixed_per_visit: fixedShare[i] } : line, settings);
     const noPriceConsumed = [...new Set([...o.noPrice, ...rec.noPrice])].map(Number).sort((a, b) => a - b);
     const noPriceGoods = [...new Set([...noPriceConsumed, ...(hasCons ? [] : (norm ? norm.noPrice : []))])]
       .map(Number).sort((a, b) => a - b);
     return {
       record_id: record.record_id, visit_date: date, staff_yc_id: staffId, staff_name: record.staff_name || '',
-      service_yc_id: s.id, service_title: s.title, category_yc_id: categoryId,
+      service_yc_id: s.id, service_title: s.title, category_yc_id: categoryId, qty: s.qty,
       price: s.price, first_cost: s.first_cost, discount: Math.max(0, s.gap - bonusApplied),
       minutes: minutes[i], hours: minutes[i] / 60,
       bonus_redeemed: bonus, bonus_applied: bonusApplied, revenue,
+      abonement_applied: abonementApplied, payroll_incomplete: payrollIncomplete,
       materials_fact, materials_yc_cost: ownYc[i] + recYc[i], materials_norm, materials_used,
       materials_estimated: !hasCons && !!norm, no_materials_data: !hasCons && !norm,
       has_consumables: hasCons, has_tech_card: !!card, no_price_goods: noPriceGoods,
@@ -195,6 +230,9 @@ function buildRows(record, ctx) {
       // норма посчитана по всем своим товарам; факт строки включает долю общих списаний.
       no_price_consumed: noPriceConsumed, norm_complete: !!norm && norm.noPrice.length === 0, fact_shared: factShared,
       pay_scheme_id: hit ? hit.schemeId : null, pay_line_idx: hit ? hit.lineIdx : null, pay_base: dp.base, doctor_pay: dp.pay, doctor_cost: dp.cost, no_pay_rule: dp.noRule,
+      pay_type: line?.pay_type || null, pay_percent: line ? n(line.percent) : null,
+      pay_fixed_per_unit: line?.pay_type === 'fixed' ? n(line.fixed_per_unit) : null,
+      pay_fixed_per_visit: line && !line.pay_type ? fixedShare[i] : null,
       has_payments: rowHasPay[i],
       acquiring_cost: rowHasPay[i] ? r2(acqParts[i] + poolAcqParts[i]) : null, acquiring_estimated: !rowHasPay[i],
       contribution: null, contribution_pct: null,
@@ -243,7 +281,7 @@ function applyOverhead(rows, { driver = 'minutes', fixedTotal = 0, equipment = [
   return rows;
 }
 
-const SUM_FIELDS = ['price', 'first_cost', 'discount', 'bonus_redeemed', 'bonus_applied', 'revenue', 'materials_fact', 'materials_yc_cost', 'materials_used',
+const SUM_FIELDS = ['price', 'first_cost', 'discount', 'bonus_redeemed', 'bonus_applied', 'abonement_applied', 'revenue', 'materials_fact', 'materials_yc_cost', 'materials_used',
   'doctor_pay', 'doctor_cost', 'acquiring_cost', 'contribution', 'overhead', 'equipment_cost', 'operating_profit', 'usn_estimate', 'minutes'];
 
 /** Группировка строк (§3.7). keyFn/labelFn — по услуге, по услуге×сотруднику и т.д. Суммы округлены на выдаче. */

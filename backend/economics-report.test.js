@@ -1,5 +1,10 @@
 'use strict';
-jest.mock('./services/economics/store', () => ({ loadPeriod: jest.fn() }));
+jest.mock('./services/economics/store', () => ({ loadPeriod: jest.fn(), listDictionaryStaff: jest.fn() }));
+jest.mock('./services/economics/abonements', () => ({ enrichRecords: jest.fn(async (sid, rows) => rows) }));
+jest.mock('./services/economics/payroll-goods', () => ({
+  ...jest.requireActual('./services/economics/payroll-goods'), loadSales: jest.fn(async () => []),
+  loadIssues: jest.fn(async () => ({unresolved_goods_refunds:0})),
+}));
 jest.mock('./services/economics/catalog', () => ({ loadCatalog: jest.fn() }));
 const mockLog = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 jest.mock('./logger', () => ({ createLogger: () => mockLog }));
@@ -29,6 +34,9 @@ function period() {
 beforeEach(() => {
   jest.clearAllMocks(); report.invalidate();
   store.loadPeriod.mockImplementation(async () => period());
+  store.listDictionaryStaff.mockResolvedValue([]);
+  require('./services/economics/payroll-goods').loadSales.mockResolvedValue([]);
+  require('./services/economics/payroll-goods').loadIssues.mockResolvedValue({unresolved_goods_refunds:0});
   loadCatalog.mockResolvedValue({ meta: { durationByService: new Map([['10', 3600]]), categoryByService: new Map([['10', 100]]), titleByService: new Map([['10', 'Settings title']]) } });
 });
 
@@ -136,6 +144,39 @@ describe('второе ревью п.8: отчёт, посчитанный во 
 describe('payrollCheck', () => {
   const sync = require('./services/economics/sync');
   afterEach(() => jest.restoreAllMocks());
+  test('services and goods combine once; goods-only staff and unassigned seller warning remain visible', async () => {
+    jest.spyOn(sync, 'fetchStaffSalary').mockResolvedValue({salary:150,working_hours_count:0});
+    store.listDictionaryStaff.mockResolvedValue([{id:6,name:'Seller'}]);
+    store.loadPeriod.mockImplementation(async () => {
+      const p=period();
+      p.pay.schemes[0].lines.push({item_type:'goods',pay_type:'percent',percent:5,base:'gross',goods:[],goods_categories:[]});
+      p.pay.assignments.push({id:2,staff_yc_id:6,scheme_id:1});
+      return p;
+    });
+    const s={source_key:'yc:1',good_id:9,category_id:1,staff_yc_id:5,title:'Synthetic cosmetic',sale_date:'2026-09-10',quantity:-1,unit_type:1,revenue:1000};
+    require('./services/economics/payroll-goods').loadSales.mockResolvedValue([s,{...s,source_key:'yc:2',staff_yc_id:6},{...s,source_key:'yc:3',staff_yc_id:null}]);
+    const result=await report.payrollCheck(SALON,'2026-09');
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows[0]).toMatchObject({staff_yc_id:5,services_pay:100,goods_pay:50,our_pay:150,visits:1,diff:0});
+    expect(result.rows[1]).toMatchObject({staff_yc_id:6,staff_name:'Seller',services_pay:0,goods_pay:50,our_pay:50,visits:0});
+    expect(result.rows[0].details).toHaveLength(2);
+    expect(result.unassigned_goods).toBe(1); expect(result.payroll_incomplete).toBe(true);
+  });
+  test('incomplete evidence suppresses apparently precise YC difference', async () => {
+    jest.spyOn(sync,'fetchStaffSalary').mockResolvedValue({salary:150,working_hours_count:0});
+    store.loadPeriod.mockImplementation(async () => {const p=period();p.records[0].abonement_status='stale';return p;});
+    const result=await report.payrollCheck(SALON,'2026-09');
+    expect(result.rows[0]).toMatchObject({our_pay:100,payroll_incomplete:true,diff:null});
+    expect(result.rows[0].details[0].incomplete).toBe(true);
+  });
+  test('refund-only period is visibly incomplete; upstream error text is not disclosed', async () => {
+    jest.spyOn(sync,'fetchStaffSalary').mockRejectedValue(new Error('synthetic private upstream body'));
+    require('./services/economics/payroll-goods').loadIssues.mockResolvedValue({unresolved_goods_refunds:1});
+    const result=await report.payrollCheck(SALON,'2026-09');
+    expect(result).toMatchObject({unresolved_goods_refunds:1,payroll_incomplete:true});
+    expect(result.rows[0]).toMatchObject({diff:null,payroll_incomplete:true,error:'Не удалось получить расчёт YClients'});
+    expect(JSON.stringify(result)).not.toContain('synthetic private');
+  });
   test('наша оплата по сотрудникам за месяц против salary YClients', async () => {
     jest.spyOn(sync, 'fetchStaffSalary').mockResolvedValue({ salary: 150, working_hours_count: 20 });
     const c = await report.payrollCheck(SALON, '2026-09');

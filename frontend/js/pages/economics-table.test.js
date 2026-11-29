@@ -180,13 +180,13 @@ test('ecoIsDate: только реальные YYYY-MM-DD', () => {
   assert.strictEqual(ctx.ecoIsDate(null), false);
 });
 
-const schemeLine = (o) => ({ percent: '15', base: 'gross', mult: '', fixed: '', categories: [100], services: [], ...o });
+const schemeLine = (o) => ({ itemType: 'service', payType: 'percent', goods: [], goodsCategories: [], percent: '15', base: 'gross', mult: '', fixed: '', categories: [100], services: [], ...o });
 const schemeForm = (o) => ({ title: ' Инъекции ', note: '', lines: [schemeLine()], names: {}, ...o });
 test('ecoParseSchemeForm: тело ровно как у parsePayScheme бэкенда', () => {
-  const r = plain(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ percent: '27,5', mult: '1,494', fixed: '500' }), schemeLine({ categories: [], services: ['10', 10, 11], base: 'net_of_materials' })] })));
+  const r = plain(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ percent: '27,5', mult: '1,494' }), schemeLine({ categories: [], services: ['10', 10, 11], base: 'net_of_materials' })] })));
   assert.deepStrictEqual(r, { value: { title: 'Инъекции', note: '', lines: [
-    { percent: 27.5, base: 'gross', payrollMultiplier: 1.494, fixedPerVisit: 500, categories: [100], services: [] },
-    { percent: 15, base: 'net_of_materials', payrollMultiplier: null, fixedPerVisit: 0, categories: [], services: [10, 11] },
+    { itemType: 'service', payType: 'percent', percent: 27.5, base: 'gross', payrollMultiplier: 1.494, fixedPerUnit: 0, categories: [100], services: [], goods: [], goodsCategories: [] },
+    { itemType: 'service', payType: 'percent', percent: 15, base: 'net_of_materials', payrollMultiplier: null, fixedPerUnit: 0, categories: [], services: [10, 11], goods: [], goodsCategories: [] },
   ] } });
 });
 test('ecoParseSchemeForm: ошибки', () => {
@@ -196,7 +196,7 @@ test('ecoParseSchemeForm: ошибки', () => {
   assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ percent: 'abc' })] })).error, /процент/);
   assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ base: 'x' })] })).error, /баз/i);
   assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ mult: '0,9' })] })).error, /ФОТ/);
-  assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ fixed: '-5' })] })).error, /фикс/i);
+  assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ payType: 'fixed', fixed: '-5' })] })).error, /фикс/i);
   assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine(), schemeLine()] })).error, /#100 стоит в линиях 1 и 2/);
   assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ categories: [] }), schemeLine({ categories: [] })] })).error, /остальные услуги/);
   assert.ok(ctx.ecoParseSchemeForm(schemeForm({ note: 'я'.repeat(501) })).error);
@@ -210,7 +210,7 @@ test('ecoSchemeConflictText подставляет имена из справо�
 });
 test('ecoLineText / ecoLineIsFallback / ecoPlural', () => {
   assert.strictEqual(ctx.ecoLineText({ percent: 15, base: 'gross', payroll_multiplier: null, fixed_per_visit: 0, categories: [1, 2, 3], services: [7, 8] }), '15 % от выручки · 3 категории, 2 услуги');
-  assert.strictEqual(ctx.ecoLineText({ percent: 20, base: 'net_of_materials', payroll_multiplier: 1.494, fixed_per_visit: 500, categories: [], services: [7] }), '20 % от выручки − материалы · ФОТ ×1,494 · фикс 500 ₽ · 1 услуга');
+  assert.strictEqual(ctx.ecoLineText({ percent: 20, base: 'net_of_materials', payroll_multiplier: 1.494, fixed_per_visit: 500, categories: [], services: [7] }), '20 % от выручки − материалы · ФОТ ×1,494 · фикс 500 ₽ за визит (прежняя линия) · 1 услуга');
   assert.strictEqual(ctx.ecoLineText({ percent: 10, base: 'gross', categories: [], services: [] }), '10 % от выручки · остальные услуги');
   assert.strictEqual(ctx.ecoLineIsFallback({ categories: [], services: [] }), true);
   assert.strictEqual(ctx.ecoLineIsFallback({ categories: [1], services: [] }), false);
@@ -357,4 +357,98 @@ test('reopening economics reloads catalog and report after settings edits', () =
     ecoEnsurePeriod=()=>{};ecoRenderPeriod=()=>{};ecoSwitchTab=()=>{};loadEconomics();`, c);
   assert.strictEqual(vm.runInContext('_eco.dicts', c), null);
   assert.strictEqual(vm.runInContext('_eco.report', c), null);
+});
+
+
+test('scheme line payment modes emit one rate and goods targets remain isolated', () => {
+  const fixed = plain(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ payType: 'fixed', fixed: '450,5', percent: '30' })] }))).value.lines[0];
+  assert.strictEqual(fixed.percent, 0);
+  assert.strictEqual(fixed.fixedPerUnit, 450.5);
+  assert.strictEqual(fixed.payType, 'fixed');
+  const percentage = plain(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ fixed: '500' })] }))).value.lines[0];
+  assert.strictEqual(percentage.fixedPerUnit, 0);
+  const goods = plain(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ itemType: 'goods', categories: [999], services: [1], goods: [1, '1', 2], goodsCategories: ['100'] })] }))).value.lines[0];
+  assert.deepStrictEqual(goods.goods, [1, 2]);
+  assert.deepStrictEqual(goods.goodsCategories, [100]);
+  assert.deepStrictEqual(goods.services, []);
+  assert.deepStrictEqual(goods.categories, []);
+  assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ itemType: 'goods', base: 'net_of_materials' })] })).error, /косметики/);
+  assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ payType: '' })] })).error, /выберите процент или фикс/);
+  assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [schemeLine({ itemType: 'other' })] })).error, /услуги или косметику/);
+});
+
+test('goods/service ID overlap and fallback do not conflict across namespaces', () => {
+  assert.deepStrictEqual(plain(ctx.ecoSchemeConflicts([
+    { itemType: 'service', services: [1], categories: [2] },
+    { itemType: 'goods', goods: [1], goodsCategories: [2] },
+    { itemType: 'service' }, { itemType: 'goods' },
+  ])), []);
+  const conflicts = plain(ctx.ecoSchemeConflicts([{ itemType: 'goods', goods: [1] }, { item_type: 'goods', goods: [1] }]));
+  assert.deepStrictEqual(conflicts, [{ kind: 'goods', id: 1, lines: [0, 1] }]);
+  assert.match(ctx.ecoSchemeConflictText(conflicts[0], { goods: new Map([['1', 'Синтетический товар']]) }), /Товар «Синтетический товар»/);
+  assert.strictEqual(ctx.ecoLineIsFallback({ item_type: 'goods', goods_categories: [4] }), false);
+  assert.match(ctx.ecoSchemeConflictText(plain(ctx.ecoSchemeConflicts([{ itemType: 'goods' }, { itemType: 'goods' }]))[0]), /остальные товары/);
+});
+
+test('legacy per-visit and mixed lines require deliberate migration; pure percent remains editable', () => {
+  for (const percent of [0, 20]) {
+    const draft = plain(ctx.ecoLineFromApi({ percent, fixed_per_visit: 500, base: 'gross', categories: [], services: [] }));
+    assert.strictEqual(draft.payType, '');
+    assert.strictEqual(draft.fixed, '');
+    assert.strictEqual(draft.legacyPerVisit, 500);
+    assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [draft] })).error, /прежний фикс начислялся за визит/);
+    draft.payType = 'fixed';
+    assert.match(ctx.ecoParseSchemeForm(schemeForm({ lines: [draft] })).error, /фикс за единицу/);
+    draft.fixed = '250';
+    assert.strictEqual(plain(ctx.ecoParseSchemeForm(schemeForm({ lines: [draft] }))).value.lines[0].fixedPerUnit, 250);
+  }
+  assert.strictEqual(ctx.ecoLineFromApi({ percent: 15, fixed_per_visit: 0 }).payType, 'percent');
+  const modern = plain(ctx.ecoLineFromApi({ item_type: 'goods', pay_type: 'fixed', fixed_per_unit: 150, goods: [7], goods_categories: [8] }));
+  assert.strictEqual(modern.payType, 'fixed');
+  assert.strictEqual(modern.fixed, '150');
+  assert.deepStrictEqual(modern.goodsCategories, [8]);
+  assert.match(ctx.ecoLineText({ item_type: 'goods', pay_type: 'fixed', fixed_per_unit: 150, goods: [7] }), /Косметика · фикс 150 ₽ за единицу/);
+});
+
+test('payroll details escape labels and expose quantity, rate, abonement and incomplete data', () => {
+  ctx.document = { createElement: () => { let t = ''; return { set textContent(v) { t = String(v); }, get innerHTML() { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); } }; } };
+  const html = ctx.ecoPayrollDetailsHtml([{ item_type: 'service', title: '<script>bad</script>', date: '2026-11-01', quantity: 2,
+    base: 9000, pay: 1350, scheme_id: 7, line_idx: 1, pay_type: 'percent', percent: 15, abonement_applied: 9000, incomplete: true },
+    { item_type: 'goods', title: 'Тест', quantity: 3, base: 300, pay: 60, pay_type: 'fixed', fixed_per_unit: 20 }]);
+  assert.match(html, /<details>/);
+  assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /абонемент: 9 000 ₽/);
+  assert.match(html, /Схема #7, линия 2/);
+  assert.match(html, /Неполные данные/);
+  assert.match(html, /20 ₽ \/ ед./);
+  assert.match(html, /Косметика: Тест/);
+  delete ctx.document;
+});
+
+
+test('payroll details show legacy rate shares, no-rule rate dash and no monetary base for per-unit fixed', () => {
+  ctx.document = { createElement: () => { let t = ''; return { set textContent(v) { t = String(v); }, get innerHTML() { return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); } }; } };
+  try {
+    const legacy = ctx.ecoPayrollDetailsHtml([{ title: 'Старая линия', pay_type: null, percent: 15, fixed_per_visit: 125, base: 1000, pay: 275 }]);
+    assert.match(legacy, /15,00 % \+ 125 ₽ за визит \(доля\)/);
+    const pureLegacyFixed = ctx.ecoPayrollDetailsHtml([{ title: 'Старый фикс', pay_type: null, percent: 0, fixed_per_visit: 250, pay: 250 }]);
+    assert.match(pureLegacyFixed, /250 ₽ за визит \(доля\)/);
+    const noRule = ctx.ecoPayrollDetailsHtml([{ title: 'Без правила', pay_type: null, percent: 15, fixed_per_visit: 125, no_pay_rule: true }]);
+    assert.match(noRule, /<td>—<\/td>/);
+    assert.doesNotMatch(noRule, /15,00 %|за визит/);
+    const fixed = ctx.ecoPayrollDetailsHtml([{ title: 'Фикс', pay_type: 'fixed', fixed_per_unit: 250, base: 9876, abonement_applied: 4500 }]);
+    assert.match(fixed, /<td class="num">—<div class="eco-kpi-sub">Оплата абонементом: 4 500 ₽/);
+    assert.doesNotMatch(fixed, /9 876 ₽/);
+  } finally { delete ctx.document; }
+});
+
+
+test('unknown goods quantity renders as a dash while confirmed zero remains zero', () => {
+  ctx.document = { createElement: () => { let t = ''; return { set textContent(v) { t = String(v); }, get innerHTML() { return t; } }; } };
+  try {
+    const html = ctx.ecoPayrollDetailsHtml([{ item_type: 'goods', title: 'Unknown', quantity: null }, { item_type: 'goods', title: 'Zero', quantity: 0 }]);
+    assert.match(html, /Косметика: Unknown<\/td><td>—<\/td><td class="num">—<\/td>/);
+    assert.match(html, /Косметика: Zero<\/td><td>—<\/td><td class="num">0,00<\/td>/);
+  } finally { delete ctx.document; }
 });

@@ -9,6 +9,8 @@ const { pickTechCard, suggestLinks } = require('./tech-cards');
 const { periodFixedCosts, equipmentPeriodCost, daysInMonth, r2 } = require('./allocation');
 const sync = require('./sync');
 const { loadCatalog } = require('./catalog');
+const abonements = require('./abonements');
+const goodsPayroll = require('./payroll-goods');
 const { createLogger } = require('../../logger');
 const logger = createLogger('EconomicsReport');
 
@@ -62,6 +64,7 @@ function buildCtx(data, meta) {
 
 async function compute(salon, from, to) {
   const data = await store.loadPeriod(salon.id, from, to);
+  data.records = await abonements.enrichRecords(salon.id, data.records);
   const meta = await loadServiceMeta(salon);
   const ctx = buildCtx(data, meta);
   const rows = data.records.flatMap(rec => calc.buildRows(rec, ctx));
@@ -103,6 +106,7 @@ async function serviceDetail(salon, serviceId, from, to) {
     revenue: x.revenue, materials_used: x.materials_used, materials_fact: x.materials_fact, materials_norm: x.materials_norm, materials_yc_cost: x.materials_yc_cost,
     materials_estimated: x.materials_estimated, no_materials_data: x.no_materials_data, no_price_goods: x.no_price_goods,
     doctor_cost: x.doctor_cost, no_pay_rule: x.no_pay_rule, pay_scheme_id: x.pay_scheme_id, pay_line_idx: x.pay_line_idx, acquiring_cost: x.acquiring_cost, acquiring_estimated: x.acquiring_estimated,
+    abonement_applied: x.abonement_applied, payroll_incomplete: x.payroll_incomplete,
     contribution: x.contribution, overhead: x.overhead, equipment_cost: x.equipment_cost, operating_profit: x.operating_profit, minutes: x.minutes,
   })).sort((a, b) => b.visit_date.localeCompare(a.visit_date) || b.record_id - a.record_id);
   return { service, byStaff, visits, settings: r.settings };
@@ -136,18 +140,53 @@ const MAX_PAYROLL_STAFF = 40;   // по запросу в YClients на сотр
 async function payrollCheck(salon, month) {
   const from = `${month}-01`, to = `${month}-${String(daysInMonth(month)).padStart(2, '0')}`;
   const r = await buildReport(salon, from, to);
-  const byStaff = calc.aggregate(r.rows.filter(x => x.staff_yc_id != null), x => x.staff_yc_id, x => x.staff_name)
-    .sort((a, b) => b.doctor_pay - a.doctor_pay);
-  const rows = [];
-  for (const g of byStaff.slice(0, MAX_PAYROLL_STAFF)) {
-    let yc = null, error = null;
-    try { yc = await sync.fetchStaffSalary(salon, g.key, from, to); } catch (e) { error = e.message || 'ошибка'; }
-    const ycSalary = yc && yc.salary !== null && yc.salary !== undefined ? yc.salary : null;
-    rows.push({ staff_yc_id: g.key, staff_name: g.label, visits: g.visits, our_pay: g.doctor_pay, our_cost: g.doctor_cost,
-      no_pay_rule_rows: g.coverage.no_pay_rule,
-      yc_salary: ycSalary, yc_hours: yc ? yc.working_hours_count : null, diff: ycSalary === null ? null : r2(g.doctor_pay - ycSalary), error });
+  const [sales, staff, goodsIssues] = await Promise.all([
+    goodsPayroll.loadSales(salon.id, from, to), store.listDictionaryStaff(salon.id), goodsPayroll.loadIssues(salon.id, from, to),
+  ]);
+  const goodsRows = goodsPayroll.buildGoodsRows(sales, r.data.pay, r.settings);
+  const names = new Map(staff.map(s => [Number(s.id), s.name || s.title || '']));
+  const byStaff = new Map();
+  for (const x of [...r.rows, ...goodsRows]) {
+    if (x.staff_yc_id == null) continue;
+    const key = Number(x.staff_yc_id);
+    if (!byStaff.has(key)) byStaff.set(key, { key, label: x.staff_name || names.get(key) || `Сотрудник ${key}`,
+      visits: new Set(), services_pay: 0, goods_pay: 0, doctor_pay: 0, doctor_cost: 0,
+      no_pay_rule_rows: 0, payroll_incomplete: false, details: [] });
+    const g = byStaff.get(key), goods = x.item_type === 'goods';
+    if (!goods) g.visits.add(x.record_id);
+    g[goods ? 'goods_pay' : 'services_pay'] += x.doctor_pay;
+    g.doctor_pay += x.doctor_pay; g.doctor_cost += x.doctor_cost;
+    if (x.no_pay_rule) g.no_pay_rule_rows++;
+    if (x.payroll_incomplete) g.payroll_incomplete = true;
+    g.details.push({ item_type: goods ? 'goods' : 'service', title: goods ? x.title : x.service_title,
+      date: goods ? x.sale_date : x.visit_date, quantity: goods ? x.qty : x.qty ?? 1, base: r2(x.pay_base),
+      pay: r2(x.doctor_pay), scheme_id: x.pay_scheme_id, line_idx: x.pay_line_idx,
+      pay_type: x.pay_type ?? null, percent: x.pay_percent ?? null, fixed_per_unit: x.pay_fixed_per_unit ?? null,
+      fixed_per_visit: x.pay_fixed_per_visit ?? null,
+      abonement_applied: r2(x.abonement_applied || 0), incomplete: !!x.payroll_incomplete,
+      no_pay_rule: !!x.no_pay_rule });
   }
-  return { month, from, to, rows, truncated: byStaff.length > MAX_PAYROLL_STAFF };
+  const grouped = [...byStaff.values()].sort((a,b) => b.doctor_pay-a.doctor_pay);
+  const rows = [];
+  for (const g of grouped.slice(0, MAX_PAYROLL_STAFF)) {
+    const incomplete = g.payroll_incomplete || goodsIssues.unresolved_goods_refunds > 0;
+    let yc = null, error = null;
+    try { yc = await sync.fetchStaffSalary(salon, g.key, from, to); } catch (e) {
+      error = /^[1-5][0-9]{2}$/.test(e.message || '') ? e.message : 'Не удалось получить расчёт YClients';
+    }
+    const ycSalary = yc && yc.salary !== null && yc.salary !== undefined ? yc.salary : null;
+    rows.push({ staff_yc_id: g.key, staff_name: g.label, visits: g.visits.size,
+      services_pay: r2(g.services_pay), goods_pay: r2(g.goods_pay), our_pay: r2(g.doctor_pay), our_cost: r2(g.doctor_cost),
+      no_pay_rule_rows: g.no_pay_rule_rows, payroll_incomplete: incomplete,
+      details: g.details.sort((a,b) => a.date.localeCompare(b.date)),
+      yc_salary: ycSalary, yc_hours: yc ? yc.working_hours_count : null,
+      diff: ycSalary === null || incomplete ? null : r2(g.doctor_pay - ycSalary), error });
+  }
+  return { month, from, to, rows, truncated: grouped.length > MAX_PAYROLL_STAFF,
+    unassigned_goods: goodsRows.filter(x => x.staff_yc_id == null).length,
+    pending_goods_sales: goodsRows.filter(x => x.pending_sale).length,
+    ...goodsIssues,
+    payroll_incomplete: goodsIssues.unresolved_goods_refunds > 0 || [...r.rows, ...goodsRows].some(x => x.payroll_incomplete) };
 }
 
 module.exports = { payrollCheck, buildReport, serviceDetail, coverage, invalidate, loadServiceMeta, TTL_MS, CACHE_MAX, _cacheSize: () => _cache.size };

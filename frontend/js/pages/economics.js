@@ -308,7 +308,7 @@ async function ecoDeleteManual(id) {
 let _ecoPaySeq = 0;
 function ecoSchemeById(id) { return (_eco.schemes || []).find(s => Number(s.id) === Number(id)) || null; }
 function ecoPayNames(d) {
-  return { staff: new Map((d.staff || []).map(s => [String(s.id), s.name])), services: new Map((d.services || []).map(s => [String(s.id), s.title])), categories: new Map((d.categories || []).map(c => [String(c.id), c.title])) };
+  return { staff: new Map((d.staff || []).map(s => [String(s.id), s.name])), services: new Map((d.services || []).map(s => [String(s.id), s.title])), categories: new Map((d.categories || []).map(c => [String(c.id), c.title])), goods: new Map((d.goods || []).map(g => [String(g.id), g.title])), goodsCategories: new Map((d.goodsCategories || []).map(c => [String(c.id), c.title])) };
 }
 async function ecoLoadPay() {
   const el = document.getElementById('ecoPay'); const seq = ++_ecoPaySeq;
@@ -323,37 +323,75 @@ async function ecoLoadPay() {
     const cards = _eco.schemes.map(s => `<div class="card eco-scheme"><div class="eco-scheme-head"><div><div class="eco-strong">${esc(s.title)}</div><div class="eco-kpi-sub">${s.assigned.length?'назначена: '+esc(s.assigned.map(staffName).join(', ')):'никому не назначена'}${s.note?' · '+esc(s.note):''}</div></div><div class="eco-actions"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-19",[UIEvents.value(Number(s.id))])}>Изменить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-20",[UIEvents.value(Number(s.id))])}>Удалить</button></div></div><ul class="eco-lines">${(s.lines||[]).map(l=>`<li>${esc(ecoLineText(l))}</li>`).join('')}</ul></div>`).join('');
     const aRows = _eco.assignments.map(a => `<tr><td>${esc(staffName(a.staff_yc_id))}</td><td>${esc((ecoSchemeById(a.scheme_id)||{}).title||`схема #${a.scheme_id}`)}</td><td>${esc(a.valid_from||'…')} — ${esc(a.valid_to||'…')}</td><td>${esc(a.note||'')}</td><td><div class="eco-actions"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-21",[UIEvents.value(Number(a.id))])}>Изменить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-22",[UIEvents.value(Number(a.id))])}>Удалить</button></div></td></tr>`).join('');
     const without = ecoStaffWithoutScheme(d.staff, _eco.assignments, ecoTodayMsk());
-    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">👩‍⚕️ Схемы оплаты</div><div class="bc-head-sub">Схема — линии «категории/услуги → процент». Услуга, названная прямо, важнее категории; категория важнее линии «остальные услуги»</div></div><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-23",[])}>+ Схема</button></div>
+    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">👩‍⚕️ Схемы оплаты</div><div class="bc-head-sub">Линия задаёт процент или фикс за единицу услуги / косметики. Конкретный объект важнее категории; категория важнее линии «остальные»</div></div><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-23",[])}>+ Схема</button></div>
       <div id="ecoSchemeForm"></div>
       ${cards||'<div class="card"><div class="empty">Схем нет — создайте схему и назначьте её специалистам, иначе оплата врача в отчёте равна 0</div></div>'}
       <div class="bc-head" style="margin-top:18px"><div><div class="bc-head-title">Назначение специалистам</div><div class="bc-head-sub">Одна схема — любому числу специалистов; периоды одного специалиста не пересекаются</div></div><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-24",[])}>+ Назначить</button></div>
       <div id="ecoAssignForm"></div>
       <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Сотрудник</th><th>Схема</th><th>Период</th><th>Заметка</th><th></th></tr></thead><tbody>${aRows||'<tr><td colspan="5" class="empty">Назначений нет</td></tr>'}</tbody></table></div></div>
       ${without.length?`<div class="eco-kpi-sub" style="margin-top:6px">Без схемы на сегодня: ${esc(without.map(s=>s.name).join(', '))} — в отчёте у них «нет правила оплаты»</div>`:''}
-      <div class="card" style="margin-top:14px"><div class="bc-head"><div class="bc-head-title">Сверка с YClients</div><div><input type="month" id="ecoPcMonth" value="${escAttr(ecoTodayMsk().slice(0,7))}"> <button class="btn btn-sm" ${UIEvents.attrs("click","economics-25",[])}>Сверить</button></div></div><div id="ecoPcBody" class="eco-kpi-sub">Наш расчёт оплаты по процедурам против итога «Расчёт зарплат» YClients за месяц. Ничего не пересчитывает; по одному запросу в YClients на сотрудника.</div></div>`;
+      <div class="card" style="margin-top:14px"><div class="bc-head"><div class="bc-head-title">Сверка с YClients</div><div><input type="month" id="ecoPcMonth" value="${escAttr(ecoTodayMsk().slice(0,7))}"> <button class="btn btn-sm" ${UIEvents.attrs("click","economics-25",[])}>Сверить</button> <button class="btn btn-sm" id="ecoPcSync" ${UIEvents.attrs("click","economics.payroll-sync",[])}>Обновить данные абонементов</button></div></div><div id="ecoPcSyncStatus" role="status"></div><div id="ecoPcBody" class="eco-kpi-sub">Наш расчёт оплаты услуг и косметики против итога «Расчёт зарплат» YClients за месяц. Ничего не пересчитывает; по одному запросу в YClients на сотрудника.</div></div>`;
   } catch (e) { if (seq === _ecoPaySeq) el.innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
 }
 let _ecoPcSeq = 0;
 async function ecoPayrollCheck() {
   const el = document.getElementById('ecoPcBody'); const seq = ++_ecoPcSeq;
   const month = document.getElementById('ecoPcMonth').value;
-  if (!/^\d{4}-\d{2}$/.test(month)) { el.textContent = 'Выберите месяц'; return; }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) { el.textContent = 'Выберите месяц'; return; }
   el.textContent = 'Считаем… (по запросу на каждого сотрудника)';
   try {
     const r = await api('GET', `/api/economics/payroll-check?month=${encodeURIComponent(month)}`);
-    if (seq !== _ecoPcSeq) return;
+    if (seq !== _ecoPcSeq || month !== document.getElementById('ecoPcMonth').value) return;
     const nodata = (t) => `<span class="eco-kpi-sub" title="${escAttr(t || 'YClients не отдал значение')}">нет данных</span>`;
-    const body = (r.rows || []).map(x => `<tr><td>${esc(x.staff_name)}${x.no_pay_rule_rows ? `<div class="eco-kpi-sub">без правила оплаты: ${ecoNum(x.no_pay_rule_rows)} стр.</div>` : ''}</td><td class="num">${ecoNum(x.visits)}</td><td class="num">${ecoMoney(x.our_pay)}</td><td class="num">${x.yc_salary === null || x.yc_salary === undefined ? nodata(x.error) : ecoMoney(x.yc_salary)}</td><td class="num ${x.diff < 0 ? 'eco-neg' : ''}">${x.diff === null || x.diff === undefined ? '—' : ecoMoney(x.diff)}</td></tr>`).join('');
-    el.innerHTML = `<div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Сотрудник</th><th class="num">Визитов</th><th class="num">Наш расчёт</th><th class="num">YClients</th><th class="num">Разница</th></tr></thead><tbody>${body || '<tr><td colspan="5" class="empty">За месяц нет визитов</td></tr>'}</tbody></table></div>${r.truncated ? '<div class="eco-kpi-sub">Показаны не все сотрудники (кап запросов)</div>' : ''}`;
+    const rows = r.rows || [];
+    const body = rows.map(x => `<tr><td>${esc(x.staff_name)}${x.no_pay_rule_rows ? `<div class="eco-kpi-sub">без правила оплаты: ${ecoNum(x.no_pay_rule_rows)} стр.</div>` : ''}${x.payroll_incomplete ? '<div class="badge eco-badge-warn">Расчёт неполный</div>' : ''}</td><td class="num">${ecoNum(x.visits)}</td><td class="num">${ecoMoney(x.services_pay === undefined ? x.our_pay : x.services_pay)}</td><td class="num">${ecoMoney(x.goods_pay === undefined ? 0 : x.goods_pay)}</td><td class="num eco-strong">${ecoMoney(x.our_pay)}</td><td class="num">${x.yc_salary === null || x.yc_salary === undefined ? nodata(x.error) : ecoMoney(x.yc_salary)}</td><td class="num ${x.diff < 0 ? 'eco-neg' : ''}">${x.diff === null || x.diff === undefined ? '—' : ecoMoney(x.diff)}</td></tr>
+      <tr><td colspan="7">${ecoPayrollDetailsHtml(x.details || [])}</td></tr>`).join('');
+    const incomplete = r.payroll_incomplete || rows.some(x => x.payroll_incomplete);
+    const unassigned = Number(r.unassigned_goods) || 0;
+    const pendingGoods = Number(r.pending_goods_sales) || 0, unresolvedRefunds = Number(r.unresolved_goods_refunds) || 0;
+    el.innerHTML = `${incomplete ? '<div class="eco-warnings" role="status">⚠️ Итог предварительный: для данных абонементов или отдельных начислений требуется проверка. Обновите данные абонементов и проверьте начисления.</div>' : ''}${unassigned ? `<div class="eco-warnings" role="status">Продажи без указанного продавца: ${ecoNum(unassigned)}. Начисления по ним не распределены между сотрудниками.</div>` : ''}${pendingGoods ? `<div class="eco-warnings" role="status">Продажи товаров, требующие проверки: ${ecoNum(pendingGoods)}.</div>` : ''}${unresolvedRefunds ? `<div class="eco-warnings" role="status">Возвраты товаров, требующие проверки: ${ecoNum(unresolvedRefunds)}.</div>` : ''}<div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Сотрудник</th><th class="num">Визитов</th><th class="num">Услуги</th><th class="num">Косметика</th><th class="num">Общая зарплата</th><th class="num">YClients</th><th class="num">Разница</th></tr></thead><tbody>${body || '<tr><td colspan="7" class="empty">За месяц нет визитов и продаж</td></tr>'}</tbody></table></div>${r.truncated ? '<div class="eco-kpi-sub">Показаны не все сотрудники (кап запросов)</div>' : ''}`;
   } catch (e) { if (seq === _ecoPcSeq) el.textContent = 'Ошибка: ' + e.message; }
 }
-// Редактор схемы — черновик в _eco.schemeDraft; поля пишут в него по oninput, перерисовка
-// целиком только на добавление/удаление линии (иначе теряется фокус), выбор целей
-// перерисовывает один пикер.
-function ecoNewLine() { return { percent: '30', base: 'gross', mult: '', fixed: '', categories: [], services: [] }; }
+function ecoPayrollDetailsHtml(rows) {
+  if (!rows.length) return '<span class="eco-kpi-sub">Детализации нет</span>';
+  const body = rows.map(x => {
+    const legacyRate = [];
+    if (x.percent !== null && x.percent !== undefined) legacyRate.push(`${ecoNum(x.percent, 2)} %`);
+    if (Number(x.fixed_per_visit) > 0) legacyRate.push(`${ecoMoney(x.fixed_per_visit)} за визит (доля)`);
+    const rate = x.no_pay_rule ? '—' : x.pay_type === 'fixed' ? `${ecoMoney(x.fixed_per_unit)} / ед.` : x.pay_type === 'percent' ? `${ecoNum(x.percent, 2)} %` : legacyRate.join(' + ') || 'Прежняя линия';
+    const line = x.scheme_id === null || x.scheme_id === undefined ? 'Нет правила' : `Схема #${x.scheme_id}, линия ${Number(x.line_idx) + 1}`;
+    return `<tr><td>${esc(x.item_type === 'goods' ? 'Косметика' : 'Услуга')}: ${esc(x.title)}${x.incomplete ? '<div class="badge eco-badge-warn">Неполные данные</div>' : ''}</td><td>${esc(x.date || '—')}</td><td class="num">${ecoNum(x.quantity, 2)}</td><td class="num">${x.pay_type === 'fixed' ? '—' : ecoMoney(x.base)}${x.abonement_applied ? `<div class="eco-kpi-sub">${x.pay_type === 'fixed' ? 'Оплата абонементом' : 'в т. ч. абонемент'}${typeof x.abonement_applied === 'number' ? ': ' + ecoMoney(x.abonement_applied) : ''}</div>` : ''}</td><td>${esc(rate)}</td><td class="num">${ecoMoney(x.pay)}</td><td>${esc(line)}</td></tr>`;
+  }).join('');
+  return `<details><summary>Детализация начислений (${rows.length})</summary><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Объект</th><th>Дата</th><th>Количество</th><th>База</th><th>Ставка</th><th>Начислено</th><th>Правило</th></tr></thead><tbody>${body}</tbody></table></div></details>`;
+}
+async function ecoPayrollSync() {
+  if (_eco.payrollSyncing) return;
+  const month = document.getElementById('ecoPcMonth').value, el = document.getElementById('ecoPcSyncStatus');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) { el.textContent = 'Выберите месяц'; return; }
+  const btn = document.getElementById('ecoPcSync'); _eco.payrollSyncing = true;
+  if (btn) btn.disabled = true;
+  el.textContent = 'Обновляем данные абонементов…';
+  const refreshes = _eco.payrollRefreshBefore || (_eco.payrollRefreshBefore = {});
+  const body = { month };
+  if (refreshes[month]) body.refreshBefore = refreshes[month];
+  try {
+    const r = await api('POST', '/api/economics/payroll-sync', body);
+    if (r.complete) delete refreshes[month];
+    else if (!refreshes[month] && typeof r.refreshBefore === 'string') refreshes[month] = r.refreshBefore;
+    el.textContent = `За ${month}: обработано ${Number(r.processed) || 0}, осталось ${Number(r.pending) || 0}, ошибок ${Number(r.failed) || 0}. ${r.complete ? 'Обновление завершено.' : 'Обновление не завершено — повторите обновление, чтобы продолжить.'}`;
+    _eco.report = null; await ecoPayrollCheck();
+  } catch (e) { el.textContent = 'Ошибка обновления: ' + e.message; }
+  finally { _eco.payrollSyncing = false; if (btn) btn.disabled = false; }
+}
+// Черновик сохраняет выбранные значения при перерисовке переключателей и пикеров.
+function ecoNewLine() { return { itemType: 'service', payType: 'percent', percent: '30', base: 'gross', mult: '', fixed: '', categories: [], services: [], goods: [], goodsCategories: [] }; }
 function ecoLineFromApi(l) {
-  return { percent: String(Number(l.percent)), base: l.base, mult: l.payroll_multiplier === null || l.payroll_multiplier === undefined ? '' : String(Number(l.payroll_multiplier)),
-    fixed: Number(l.fixed_per_visit) ? String(Number(l.fixed_per_visit)) : '', categories: (l.categories || []).map(Number), services: (l.services || []).map(Number) };
+  const legacyFixed = !l.pay_type && Number(l.fixed_per_visit) > 0;
+  return { itemType: ecoLineItemType(l), payType: legacyFixed ? '' : l.pay_type || 'percent', legacyFixed,
+    legacyPercent: Number(l.percent) || 0, legacyPerVisit: Number(l.fixed_per_visit) || 0,
+    percent: String(Number(l.percent) || 0), base: l.base || 'gross', mult: l.payroll_multiplier === null || l.payroll_multiplier === undefined ? '' : String(Number(l.payroll_multiplier)),
+    fixed: l.pay_type === 'fixed' ? String(Number(l.fixed_per_unit) || 0) : '', categories: (l.categories || []).map(Number), services: (l.services || []).map(Number),
+    goods: (l.goods || []).map(Number), goodsCategories: (l.goods_categories || l.goodsCategories || []).map(Number) };
 }
 function ecoEditScheme(id) {
   const s = id ? ecoSchemeById(id) : null;
@@ -364,29 +402,32 @@ function ecoEditScheme(id) {
 }
 function ecoRenderSchemeForm() {
   const dr = _eco.schemeDraft; const box = document.getElementById('ecoSchemeForm'); if (!dr || !box) return;
-  const lines = dr.lines.map((l, i) => `<div class="card eco-line"><div class="eco-line-head"><div class="eco-strong">Линия ${i+1} <span class="eco-kpi-sub" id="ecoLineKind-${i}">${ecoLineIsFallback(l)?'· остальные услуги':''}</span></div><button class="btn btn-sm" ${UIEvents.attrs("click","economics-26",[UIEvents.value(i)])}>Убрать</button></div>
+  const lines = dr.lines.map((l, i) => `<div class="card eco-line"><div class="eco-line-head"><div class="eco-strong">Линия ${i+1} <span class="eco-kpi-sub" id="ecoLineKind-${i}">${ecoLineIsFallback(l)?'· остальные '+(l.itemType === 'goods' ? 'товары' : 'услуги'):''}</span></div><button class="btn btn-sm" ${UIEvents.attrs("click","economics-26",[UIEvents.value(i)])}>Убрать</button></div>
+    ${l.legacyFixed && !l.payType ? `<div class="eco-warnings" role="status">Прежняя линия: ${ecoNum(l.legacyPercent)} % + фикс ${ecoMoney(l.legacyPerVisit)} за визит. Выберите новый режим явно. Новый фикс начисляется за каждую выполненную единицу; прежняя сумма автоматически не переносится.</div>` : ''}
     <div class="eco-form">
-      <div class="fg"><label class="fl">Процент</label><input type="text" inputmode="decimal" value="${escAttr(l.percent)}" ${UIEvents.attrs("input","economics-27",[UIEvents.value(i)])}></div>
-      <div class="fg"><label class="fl">База</label><select ${UIEvents.attrs("change","economics-28",[UIEvents.value(i)])}><option value="gross" ${l.base!=='net_of_materials'?'selected':''}>от выручки</option><option value="net_of_materials" ${l.base==='net_of_materials'?'selected':''}>выручка − материалы</option></select></div>
-      <div class="fg"><label class="fl">Коэффициент ФОТ</label><input type="text" inputmode="decimal" placeholder="из настроек: ${escAttr(String(_eco.salonMult))}" value="${escAttr(l.mult)}" ${UIEvents.attrs("input","economics-29",[UIEvents.value(i)])}></div>
-      <div class="fg"><label class="fl">Фикс за визит, ₽</label><input type="text" inputmode="decimal" value="${escAttr(l.fixed)}" ${UIEvents.attrs("input","economics-30",[UIEvents.value(i)])}></div>
+      <div class="fg"><label class="fl">Объект начисления</label><select data-eco-item-type="${i}" ${UIEvents.attrs("change","economics.line-item-type",[i])}><option value="service" ${l.itemType !== 'goods' ? 'selected' : ''}>Услуги</option><option value="goods" ${l.itemType === 'goods' ? 'selected' : ''}>Косметика</option></select></div>
+      <div class="fg"><label class="fl">Тип оплаты</label><select data-eco-pay-type="${i}" ${UIEvents.attrs("change","economics.line-pay-type",[i])}>${!l.payType ? '<option value="" selected>— выберите новый режим —</option>' : ''}<option value="percent" ${l.payType === 'percent' ? 'selected' : ''}>Процент</option><option value="fixed" ${l.payType === 'fixed' ? 'selected' : ''}>Фикс за единицу</option></select></div>
+      ${l.payType === 'percent' ? `<div class="fg"><label class="fl">Процент</label><input data-eco-percent="${i}" type="text" inputmode="decimal" value="${escAttr(l.percent)}" ${UIEvents.attrs("input","economics-27",[i])}></div>
+      <div class="fg"><label class="fl">База процента</label><select ${UIEvents.attrs("change","economics-28",[i])}><option value="gross" ${l.base!=='net_of_materials'?'selected':''}>от выручки</option>${l.itemType === 'goods' ? '' : `<option value="net_of_materials" ${l.base==='net_of_materials'?'selected':''}>выручка − материалы</option>`}</select></div>` : ''}
+      ${l.payType === 'fixed' ? `<div class="fg"><label class="fl">Фикс за ${l.itemType === 'goods' ? 'проданную единицу' : 'выполненную единицу услуги'}, ₽</label><input data-eco-fixed="${i}" type="text" inputmode="decimal" value="${escAttr(l.fixed)}" ${UIEvents.attrs("input","economics-30",[i])}></div>` : ''}
+      <div class="fg"><label class="fl">Коэффициент ФОТ</label><input type="text" inputmode="decimal" placeholder="из настроек: ${escAttr(String(_eco.salonMult))}" value="${escAttr(l.mult)}" ${UIEvents.attrs("input","economics-29",[i])}></div>
     </div>
-    ${ecoPickerHtml(i,'categories','Категории')}${ecoPickerHtml(i,'services','Услуги')}</div>`).join('');
+    ${l.itemType === 'goods' ? ecoPickerHtml(i,'goodsCategories','Категории товаров') + ecoPickerHtml(i,'goods','Товары') : ecoPickerHtml(i,'categories','Категории') + ecoPickerHtml(i,'services','Услуги')}</div>`).join('');
   box.innerHTML = `<div class="card eco-detail"><div class="eco-form">
     <div class="fg"><label class="fl">Название схемы</label><input id="ecoSchTitle" maxlength="120" value="${escAttr(dr.title)}" ${UIEvents.attrs("input","economics-31",[])}></div>
     <div class="fg"><label class="fl">Заметка</label><input maxlength="500" value="${escAttr(dr.note)}" ${UIEvents.attrs("input","economics-32",[])}></div></div>
     ${lines}
-    <div class="eco-kpi-sub" style="margin-top:8px">Приоритет: услуга, названная в линии прямо, важнее категории; категория важнее линии «остальные услуги» (линия без выбранных категорий и услуг — не больше одной). Одна услуга или категория не может стоять в двух линиях. Пустой коэффициент ФОТ — множитель из настроек.</div>
+    <div class="eco-kpi-sub" style="margin-top:8px">Приоритет: конкретная услуга или товар → категория → остальные. Для услуг и косметики независимые линии «остальные» и проверки пересечений. Фикс начисляется за каждую выполненную или проданную единицу. Пустой коэффициент ФОТ — множитель из настроек.</div>
     <div class="eco-actions" style="margin-top:10px"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-33",[])}>+ Линия</button><button class="btn btn-sm btn-pri" id="ecoSchSave" ${UIEvents.attrs("click","economics-34",[])}>Сохранить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-35",[])}>Отмена</button></div></div>`;
 }
 function ecoCancelScheme() { _eco.schemeDraft = null; const b = document.getElementById('ecoSchemeForm'); if (b) b.innerHTML = ''; }
 function ecoLineField(i, key, value) { const l = _eco.schemeDraft && _eco.schemeDraft.lines[i]; if (l) l[key] = value; }
 function ecoAddLine() { if (!_eco.schemeDraft) return; _eco.schemeDraft.lines.push(ecoNewLine()); ecoRenderSchemeForm(); }
 function ecoRemoveLine(i) { if (!_eco.schemeDraft) return; _eco.schemeDraft.lines.splice(i, 1); ecoRenderSchemeForm(); }
-function ecoPickerList(kind) { const d = _eco.payDicts || {}; return (kind === 'services' ? d.services : d.categories) || []; }
+function ecoPickerList(kind) { return ((_eco.payDicts || {})[kind]) || []; }
 function ecoPickerCatTitle(kind, x) {
-  if (kind !== 'services' || x.category_id === null || x.category_id === undefined) return '';
-  const c = ((_eco.payDicts || {}).categories || []).find(y => Number(y.id) === Number(x.category_id));
+  if (!['services', 'goods'].includes(kind) || x.category_id === null || x.category_id === undefined) return '';
+  const c = ((_eco.payDicts || {})[kind === 'goods' ? 'goodsCategories' : 'categories'] || []).find(y => Number(y.id) === Number(x.category_id));
   return c ? ` <span class="eco-kpi-sub">(${esc(c.title)})</span>` : '';
 }
 function ecoChipsHtml(i, kind) {
@@ -409,7 +450,7 @@ function ecoPickerToggle(i, kind, id) {
   l[kind] = l[kind].includes(n) ? l[kind].filter(x => x !== n) : [...l[kind], n];
   const q = document.getElementById(`ecoPkQ-${i}-${kind}`); ecoPickerFilter(i, kind, q ? q.value : '');
   const chips = document.getElementById(`ecoChips-${i}-${kind}`); if (chips) chips.innerHTML = ecoChipsHtml(i, kind);
-  const kindEl = document.getElementById(`ecoLineKind-${i}`); if (kindEl) kindEl.textContent = ecoLineIsFallback(l) ? '· остальные услуги' : '';
+  const kindEl = document.getElementById(`ecoLineKind-${i}`); if (kindEl) kindEl.textContent = ecoLineIsFallback(l) ? '· остальные ' + (l.itemType === 'goods' ? 'товары' : 'услуги') : '';
 }
 async function ecoSaveScheme() {
   const dr = _eco.schemeDraft; if (!dr) return;
