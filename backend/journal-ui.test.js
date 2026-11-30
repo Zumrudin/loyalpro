@@ -17,7 +17,7 @@ function harness() {
     return nodes.get(id);
   };
   let uuid = 0;
-  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get }, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
+  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
   for (const s of JR_SOURCES) vm.runInContext(s.code, context, { filename: s.file });
   // Financial request races are covered separately; these tests isolate grid/card APIs.
   context.jrSummaryLoad = jest.fn();
@@ -74,6 +74,78 @@ test('rendering escapes all patient and catalog text', () => {
   expect(h.get('jrGrid').innerHTML).not.toContain('<script>');
   expect(h.get('jrGrid').innerHTML).not.toContain('<img');
   expect(h.get('jrGrid').innerHTML).toContain('&lt;script&gt;');
+});
+test('reference tile keeps time, services and client separate and escapes text and attribute content', () => {
+  const h = harness();
+  const record = { id: 8, staffId: 1, time: '10:00', duration: 60, technicalBreak: 900, attendance: 0,
+    clientName: '<img src=x> "Synthetic"', services: [{ title: '<svg onload=x> & service' }],
+    sync: { status: 'failed', errorText: '"><script>bad()</script>' } };
+  const html = h.context.jrColumnHtml({ id: 1, workRanges: [] }, '2030-04-01', [record], [record], 600, 720, 0);
+  expect(html).toContain('<b class="jr-visit-time">10:00 — 11:00');
+  expect(html).toContain('<span class="jr-visit-body"><span class="jr-visit-services">&lt;svg onload=x&gt; &amp; service</span>');
+  expect(html).toContain('<span class="jr-visit-client">&lt;img src=x&gt; &quot;Synthetic&quot;</span>');
+  expect(html).toContain('&quot;&gt;&lt;script&gt;bad()&lt;/script&gt;');
+  expect(html).toContain('jr-sync-failed-note');
+  expect(html).not.toMatch(/<(?:img|svg|script)\b/);
+  expect(html).toContain('Технический перерыв 15 мин');
+  expect(html).not.toContain('10:00 — 11:15');
+});
+test.each([
+  ['23:30', 120, false, 1380, 1440, '23:30 — 24:00'],
+  ['00:00', 90, true, 0, 180, '00:00 — 01:30'],
+  ['10:00', 5, false, 600, 660, '10:00 — 10:05'],
+])('reference tile shows the visible segment for %s (%i minutes, continued=%s)', (time, duration, continued, start, end, range) => {
+  const h = harness();
+  const record = { id: 8, staffId: 1, time, duration, continued, technicalBreak: 900, attendance: 0, clientName: 'Synthetic', services: [] };
+  const html = h.context.jrColumnHtml({ id: 1, workRanges: [] }, '2030-04-01', [record], [record], start, end, 0);
+  expect(html).toContain(`<b class="jr-visit-time">${range}</b>`);
+  expect(html).toContain(`aria-label="${range}, Synthetic`);
+  if (continued) {
+    expect(html).toContain('Продолжение');
+    expect(html).not.toContain('class="jr-break-band"');
+  }
+  expect(record.duration).toBe(duration);
+});
+test('staff heading renders a safe photo with permanent initials and escapes specialization', () => {
+  const h = harness();
+  const html = h.context.jrHeadingIdentity({ id: 1, name: 'Synthetic Staff', avatar: 'https://images.example.invalid/staff.png?a=1&b=2',
+    specialization: '<img src=x> "Role"' }, '2030-04-01');
+  expect(html).toContain('<span class="jr-heading-avatar" aria-hidden="true"><span>SS</span><img');
+  expect(html).toContain('src="https://images.example.invalid/staff.png?a=1&amp;b=2"');
+  expect(html).toContain('alt=""');
+  expect(html).toContain('referrerpolicy="no-referrer"');
+  expect(html).toContain('<small class="jr-heading-specialization">&lt;img src=x&gt; &quot;Role&quot;</small>');
+  expect(html).toContain('data-staff-menu-toggle');
+  expect(html).not.toContain('<img src=x>');
+});
+test.each([undefined, '', 'http://images.example.invalid/a.png', '//images.example.invalid/a.png',
+  'javascript:alert(1)', 'data:image/svg+xml,<svg/>', 'https://', 'https://user:password@images.example.invalid/a.png',
+])('staff heading rejects unsafe or absent photo %s and retains initials', avatar => {
+  const h = harness();
+  const html = h.context.jrHeadingIdentity({ id: 1, name: 'Synthetic Staff', avatar }, '2030-04-01');
+  expect(html).not.toContain('<img');
+  expect(html).toContain('<span>SS</span>');
+});
+test('staff heading without a name has a neutral avatar fallback', () => {
+  const h = harness();
+  expect(h.context.jrHeadingIdentity({ id: 1 }, '2030-04-01')).toContain('<span>?</span>');
+});
+test('staff photo failures reveal the existing initials for failed cached and newly loading images', () => {
+  const h = harness();
+  const cached = { complete: true, naturalWidth: 0, hidden: false, addEventListener: jest.fn() };
+  const loading = { complete: false, hidden: false, addEventListener: jest.fn() };
+  const healthy = { complete: true, naturalWidth: 64, hidden: false, addEventListener: jest.fn() };
+  const grid = h.get('jrGrid');
+  grid.querySelectorAll = selector => selector === '.jr-heading-avatar img' ? [cached, loading, healthy] : [];
+  h.context.jrBindGrid(grid);
+  expect(cached.hidden).toBe(true);
+  expect(healthy.hidden).toBe(false);
+  expect(loading.hidden).toBe(false);
+  const [event, onError, options] = loading.addEventListener.mock.calls[0];
+  expect(event).toBe('error');
+  expect(options).toEqual({ once: true });
+  onError();
+  expect(loading.hidden).toBe(true);
 });
 test('old date response cannot overwrite newer date', async () => {
   const h = harness(); let resolveFirst;
@@ -742,8 +814,8 @@ test('closing an untouched form closes at once; a touched create form asks',()=>
 
 test('visit colours follow the YClients status palette (paid in full = orange, otherwise yellow)',()=>{
  const css=fs.readFileSync(path.join(__dirname,'../frontend/css/journal.css'),'utf8');
- for (const c of ['#9ee5d7','#b3bdfd','#ff8989','#f7c76d','#ffad79','#1ab394']) expect(css).toContain(c);
- expect(css).toMatch(/\.jr-status-1\.jr-paid-full\{--jr-yc:#ffad79/);
+ for (const c of ['#9ee5d7','#b3bdfd','#ff8989','#f7c76d','#ffad7b','#1bb394']) expect(css).toContain(c);
+ expect(css).toMatch(/\.jr-status-1\.jr-paid-full\{--jr-yc:#ffad7b/);
  expect(css).toMatch(/data-status="1"\]\[data-paid-full\]/);
  const js=JR_ALL;
  expect(js).toContain("r.paidFull ? ' jr-paid-full' : ''");
@@ -1027,8 +1099,8 @@ function dragHarness() {
 test('drag: move to another master, confirmed, sends one move session', async () => {
   const h = dragHarness(); h.context.document.elementFromPoint = columnAt(2, '2030-04-01');
   expect(h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'move')).toBe(true);
-  h.context.jrDragMove({ clientX: 300, clientY: 100 + 240 * 1.6 });
-  expect(await h.context.jrDragEnd({ clientX: 300, clientY: 100 + 240 * 1.6 })).toBe(true);
+  h.context.jrDragMove({ clientX: 300, clientY: 100 + 240 * h.run('jrPxPerMin()') });
+  expect(await h.context.jrDragEnd({ clientX: 300, clientY: 100 + 240 * h.run('jrPxPerMin()') })).toBe(true);
   expect(h.context.confirm).toHaveBeenCalledWith('Перенести запись Анна на 14:00 к специалисту Пери?');
   expect(h.context.jrApi).toHaveBeenCalledWith('sessions', { sessionId: 'synthetic-uuid-1', recordId: 8, move: { date: '2030-04-01', time: '14:00', staffId: 2 } });
   expect(h.context.loadJournal).toHaveBeenCalledWith({ silent: true });
@@ -1038,7 +1110,7 @@ test('drag: 5-minute grid; cancelling the confirmation changes nothing', async (
   const h = dragHarness(); h.context.document.elementFromPoint = columnAt(1, '2030-04-01');
   h.context.confirm = jest.fn(() => false);
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'move');
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 37 * 1.6 })).toBe(false);
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 37 * h.run('jrPxPerMin()') })).toBe(false);
   expect(h.context.confirm).toHaveBeenCalledWith('Перенести запись Анна на 10:35 к специалисту Юлия?');
   expect(h.context.jrApi).not.toHaveBeenCalled();
   expect(h.context.jrRender).toHaveBeenCalled();
@@ -1046,7 +1118,7 @@ test('drag: 5-minute grid; cancelling the confirmation changes nothing', async (
 test('drag: over another visit of that master is refused before asking', async () => {
   const h = dragHarness(); h.context.document.elementFromPoint = columnAt(2, '2030-04-01');
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'move');
-  expect(await h.context.jrDragEnd({ clientX: 300, clientY: 100 + 120 * 1.6 })).toBe(false);   // 12:00 at Пери = Борис
+  expect(await h.context.jrDragEnd({ clientX: 300, clientY: 100 + 120 * h.run('jrPxPerMin()') })).toBe(false);   // 12:00 at Пери = Борис
   expect(h.context.notify).toHaveBeenCalledWith('Время занято другой записью.', 'err');
   expect(h.context.confirm).not.toHaveBeenCalled();
   expect(h.context.jrApi).not.toHaveBeenCalled();
@@ -1054,14 +1126,14 @@ test('drag: over another visit of that master is refused before asking', async (
 test('drag: outside the shift is refused', async () => {
   const h = dragHarness(); h.context.document.elementFromPoint = columnAt(1, '2030-04-01');
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'move');
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 450 * 1.6 })).toBe(false);   // 17:30 + 60 > 18:00
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 450 * h.run('jrPxPerMin()') })).toBe(false);   // 17:30 + 60 > 18:00
   expect(h.context.notify).toHaveBeenCalledWith('Это время вне рабочего графика специалиста.', 'err');
 });
 test('resize: confirmed new length goes as edit.seanceLength', async () => {
   const h = dragHarness();
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'resize');
-  h.context.jrDragMove({ clientX: 100, clientY: 100 + 15 * 1.6 });
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 15 * 1.6 })).toBe(true);
+  h.context.jrDragMove({ clientX: 100, clientY: 100 + 15 * h.run('jrPxPerMin()') });
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 15 * h.run('jrPxPerMin()') })).toBe(true);
   expect(h.context.confirm).toHaveBeenCalledWith('Длительность 60 → 75 мин?');
   expect(h.context.jrApi).toHaveBeenCalledWith('sessions', { sessionId: 'synthetic-uuid-1', recordId: 8, edit: { seanceLength: 75 } });
 });
@@ -1080,8 +1152,8 @@ test('resize-only records shorten in place without grid checks or move fields', 
   const h = dragHarness();
   h.run(`journal.data.records[0].paid = true; journal.data.staff[0].workRanges = []`);
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'resize');
-  h.context.jrDragMove({ clientX: 100, clientY: 100 - 12 * 1.6 });
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 - 12 * 1.6 })).toBe(true);
+  h.context.jrDragMove({ clientX: 100, clientY: 100 - 12 * h.run('jrPxPerMin()') });
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 - 12 * h.run('jrPxPerMin()') })).toBe(true);
   expect(h.context.confirm).toHaveBeenCalledWith('Длительность 60 → 50 мин?');
   expect(h.context.jrApi).toHaveBeenCalledWith('sessions', { sessionId: 'synthetic-uuid-1', recordId: 8, edit: { seanceLength: 50 } });
   expect(h.context.jrApi.mock.calls[0][1]).not.toHaveProperty('move');
@@ -1091,14 +1163,14 @@ test('resize-only cancellation and save error restore the block', async () => {
   h.run('journal.data.records[0].paid = true');
   h.context.confirm = jest.fn(() => false);
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'resize');
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 - 12 * 1.6 })).toBe(false);
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 - 12 * h.run('jrPxPerMin()') })).toBe(false);
   expect(h.context.jrApi).not.toHaveBeenCalled();
   expect(h.context.jrRender).toHaveBeenCalled();
 
   h.context.confirm = jest.fn(() => true);
   h.context.jrApi = jest.fn().mockRejectedValue(new Error('Не удалось сохранить'));
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'resize');
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 - 12 * 1.6 })).toBe(false);
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 - 12 * h.run('jrPxPerMin()') })).toBe(false);
   expect(h.context.notify).toHaveBeenCalledWith('Не удалось сохранить', 'err');
   expect(h.context.jrRender).toHaveBeenCalled();
 });
@@ -1106,7 +1178,7 @@ test('server refusal: message shown, block returns', async () => {
   const h = dragHarness(); h.context.document.elementFromPoint = columnAt(1, '2030-04-01');
   h.context.jrApi = jest.fn().mockRejectedValue(Object.assign(new Error('Время уже занято. Выберите другое.'), { status: 409, code: 'slot_taken' }));
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'move');
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 60 * 1.6 })).toBe(false);
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 60 * h.run('jrPxPerMin()') })).toBe(false);
   expect(h.context.notify).toHaveBeenCalledWith('Время уже занято. Выберите другое.', 'err');
   expect(h.context.jrRender).toHaveBeenCalled();
   expect(h.context.loadJournal).not.toHaveBeenCalled();
@@ -1224,7 +1296,7 @@ test('drag review: jrDragAllowed follows the card rule; resize of a visit withou
   expect(h.context.jrDragAllowed({ ...base, time: '' })).toBe(false);
   h.run(`journal.data.records[0].duration = 0`);
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'resize');
-  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 15 * 1.6 })).toBe(true);
+  expect(await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 15 * h.run('jrPxPerMin()') })).toBe(true);
   expect(h.context.confirm).toHaveBeenCalledWith('Длительность 15 → 30 мин?');
 });
 test('drag review: click suppression is armed after the confirmation, not before it', async () => {
@@ -1233,7 +1305,7 @@ test('drag review: click suppression is armed after the confirmation, not before
   h.context.confirm = jest.fn(() => { armedAtConfirm = h.run('journal.suppressClickUntil || 0'); return false; });
   h.context.jrDragStart({ button: 0, clientX: 100, clientY: 100 }, 8, 'move');
   const before = Date.now();
-  await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 60 * 1.6 });
+  await h.context.jrDragEnd({ clientX: 100, clientY: 100 + 60 * h.run('jrPxPerMin()') });
   expect(armedAtConfirm).toBe(0);
   expect(h.run('journal.suppressClickUntil')).toBeGreaterThanOrEqual(before + 400);
 });

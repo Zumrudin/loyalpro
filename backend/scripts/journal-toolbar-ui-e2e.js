@@ -63,8 +63,8 @@ async function main() {
     await page.click('#jrScaleBtn');
     await page.screenshot({ path: '/tmp/journal-toolbar-scale.png' });
     await page.click('[data-jr-step][value="5"]');
-    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 24);
-    assert.equal(await page.$eval('.jr-visit', el => Math.round(el.getBoundingClientRect().height)), 286);
+    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 16);
+    assert.equal(await page.$eval('.jr-visit', el => Math.round(el.getBoundingClientRect().height)), 190);
     await page.click('#jrStatusBtn');
     await page.screenshot({ path: '/tmp/journal-toolbar-status.png' });
     await page.click('[data-jr-status][value="0"]');
@@ -83,7 +83,7 @@ async function main() {
     await page.waitForFunction(() => !!document.querySelector('.jr-week'));
     await page.evaluate(() => jrSetGridStep(10));
     assert.equal(await page.$$eval('.jr-week .jr-column', nodes => nodes.length), 7);
-    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 24);
+    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 16);
     await page.evaluate(() => jrSetView('day'));
     await page.waitForFunction(() => !!document.querySelector('.jr-calendar:not(.jr-week)'));
     await page.evaluate(() => { jrEl('jrSearch').value=''; journal.statusFilter = new Set([0, 1, -1, 2]); jrSetGridStep(15); });

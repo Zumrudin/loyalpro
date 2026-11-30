@@ -1,5 +1,5 @@
 // Staff journal. Upstream data is escaped; no patient data is stored in browser storage.
-const JR_GRID_CELL_PX = 24, JR_GRID_STEPS = [5, 10, 15], JR_GRID_STEP_KEY = 'loyalpro.journal.gridStep';
+const JR_GRID_CELL_PX = 16, JR_GRID_STEPS = [5, 10, 15], JR_GRID_STEP_KEY = 'loyalpro.journal.gridStep';
 function jrStoredGridStep() {
   try {
     const value = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(JR_GRID_STEP_KEY)) : NaN;
@@ -12,7 +12,7 @@ const JR_MOBILE_MAX = 700;
 const jrIsMobile = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(`(max-width: ${JR_MOBILE_MAX}px)`).matches;
 const jrEl = id => document.getElementById(id);
 const jrEscape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const jrToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+const jrToday = (now = Date.now()) => new Date(now + 3 * 3600000).toISOString().slice(0, 10);
 const jrGridStep = () => JR_GRID_STEPS.includes(Number(journal.gridStep)) ? Number(journal.gridStep) : 15;
 const jrPxPerMin = () => JR_GRID_CELL_PX / jrGridStep();
 const jrMinutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
@@ -47,6 +47,7 @@ async function loadJournal(opts = {}) {
   clearTimeout(journal.pollTimer); journal.pollTimer = null;
   if (!silent) {
     jrEl('jrState').textContent = 'Загружаем расписание…';
+    if (typeof jrStopNowClock === 'function') jrStopNowClock();
     jrEl('jrGrid').innerHTML = '';
     jrEl('jrNew').disabled = true;
     journal.data = null;
