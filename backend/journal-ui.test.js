@@ -1318,9 +1318,9 @@ test('drag review: a plain click and a cancelled resize keep the rendered block 
   expect(el.style.height).toBe('94px');
   h.context.confirm = jest.fn(() => false);
   h.context.jrDragBegin(el, { button: 0, clientX: 100, clientY: 100, target: { dataset: { resize: '1' } } });
-  fire(on.doc, 'pointermove', { clientX: 100, clientY: 124, buttons: 1 });
+  fire(on.doc, 'pointermove', { clientX: 100, clientY: 100 + 15 * h.run('jrPxPerMin()'), buttons: 1 });
   expect(el.style.height).not.toBe('94px');
-  fire(on.doc, 'pointerup', { clientX: 100, clientY: 124 });
+  fire(on.doc, 'pointerup', { clientX: 100, clientY: 100 + 15 * h.run('jrPxPerMin()') });
   await Promise.resolve();
   expect(h.context.confirm).toHaveBeenCalledWith('Длительность 60 → 75 мин?');
   expect(el.style.height).toBe('94px');

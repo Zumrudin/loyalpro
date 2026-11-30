@@ -70,6 +70,8 @@ Mobile clients use a separate auth path: `routes/mobile-auth.js` + `routes/mobil
 
 ### Security changes (актуально 17.11.2026, production rollout)
 
+- **Production 30.11.2026 — journal-density-20261130:** после визуальной приёмки пользователем на dev установлены четыре frontend-файла компактного журнала. Backend/данные/логгер сохранены; gate прав PASS. Кандидат 246 tests, HTTPS/SHA4/auth3/runtime/log PASS, PM2 5070→5071. Код отдельным коммитом db1041a. Отчёт и откат: `docs/2026-11-30-journal-density-production.md`.
+
 - **Production 25.11.2026 — mila-consent-20261125:** явный выбор ранее предложенного непрерывного визита сохраняется после обсуждения альтернатив; неизвестные имя и телефон собираются перед записью без повторного согласия. Один специалист и услуги подряд описываются одним визитом. Exact production candidate811 / isolated commit809 Jest PASS, HTTPS/auth, 8 SHA-256 и runtime PASS. Предыдущий релиз folders3000-20261124; миграций нет. Отчёт и откат: `docs/2026-11-25-mila-consent-production.json`.
 
 - **Актуальный dev и production — site-taxonomy-20261117:** каталог salon1 приведён к пяти направлениям и 23 разделам peri-clinic.ru; дополнительные услуги сохранены отдельно. 272 услуги, 637 назначений, 33 ссылки прайсов сохранены; шесть вторичных связей для трихологии. Архив категорий и исходная категория учёта защищают расчёты; откат приложения требует сначала обратного переноса данных. Подробности, исключения и backup: `docs/catalog/2026-11-17-peri-taxonomy.md`.
