@@ -70,6 +70,10 @@ Mobile clients use a separate auth path: `routes/mobile-auth.js` + `routes/mobil
 
 ### Security changes (актуально 17.11.2026, production rollout)
 
+- **Production 01.12.2026 — мобильный журнал:** семь frontend-файлов установлены точечно поверх `journal-density-20261130`, без перезапуска и изменения backend. Основной коммит `dd2c1fa`. Точный кандидат255 tests, HTTPS/SHA7/auth3, release gate, runtime/log и браузер4 роли на реальной production-статике с синтетическим API PASS. Отчёт и откат: `docs/2026-12-01-mobile-journal-production.md`.
+
+- **Dev 01.12.2026 — мобильный журнал:** семь frontend-файлов установлены поверх `site-taxonomy-20261117` без перезапуска. Две колонки, недельная полоса, нижнее меню; сохранены остальные dev-отличия. Точный кандидат: 254 теста PASS, один тест прежней невыложенной Escape-правки исключён. HTTPS/SHA7, auth401×3, процесс/backend/log PASS. Отчёт и откат: `docs/2026-12-01-mobile-journal-dev-deploy.md`.
+
 - **Production 30.11.2026 — journal-density-20261130:** после визуальной приёмки пользователем на dev установлены четыре frontend-файла компактного журнала. Backend/данные/логгер сохранены; gate прав PASS. Кандидат 246 tests, HTTPS/SHA4/auth3/runtime/log PASS, PM2 5070→5071. Код отдельным коммитом db1041a. Отчёт и откат: `docs/2026-11-30-journal-density-production.md`.
 
 - **Production 25.11.2026 — mila-consent-20261125:** явный выбор ранее предложенного непрерывного визита сохраняется после обсуждения альтернатив; неизвестные имя и телефон собираются перед записью без повторного согласия. Один специалист и услуги подряд описываются одним визитом. Exact production candidate811 / isolated commit809 Jest PASS, HTTPS/auth, 8 SHA-256 и runtime PASS. Предыдущий релиз folders3000-20261124; миграций нет. Отчёт и откат: `docs/2026-11-25-mila-consent-production.json`.

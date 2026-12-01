@@ -108,7 +108,22 @@ async function main() {
       assert.equal(await page.$eval('[data-mobile-nav="schedule"]', el => el.disabled), !capabilities.canManageSchedule);
       await page.click('[data-mobile-nav="more"]');
       assert.equal(await page.$eval('#mobileBottomNav', el => el.hasAttribute('inert')), true);
-      await page.waitForFunction(() => { const r = document.querySelector('.mnav-close').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; });
+      // The button can enter the viewport before its drawer finishes sliding;
+      // clicking its moving coordinates can land on the underlying overlay.
+      await page.waitForFunction(() => {
+        const drawer = document.getElementById('mnavDrawer'), button = drawer.querySelector('.mnav-close');
+        const d = drawer.getBoundingClientRect(), r = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Math.abs(d.left) < 0.5 && hit && (hit === button || button.contains(hit));
+      }, { timeout: 3000 }).catch(async () => {
+        const state = await page.evaluate(() => {
+          const drawer = document.getElementById('mnavDrawer'), button = drawer.querySelector('.mnav-close');
+          const d = drawer.getBoundingClientRect(), r = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { drawerLeft: d.left, target: hit ? `${hit.tagName}#${hit.id}.${hit.className}` : null };
+        });
+        throw new Error(`${role}: drawer close target unavailable ${JSON.stringify(state)}`);
+      });
       await page.click('.mnav-close');
       assert.equal(await page.$eval('#mobileBottomNav', el => el.hasAttribute('inert')), false);
       await page.waitForFunction(() => document.querySelector('#mnavDrawer').getBoundingClientRect().right <= 0);
