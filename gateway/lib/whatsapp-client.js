@@ -165,9 +165,25 @@ async function defaultCreateSocket(authDir, { getMessage, diagSink } = {}) {
   const b = baileys();
   const pino = require('pino');
   const { state, saveCreds } = await b.useMultiFileAuthState(authDir);
-  // fetchLatestBaileysVersion не бросает (на сбое — версия из пакета), но без
-  // таймаута axios мог бы висеть; undefined в конфиг не кладём — он перетёр бы дефолт.
-  const { version } = await b.fetchLatestBaileysVersion({ timeout: 5000 }).catch(() => ({}));
+  // GitHub-версия Baileys может отставать от WhatsApp (405 на проде 01.12.2026).
+  // Web-helper при сбое молча возвращает bundled version: проверяем isLatest.
+  const validVersion = v => Array.isArray(v) && v.length === 3
+    && v.every(n => Number.isSafeInteger(n) && n > 0);
+  let version;
+  try {
+    const live = await b.fetchLatestWaWebVersion({ timeout: 5000 });
+    if (live?.isLatest === true && validVersion(live.version)) version = live.version;
+  } catch (_) { /* ограниченный по времени fallback ниже */ }
+  let versionSource = 'whatsapp_web';
+  if (!version) {
+    versionSource = 'baileys_fallback';
+    try {
+      const fallback = await b.fetchLatestBaileysVersion({ timeout: 5000 });
+      if (validVersion(fallback?.version)) version = fallback.version;
+    } catch (_) { /* без override Baileys использует собственный дефолт */ }
+  }
+  // Только источник и числа; upstream-ошибки могут содержать лишние данные.
+  if (diagSink) diagSink(`protocol version: ${version ? version.join('.') : 'default'} (${version ? versionSource : 'bundled_default'})`);
   const sock = b.makeWASocket({
     auth: state,
     ...(version ? { version } : {}),
