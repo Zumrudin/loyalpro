@@ -157,16 +157,25 @@ function jrServiceDuration(record, s) {
   if (seconds > 0) return seconds / 60;
   return (record.services || []).length === 1 ? record.duration : null;
 }
-// Service lines as cards «master · duration / title / price». editable: a card
-// opens the editor of quantity and cost (10.11.2026).
+// Saved service snapshots share one staff/duration heading. Each editable row
+// still opens the existing quantity/cost editor.
 function jrServiceCards(record, editable = false) {
   const staffName = jrEscape(journal.data?.staff?.find(s => s.id === record.staffId)?.name || record.staffName || 'Сотрудник');
   const tag = editable ? 'button type="button" data-service-line' : 'div';
   const end = editable ? 'button' : 'div';
-  return (record.services || []).map(s => {
-    const length = jrDurationText(jrServiceDuration(record, s));
-    return `<${tag} class="jr-service-line"${editable ? ' title="Изменить количество и стоимость"' : ''}><small>${staffName}${length ? ' · ' + jrEscape(length) : ''}</small><span>${jrEscape(s.title || 'Услуга')}${Number(s.quantity) > 1 ? ` <small>× ${jrEscape(s.quantity)} по ${jrEscape(Number(s.unitPrice || 0).toLocaleString('ru'))} ₽</small>` : ''}</span><strong>${jrEscape(Number(s.cost || 0).toLocaleString('ru'))} ₽</strong>${editable ? jrIcon('chevron') : ''}</${end}>`;
-  }).join('') || '<p class="jr-hint">Услуги не указаны</p>';
+  const services = record.services || [];
+  if (!services.length) return '<p class="jr-hint">Услуги не указаны</p>';
+  const duration = jrDurationText(record.duration);
+  return `<div class="jr-service-card"><small class="jr-service-staff">${staffName}${duration ? ' · ' + jrEscape(duration) : ''}</small>${services.map(s => {
+    const quantity = Number(s.quantity), unitPrice = Number(s.unitPrice), cost = Number(s.cost);
+    // Never use today's catalog price to imply a discount on a saved visit.
+    const gross = s.quantity != null && quantity > 0 && s.unitPrice != null && Number.isFinite(unitPrice) && unitPrice >= 0
+      ? Math.round(quantity * unitPrice * 100) : null;
+    const total = s.cost != null && Number.isFinite(cost) && cost >= 0 ? Math.round(cost * 100) : null;
+    const discounted = Number.isSafeInteger(gross) && total !== null && gross > total;
+    const discount = discounted ? Math.round((gross - total) / gross * 10000) / 100 : null;
+    return `<${tag} class="jr-service-line"${editable ? ' title="Изменить количество и стоимость"' : ''}><span class="jr-service-title">${jrEscape(s.title || 'Услуга')}</span><span class="jr-service-amounts">${Number.isFinite(quantity) && quantity > 1 ? `<span class="jr-service-quantity">×${jrEscape(quantity.toLocaleString('ru-RU'))}</span>` : ''}${discounted ? `<span class="jr-service-discount">-${jrEscape(discount.toLocaleString('ru-RU', { maximumFractionDigits: 2 }))}%</span>` : ''}<span class="jr-service-price"><strong>${jrEscape(Number(s.cost || 0).toLocaleString('ru-RU'))} ₽</strong>${discounted ? `<del>${jrEscape((gross / 100).toLocaleString('ru-RU'))} ₽</del>` : ''}</span></span>${editable ? jrIcon('chevron') : ''}</${end}>`;
+  }).join('')}</div>`;
 }
 function jrServicesPanel(record, editable = false) {
   return `<div class="jr-service-lines" id="jrLinesBox">${jrServiceCards(record, editable)}</div>`;
@@ -249,7 +258,7 @@ function jrAppointmentCard(record) {
     <div id="jrExtraBox" class="jr-extra-box" hidden>${jrExtraFields(record)}</div>
     <h4 class="jr-pinned">${jrIcon("pin")}Закрепленные поля</h4>
     <label class="jr-side-label">Комментарий к записи<textarea id="jrCommentEdit" rows="4" maxlength="1000" placeholder="Комментарий не указан"${canChange?"":" readonly"}>${jrEscape(record.comment||"")}</textarea></label>${jrTools(record,true)}</aside>
-    <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canChange)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canChange?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+jrServicePicker(record):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div>${jrPaymentPanel(record,true)}</section>${jrClientPanel(record,false,true)}</div>
+    <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canChange)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-catalog"><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canChange?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+jrServicePicker(record):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div></div>${jrPaymentPanel(record,true)}</section>${jrClientPanel(record,false,true)}</div>
     <footer class="jr-booking-footer">${canEdit?'<button type="button" class="btn btn-sec" id="jrCancel">Отменить запись</button>':""}${jrCanReshape(record)||jrCanDeleteUnsent(record)?'<button type="button" class="btn btn-sec" id="jrDelete">Удалить запись</button>':""}${canChange?'<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>Сохранить запись</button>':jrStub("Сохранить запись","check","jr-stub-inline")}</footer>`;
 }
 

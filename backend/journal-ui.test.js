@@ -1993,3 +1993,38 @@ test('card add-service picker excludes unassigned and other-specialist services'
  expect(h.get('jrCardQuick').innerHTML).not.toContain('Other specialist');
  expect(h.get('jrCardAll').innerHTML).not.toContain('No assignment');
 });
+
+test('service card groups saved rows and computes the displayed discount from the snapshot', () => {
+  const h = harness();
+  const html = h.context.jrServiceCards({ staffName: '<Synthetic>', duration: 90, services: [
+    { title: '<Base service>', quantity: 1, unitPrice: 1200, cost: 1200 },
+    { title: '<Additional service>', quantity: 4, unitPrice: 250, cost: 735 },
+  ] }, true);
+  expect((html.match(/class="jr-service-card"/g) || [])).toHaveLength(1);
+  expect((html.match(/class="jr-service-staff"/g) || [])).toHaveLength(1);
+  expect(html).toContain('&lt;Synthetic&gt;');
+  expect(html).toContain('1 ч 30 мин');
+  expect(html).toContain('&lt;Additional service&gt;');
+  expect(html).toContain('class="jr-service-quantity">×4');
+  expect(html).toContain('class="jr-service-discount">-26,5%');
+  expect(html).toContain('<strong>735 ₽</strong>');
+  expect(html).toContain('<del>' + (1000).toLocaleString('ru-RU') + ' ₽</del>');
+  expect((html.match(/data-service-line/g) || [])).toHaveLength(2);
+});
+
+test.each([
+  { title: 'Missing unit price', quantity: 3, cost: 50 },
+  { title: 'Missing quantity', unitPrice: 100, cost: 50 },
+  { title: 'Equal price', quantity: 2, unitPrice: 25, cost: 50 },
+  { title: 'Higher saved cost', quantity: 2, unitPrice: 20, cost: 50 },
+  { title: 'Invalid price', quantity: 2, unitPrice: 'invalid', cost: 50 },
+  { title: 'Invalid quantity', quantity: Infinity, unitPrice: 100, cost: 50 },
+  { title: 'Missing cost', quantity: 2, unitPrice: 100 },
+])('service snapshot $title does not fabricate a discount or an original price', service => {
+  const h = harness();
+  h.run(`journal.data = { services: [{ title: 'Catalog price', priceMin: 9999 }] };`);
+  const html = h.context.jrServiceCards({ staffName: 'Synthetic', duration: 30, services: [service] });
+  expect(html).not.toContain('jr-service-discount');
+  expect(html).not.toContain('<del>');
+  expect(html).not.toContain('data-service-line');
+});
