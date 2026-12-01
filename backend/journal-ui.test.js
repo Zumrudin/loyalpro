@@ -996,13 +996,16 @@ test('month picker renders days with dots and survives an API error', async () =
   await h.context.jrMonthPicker('2026-12');
   expect(h.get('jrMonth').innerHTML).toContain('&lt;b&gt;нет связи');
 });
-test('phone (≤700px): one master and chips; week is not offered', async () => {
+test('phone (≤700px): all selected masters remain visible; week is not offered', async () => {
   const h = harness(); h.context.window = { matchMedia: q => ({ matches: q === '(max-width: 700px)' }) };
   h.get('jrWorkingOnly').checked = false;
   h.run(`journal.data = {date:'2030-04-01',labels:[],staff:[{id:1,name:'Юлия',working:true,workRanges:[]},{id:2,name:'Пери',working:true,workRanges:[]}],records:[]}; jrRender()`);
+  expect((h.get('jrGrid').innerHTML.match(/<div class="jr-column"/g) || []).length).toBe(2);
+  expect(h.get('jrStaffChips').hidden).toBe(true);
+  h.get('jrStaffFilter').value = '2';
+  h.context.jrRender();
   expect((h.get('jrGrid').innerHTML.match(/<div class="jr-column"/g) || []).length).toBe(1);
-  expect(h.get('jrStaffChips').hidden).toBe(false);
-  expect(h.get('jrStaffChips').innerHTML).toContain('data-chip="2"');
+  expect(h.get('jrGrid').innerHTML).toContain('data-staff="2"');
   h.context.loadJournal = jest.fn();
   h.context.jrSetView('week');
   expect(h.run('journal.view')).toBe('day');

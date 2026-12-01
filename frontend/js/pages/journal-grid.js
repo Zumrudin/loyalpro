@@ -107,7 +107,7 @@ function jrColumnHtml(s, date, records, allRecords, start, end, now) {
     const band = pause > 0 ? `<div class="jr-break-band" style="top:${(r.start + length - start) * pxPerMin}px;height:${Math.max(4, pause * pxPerMin - 2)}px;${pos}" title="Технический перерыв ${Math.round(pause)} мин" aria-hidden="true">⏸</div>` : '';
     return `<button type="button" class="jr-visit jr-status-${r.attendance}${r.paidFull ? ' jr-paid-full' : ''}${length < 30 ? ' jr-visit-short' : ''}${syncing ? ' jr-visit-syncing' : ''}${failed ? ' jr-visit-failed' : ''}${drag ? ' jr-draggable' : ''}${resize ? ' jr-resizable' : ''}" data-record="${r.id}" style="${jrVisitStyle(r)}top:${(r.start - start) * pxPerMin}px;height:${Math.min(height, Math.max(6, height - 2))}px;${pos}" title="${jrEscape(title)}" aria-label="${jrEscape([timeRange, r.clientName, services, r.continued ? 'Продолжение' : '', jrStatus(r), failed ? 'ошибка отправки' : syncing ? 'идёт отправка' : ''].filter(Boolean).join(', '))}">
       <b class="jr-visit-time">${syncing ? '⏳ ' : ''}${jrEscape(timeRange)}${jrVisitMarks(r)}</b>
-      <span class="jr-visit-body"><span class="jr-visit-services">${r.services.map(service => jrEscape(service.title)).join('<br>') || 'Без услуг'}</span><span class="jr-visit-client">${jrEscape(r.clientName)}</span>
+      <span class="jr-visit-body">${r.isNew ? '<span class="jr-mobile-new">New</span>' : ''}<span class="jr-visit-services">${r.services.map(service => jrEscape(service.title)).join('<br>') || 'Без услуг'}</span><span class="jr-visit-client">${jrEscape(r.clientName)}</span>${mobile && jrCanViewPhones() && r.clientPhone ? `<span class="jr-mobile-phone">${jrEscape(r.clientPhone)}</span>` : ''}
       <small>${r.continued ? 'Продолжение · ' : ''}${jrEscape(jrStatus(r))}${r.paid ? ' · оплачено' : ''}</small>${failed ? '<small class="jr-sync-failed-note">Ошибка отправки</small>' : ''}</span>
       ${resize ? '<i class="jr-resize" data-resize="1" aria-hidden="true"></i>' : ''}</button>${band}`;
   }).join('');
@@ -147,7 +147,9 @@ function jrHeadingIdentity(staff, date) {
 function jrCalendarHtml({ start, end, columnCount, headings, columns, corner = 'Время', week = false }) {
   const labels = jrHourLabels(start, end);
   const height = (end - start) * jrPxPerMin();
-  return `<div class="jr-calendar${week ? ' jr-week' : ''}" data-start="${start}" data-end="${end}" style="--jr-columns:${columnCount};--jr-height:${height}px"><div class="jr-corner">${jrEscape(corner)}</div>${headings}<div class="jr-corner jr-corner-right" aria-hidden="true">Время</div><div class="jr-hours">${labels}<span class="jr-now-label" hidden></span></div>${columns}<div class="jr-hours jr-hours-right" aria-hidden="true">${labels}</div></div>`;
+  const create = jrIsMobile() && !week && jrCanEditJournal()
+    ? '<button type="button" class="jr-mobile-create" data-jr-create aria-label="Новая запись">+</button>' : jrEscape(corner);
+  return `<div class="jr-calendar${week ? ' jr-week' : ''}" data-start="${start}" data-end="${end}" style="--jr-columns:${columnCount};--jr-height:${height}px"><div class="jr-corner">${create}</div>${headings}<div class="jr-corner jr-corner-right" aria-hidden="true">Время</div><div class="jr-hours">${labels}<span class="jr-now-label" hidden></span></div>${columns}<div class="jr-hours jr-hours-right" aria-hidden="true">${labels}</div></div>`;
 }
 function jrUpdateNow(calendar, now) {
   const date = jrToday(now), time = jrClock(now), minute = jrMinutes(time);
@@ -188,6 +190,9 @@ function jrStartNowClock(grid) {
   }
 }
 function jrBindGrid(grid) {
+  grid.querySelectorAll('[data-jr-create]').forEach(button => {
+    button.addEventListener('click', () => { if (jrCanEditJournal()) jrForm(); });
+  });
   grid.querySelectorAll('[data-record]').forEach(el => {
     // A click right after a drag is the end of that drag, not «open the card».
     el.addEventListener('click', () => { if (Date.now() < (journal.suppressClickUntil || 0)) return; jrOpen(Number(el.dataset.record)); });
@@ -210,10 +215,8 @@ function jrRender() {
   if (journal.view === 'week' && journal.week) return jrRenderWeek();
   const filter = jrEl('jrStaffFilter').value;
   let staff = jrStaffList().filter(s => !filter || String(s.id) === filter);
-  // Phone: one master at a time, switched by chips (spec 3.1).
-  const mobile = jrIsMobile();
-  if (mobile && staff.length > 1) staff = staff.slice(0, 1);
-  jrRenderChips(mobile && staff.length > 0, staff[0]?.id);
+  // Phone: keep the roster scrollable, with two staff columns in the viewport.
+  jrRenderChips(false);
   const query = jrEl('jrSearch').value.trim().toLowerCase();
   const allRecords = journal.data.records;
   const selectedRecords = allRecords.filter(r => staff.some(s => s.id === r.staffId));
@@ -283,12 +286,12 @@ async function jrMonthPicker(month) {
   box.querySelectorAll('[data-month-shift]').forEach(b => { b.onclick = () => jrMonthPicker(jrMonthAdd(month, Number(b.dataset.monthShift))); });
   box.querySelectorAll('[data-month-close]').forEach(b => { b.onclick = () => { box.hidden = true; journal.monthOpen = false; }; });
 }
-// Crossing the 700px threshold re-lays the grid (one master <-> all masters).
+// Crossing the 700px threshold re-lays the grid at the matching pixel scale.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   let jrResizeTimer = null;
   window.addEventListener('resize', () => {
     clearTimeout(jrResizeTimer);
-    jrResizeTimer = setTimeout(() => { if (document.body?.dataset?.page === 'journal') { if (jrIsMobile() && journal.view !== 'day') { journal.view = 'day'; jrSyncViewButtons(); } jrRender(); } }, 200);
+    jrResizeTimer = setTimeout(() => { if (document.body?.dataset?.page === 'journal') { if (jrIsMobile() && journal.view !== 'day') { journal.view = 'day'; jrSyncViewButtons(); } if (typeof jrToolbarSync === 'function') jrToolbarSync(); jrRender(); } }, 200);
   });
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {

@@ -7,6 +7,15 @@ function jrStoredGridStep() {
   } catch (_) { return 15; }
 }
 const journal = { data: null, week: null, view: 'day', request: 0, modalRequest: 0, slotRequest: 0, sectionRequest: 0, busy: false, draft: null, slots: [], preferredTime: null, gridStep: jrStoredGridStep() };
+// Session role and server capabilities must both permit an action.
+function jrRole() { return typeof ME !== 'undefined' ? ME?.role : null; }
+function jrCapability(name) {
+  return ['owner', 'admin', 'admin_cashier'].includes(jrRole()) && journal.data?.capabilities?.[name] !== false;
+}
+function jrCanEditJournal() { return jrCapability('canEdit'); }
+function jrCanViewPhones() { return jrCapability('canViewPhones'); }
+function jrCanManageSchedule() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()) && journal.data?.capabilities?.canManageSchedule !== false; }
+function jrCanUseStock() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()); }
 // Phone layout threshold: the same number is in journal.css (@media (max-width:700px)) — change both together.
 const JR_MOBILE_MAX = 700;
 const jrIsMobile = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(`(max-width: ${JR_MOBILE_MAX}px)`).matches;
@@ -14,7 +23,7 @@ const jrEl = id => document.getElementById(id);
 const jrEscape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const jrToday = (now = Date.now()) => new Date(now + 3 * 3600000).toISOString().slice(0, 10);
 const jrGridStep = () => JR_GRID_STEPS.includes(Number(journal.gridStep)) ? Number(journal.gridStep) : 15;
-const jrPxPerMin = () => JR_GRID_CELL_PX / jrGridStep();
+const jrPxPerMin = () => (jrIsMobile() ? 22 : JR_GRID_CELL_PX) / jrGridStep();
 const jrMinutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 const jrTimeLabel = minute => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 const jrStatus = r => r.deleted ? 'Удалена' : ({ '-1': 'Не пришёл / отменена', 0: 'Ожидание', 1: 'Пришёл', 2: 'Подтверждена' }[r.attendance] || 'Ожидание');
@@ -46,6 +55,7 @@ async function loadJournal(opts = {}) {
   if (typeof jrSummaryLoad === 'function') void jrSummaryLoad(date);
   clearTimeout(journal.pollTimer); journal.pollTimer = null;
   if (!silent) {
+    jrEl('jrState').classList?.toggle('jr-state-ready', false);
     jrEl('jrState').textContent = 'Загружаем расписание…';
     if (typeof jrStopNowClock === 'function') jrStopNowClock();
     jrEl('jrGrid').innerHTML = '';
@@ -69,6 +79,7 @@ async function loadJournal(opts = {}) {
     jrUpdateStaffFilter();
     if (typeof jrToolbarSync === 'function') jrToolbarSync();
     jrEl('jrState').textContent = jrFreshnessText(data);
+    jrEl('jrState').classList?.toggle('jr-state-ready', true);
     jrEl('jrNew').disabled = !data.staff.length;
     jrUpdateDispatchButton(data.unsent);
     jrRender();
@@ -111,7 +122,7 @@ function jrUpdateStaffFilter() {
     return;
   }
   const select = jrEl('jrStaffFilter'), prev = select.value, staff = jrStaffList();
-  select.innerHTML = '<option value="">Все сотрудники</option>' + staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('');
+  select.innerHTML = `<option value="">${jrIsMobile() ? 'Все' : 'Все сотрудники'}</option>` + staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('');
   select.value = staff.some(s => String(s.id) === prev) ? prev : '';
 }
 function jrShift(days) {
