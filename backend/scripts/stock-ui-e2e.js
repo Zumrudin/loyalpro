@@ -17,6 +17,9 @@ async function browserCheck({ app, base, token, request, q }) {
   const files = [
     'core/utils.js',
     'core/api.js',
+    'core/static-events.js',
+    'core/ui-events.js',
+    'core/dynamic-events.js',
     ...[
       'economics-table',
       'economics',
@@ -209,7 +212,8 @@ async function browserCheck({ app, base, token, request, q }) {
       ME.role = 'admin';
       return loadStock();
     });
-    assert.equal(await page.$eval('#stockTabBtn-settings', (el) => el.hidden), true);
+    await page.evaluate(() => stockSwitchTab('settings', false));
+    assert.equal(await page.$eval('#stockTab-settings', el => el.textContent), 'Настройки доступны владельцу');
     assert.deepEqual(errors, []);
     console.log(
       'PASS browser/real API: all tabs, 2 themes/2 viewports, receipt, sale mismatch/success/cancel, inventory autosave/post, purchases, stacked dialogs, consumable edit, preserved appointment input, admin settings hidden.',

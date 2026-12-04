@@ -26,7 +26,7 @@
 <script src="js/core/api.js"></script>
 <script src="js/core/theme.js?v=2026-11-08p"></script>
 <script src="js/core/auth.js?v=2026-11-24-cashier-workday"></script>
-<script src="js/core/nav.js?v=20261129-messenger-health"></script>
+<script src="js/core/nav.js?v=20261204-sidebar"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=2026-11-16-sidebar"></script>
 <link rel="stylesheet" href="css/journal.css?v=20261130-card-reference">
@@ -37,7 +37,7 @@
 <link rel="stylesheet" href="css/sidebar-calendar.css?v=2026-11-16-sidebar">
 <link rel="stylesheet" href="css/service-catalog.css?v=20261117-mila-prices">
 <link rel="stylesheet" href="css/finance.css?v=2026-11-12fin2">
-<link rel="stylesheet" href="css/stock.css?v=2026-11-15-sale-form">
+<link rel="stylesheet" href="css/stock.css?v=20261204-sidebar">
 <link rel="stylesheet" href="css/paper-folders.css?v=2026-11-29-primary">
 <link rel="stylesheet" href="css/messaging-health.css?v=20261129">
 </head>
@@ -129,6 +129,19 @@
       <div class="tn" data-p="care" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Забота</div>
       <div class="tn" data-p="home-care" data-roles="owner,admin,specialist,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Домашний уход</div>
       <div class="nav-sec-t">Клиника</div>
+      <div class="nav-grp stock-nav-group" data-grp="stock">
+        <button type="button" class="nav-grp-t" aria-expanded="false" aria-controls="stockNavDesktop" data-static-onclick="s11"><svg class="stock-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 5 3v6l-5 3-5-3V5z M7 5l5 3 5-3 M12 8v6 M7 11l-5 3v6l5 3 5-3v-6 M2 14l5 3 5-3 M7 17v6 M17 11l5 3v6l-5 3-5-3 M12 14l5 3 5-3 M17 17v6"/></svg><span class="sidebar-label">Склад</span></button>
+        <div class="nav-grp-b" id="stockNavDesktop">
+          <div class="tn" data-p="stock" data-stock-tab="storages" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Склады</div>
+          <div class="tn" data-p="stock" data-stock-tab="goods" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
+          <div class="tn" data-p="stock" data-stock-tab="tech-cards" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Технологические карты</div>
+          <div class="tn" data-p="stock" data-stock-tab="docs" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Складские операции</div>
+          <div class="tn" data-p="stock" data-stock-tab="inventory" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Инвентаризация</div>
+          <div class="tn" data-p="stock" data-stock-tab="labels" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Печать товарных ценников</div>
+          <div class="tn" data-p="stock" data-stock-tab="reports" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Отчеты</div>
+          <div class="tn" data-p="stock" data-stock-tab="settings" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
+        </div>
+      </div>
       <div class="nav-grp" data-grp="growth">
         <button type="button" class="nav-grp-t" aria-expanded="false" data-static-onclick="s11">Развитие</button>
         <div class="nav-grp-b">
@@ -151,7 +164,6 @@
         <div class="nav-grp-b">
           <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Сотрудники</div>
           <div class="tn" data-p="service-catalog" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Услуги</div>
-          <div class="tn" data-p="stock" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
           <div class="tn" data-p="economics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Экономика</div>
           <div class="tn" data-p="finance" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Финансы</div>
           <div class="tn" data-p="agent-services" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Мила</div>
@@ -200,6 +212,19 @@
       <div class="tn" data-p="care" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Забота</div>
       <div class="tn" data-p="home-care" data-roles="owner,admin,specialist,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Домашний уход</div>
       <div class="nav-sec-t">Клиника</div>
+      <div class="nav-grp stock-nav-group" data-grp="stock">
+        <button type="button" class="nav-grp-t" aria-expanded="false" aria-controls="stockNavMobile" data-static-onclick="s11"><svg class="stock-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 5 3v6l-5 3-5-3V5z M7 5l5 3 5-3 M12 8v6 M7 11l-5 3v6l5 3 5-3v-6 M2 14l5 3 5-3 M7 17v6 M17 11l5 3v6l-5 3-5-3 M12 14l5 3 5-3 M17 17v6"/></svg><span class="sidebar-label">Склад</span></button>
+        <div class="nav-grp-b" id="stockNavMobile">
+          <div class="tn" data-p="stock" data-stock-tab="storages" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Склады</div>
+          <div class="tn" data-p="stock" data-stock-tab="goods" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
+          <div class="tn" data-p="stock" data-stock-tab="tech-cards" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Технологические карты</div>
+          <div class="tn" data-p="stock" data-stock-tab="docs" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Складские операции</div>
+          <div class="tn" data-p="stock" data-stock-tab="inventory" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Инвентаризация</div>
+          <div class="tn" data-p="stock" data-stock-tab="labels" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Печать товарных ценников</div>
+          <div class="tn" data-p="stock" data-stock-tab="reports" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Отчеты</div>
+          <div class="tn" data-p="stock" data-stock-tab="settings" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
+        </div>
+      </div>
       <div class="nav-grp" data-grp="growth">
         <button type="button" class="nav-grp-t" aria-expanded="false" data-static-onclick="s11">Развитие</button>
         <div class="nav-grp-b">
@@ -222,7 +247,6 @@
         <div class="nav-grp-b">
           <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Сотрудники</div>
           <div class="tn" data-p="service-catalog" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Услуги</div>
-          <div class="tn" data-p="stock" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
           <div class="tn" data-p="economics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Экономика</div>
           <div class="tn" data-p="finance" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Финансы</div>
           <div class="tn" data-p="agent-services" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Мила</div>
@@ -2362,7 +2386,7 @@
       <header class="stock-page-head">
         <div>
           <div class="stock-breadcrumb">Склад</div>
-          <h1>Товары</h1>
+          <h1 id="stockSectionTitle">Товары</h1>
           <p id="stockCounters" aria-live="polite"></p>
         </div>
         <div class="stock-page-actions" id="stockCatalogTools">
@@ -2370,15 +2394,13 @@
           <button type="button" class="btn btn-pri" data-static-onclick="s275">+ Добавить товар</button>
         </div>
       </header>
-      <nav class="stock-tabs" aria-label="Разделы склада">
-        <button class="tab active" id="stockTabBtn-balances" data-static-onclick="s276">Остатки</button>
-        <button class="tab" id="stockTabBtn-goods" data-static-onclick="s277">Товары</button>
-        <button type="button" class="tab" id="stockTabBtn-docs" data-static-onclick="s278">Операции</button>
-        <button type="button" class="tab" id="stockTabBtn-suppliers" data-static-onclick="s279">Поставщики</button>
-        <button type="button" class="tab" id="stockTabBtn-tech-cards" data-static-onclick="s280">Техкарты</button>
-        <button type="button" class="tab" id="stockTabBtn-inventory" data-static-onclick="s281">Инвентаризация</button>
-        <button type="button" class="tab" id="stockTabBtn-turnover" data-static-onclick="s282">Оборотка</button>
-        <button type="button" class="tab" id="stockTabBtn-settings" data-static-onclick="s283">Настройки</button>
+      <nav id="stockRefsNav" class="stock-subnav" aria-label="Складские справочники" hidden>
+        <a href="#stock/storages">Склады</a>
+        <a href="#stock/suppliers">Поставщики и единицы измерения</a>
+      </nav>
+      <nav id="stockReportsNav" class="stock-subnav" aria-label="Складские отчеты" hidden>
+        <a href="#stock/reports">Оборотная ведомость</a>
+        <a href="#stock/balances">Остатки</a>
       </nav>
       <form id="stockFilters" class="stock-filters" data-static-onsubmit="s284">
         <label class="stock-search-field"><span>Поиск</span><input id="stockSearch" type="search" maxlength="100" placeholder="Поиск по названию товара, штрихкоду или артикулу"></label>
@@ -2397,7 +2419,7 @@
           </div>
         </details>
       </form>
-      <p id="stockStatus" role="status"></p><div id="stockTab-balances"></div><div id="stockTab-goods" hidden></div><div id="stockTab-docs" hidden></div><div id="stockTab-suppliers" hidden></div><div id="stockTab-tech-cards" hidden><div id="stockTechCards"></div></div><div id="stockTab-inventory" hidden></div><div id="stockTab-turnover" hidden></div><div id="stockTab-settings" hidden></div>
+      <p id="stockStatus" role="status"></p><div id="stockTab-balances"></div><div id="stockTab-goods" hidden></div><div id="stockTab-docs" hidden></div><div id="stockTab-suppliers" hidden></div><div id="stockTab-tech-cards" hidden><div id="stockTechCards"></div></div><div id="stockTab-inventory" hidden></div><div id="stockTab-turnover" hidden></div><div id="stockTab-settings" hidden></div><div id="stockTab-storages" hidden></div><div id="stockTab-labels" hidden></div>
     </div>
     <div class="page" id="page-economics">
       <div class="bc-head">
@@ -2770,12 +2792,14 @@
 <dialog id="stockDocModal" class="stock-modal" aria-label="Операция склада"><form data-static-onsubmit="s356"><button type="button" data-static-onclick="s357">Закрыть</button><div id="stockDocBody"></div><p id="stockDocError" role="alert"></p><button id="stockDocSave" type="submit">Сохранить</button></form></dialog>
 <dialog id="stockSaleModal" class="stock-modal stock-sale-modal" aria-label="Продажа товара"><form class="stock-sale-form" data-static-onsubmit="s358"><button class="stock-sale-close" type="button" data-static-onclick="s359" aria-label="Закрыть">×</button><div id="stockSaleBody"></div><p id="stockSaleError" role="alert"></p><div id="stockSaleActions" class="stock-sale-actions"><button id="stockSaleSaveUnpaid" type="submit" data-sale-mode="unpaid">Сохранить без оплаты</button><button id="stockSaleSave" type="submit" data-sale-mode="paid">Сохранить и оплатить</button></div></form></dialog>
 <dialog id="stockRefModal" class="stock-modal" aria-label="Справочник"><form data-static-onsubmit="s360"><button type="button" data-static-onclick="s361">Закрыть</button><div id="stockRefBody"></div><p id="stockRefError" role="alert"></p><button type="submit" id="stockRefSave">Сохранить</button></form></dialog>
-<script src="js/pages/stock.js?v=2026-11-15-operations"></script>
+<script src="js/pages/stock.js?v=20261204-sidebar"></script>
 <script src="js/pages/stock-balances.js?v=2026-11-15-catalog"></script>
 <script src="js/pages/stock-docs.js?v=2026-11-15-sale-form"></script>
 <script src="js/pages/stock-sale.js?v=2026-11-15-sale-form"></script>
 <script src="js/pages/stock-inventory.js?v=2026-11-14-stock-final"></script>
-<script src="js/pages/stock-refs.js?v=2026-11-14-stock-final"></script>
+<script src="js/pages/stock-refs.js?v=20261204-sidebar"></script>
+<script src="js/pages/stock-labels.js?v=20261204-sidebar"></script>
+<div id="stockPrintArea" aria-hidden="true"></div>
 <script src="js/pages/economics-table.js?v=20261129-payroll"></script>
 <script src="js/pages/economics.js?v=20261129-payroll"></script>
 <script src="js/pages/finance.js?v=2026-11-12fin3"></script>

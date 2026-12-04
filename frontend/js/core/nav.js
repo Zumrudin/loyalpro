@@ -8,6 +8,15 @@ let _navPage = null;
 // Клик по пункту меню — всегда «в начало раздела»: hash перезаписывается РОВНО
 // ключом страницы, без хвоста (открытый диалог чата закрывается).
 function nav(el) {
+  if (el.dataset.p === 'stock' && el.dataset.stockTab) {
+    if (!_navAllowed('stock') || (el.dataset.stockTab === 'settings' && ME?.role !== 'owner')) return;
+    closeMenu();
+    const hash = '#stock/' + el.dataset.stockTab;
+    // Let hashchange load the target once, including when already inside stock.
+    if (location.hash !== hash) location.hash = hash;
+    else if (_navPage !== 'stock') navTo('stock', { keepHash: true });
+    return;
+  }
   navTo(el.dataset.p, { reset: true });
   // Пункт-ярлык на раздел другой страницы («Лояльность» → Настройки › Уровни и
   // кэшбэк). Подсветку navTo ставит пункту БЕЗ data-stg — переносим её на ярлык.
@@ -25,7 +34,7 @@ function nav(el) {
 const NAV_PAGE_TITLES = {
   dashboard: 'Обзор клиники', workday: 'Рабочий день', 'staff-dashboard': 'Мои результаты', clients: 'Пациенты клиники',
   journal: 'Журнал записи', records: 'Записи', chat: 'Диалоги с пациентами', care: 'Продолжение заботы',
-  'service-catalog': 'Услуги', stock: 'Товары и склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
+  'service-catalog': 'Услуги', stock: 'Склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
   'staff-analytics': 'Сотрудники', settings: 'Управление клиникой', edocs: 'Документы',
 };
 const NAV_ROLE_LBL = { owner: 'Владелец', admin: 'Администратор', specialist: 'Специалист', admin_cashier: 'Администратор-кассир' };
@@ -33,11 +42,21 @@ function _navPageTitle() {
   const t = document.getElementById('pgTitle');
   if (!t) return;
   const act = document.querySelector('#mainNav .tn.active');
-  t.textContent = act?.dataset.stg ? act.textContent.trim()
+  t.textContent = act?.dataset.stg || act?.dataset.stockTab ? act.textContent.trim()
     : (NAV_PAGE_TITLES[_navPage] || act?.textContent.trim() || '');
   const e = document.getElementById('pgEyebrow');
   const role = (typeof ME !== 'undefined' && ME) ? (NAV_ROLE_LBL[ME.role] || '') : '';
   if (e) e.textContent = [role, 'PERI CLINIC'].filter(Boolean).join(' · ');
+}
+
+function navStockHighlight(tab) {
+  const section = ({ good: 'goods', doc: 'docs', suppliers: 'storages', balances: 'reports', turnover: 'reports' })[tab] || tab || 'goods';
+  document.querySelectorAll('.tn[data-p="stock"][data-stock-tab]').forEach(item => {
+    const active = item.dataset.stockTab === section && item.style.display !== 'none';
+    item.classList.toggle('active', active);
+    if (active) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  });
 }
 
 // Группа меню (Развитие / Материалы / Управление) раскрывается кликом по заголовку.
@@ -102,6 +121,7 @@ function _navAllowed(p) {
 // Переход на страницу по ключу (без привязки к пункту меню) — позволяет открывать
 // под-страницы, у которых нет своего .tn (напр. генератор справки внутри «Справок»).
 function navTo(p, opts) {
+  if (p !== 'stock' && typeof stockResetLabels === 'function') stockResetLabels();
   opts = opts || {};
   if (typeof vdStop === 'function') vdStop();
   if (typeof bcStopMonitor === 'function') bcStopMonitor();   // монитор рассылки живёт только на своей странице
@@ -111,7 +131,7 @@ function navTo(p, opts) {
   if (typeof stopChatPolling === 'function') stopChatPolling();
   // Опрос статусов «Документов» жив только на своей странице.
   if (typeof edStopPolling === 'function') edStopPolling();
-  document.querySelectorAll('.tn').forEach(n => n.classList.remove('active'));
+  document.querySelectorAll('.tn').forEach(n => { n.classList.remove('active'); n.removeAttribute('aria-current'); });
   // Генератор справки — под-страница раздела «Справки»: держим его пункт активным.
   const highlight = (p === 'medical-cert') ? 'cert-requests' : p;
   // подсветить пункт в ОБОИХ меню (верхнее + drawer)
@@ -130,6 +150,7 @@ function navTo(p, opts) {
   _navPage = p;
   document.body.dataset.page = p;
   _navSyncHash(p, opts);
+  if (p === 'stock') navStockHighlight((location.hash || '').split('/')[1]);
   _navAfterHighlight();
   if (p === 'dashboard')       { loadDashboard(); loadLs(); }
   if (p === 'workday')         loadWorkday();
@@ -159,6 +180,7 @@ function navTo(p, opts) {
 
 // ── ROLE-BASED NAV ──
 function applyRoleNav(role) {
+  if (typeof stockResetLabels === 'function') stockResetLabels();
   // покрываем оба набора пунктов: десктопное меню (#mainNav) и мобильный drawer (#mnavList)
   const navItems = document.querySelectorAll('#mainNav .tn, #mnavList .tn');
   navItems.forEach(item => {

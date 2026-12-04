@@ -189,7 +189,7 @@ test('stock scripts share global scope with all application scripts and are vers
       names.set(m[1], file);
     }
   }
-  expect(html.match(/data-p="stock"/g) || []).toHaveLength(2);
+  expect(html.match(/data-p="stock"/g) || []).toHaveLength(16);
 });
 test('document totals round each line to kopeks and badges escape nothing untrusted', () => {
   const { ctx } = harness();
@@ -351,4 +351,100 @@ test('known rejected late payment allows amount correction', async () => {
   h.get('stockSalePaymentAmount').value = '5';
   await h.ctx.stockPaySale(10);
   expect(h.ctx.stockApi.mock.calls[1][1].amount).toBe(5);
+});
+
+function htmlElementById(html, tag, id) {
+  const open = new RegExp(`<${tag}\\b[^>]*\\bid="${id}"[^>]*>`, 'i').exec(html);
+  if (!open) return '';
+  const tags = new RegExp(`<\\/?${tag}\\b[^>]*>`, 'gi');
+  tags.lastIndex = open.index;
+  let depth = 0;
+  for (const match of html.matchAll(tags)) {
+    depth += match[0].startsWith('</') ? -1 : 1;
+    if (depth === 0) return html.slice(open.index, match.index + match[0].length);
+  }
+  return '';
+}
+
+const STOCK_SIDEBAR_ITEMS = [
+  ['storages', 'Склады'], ['goods', 'Товары'], ['tech-cards', 'Технологические карты'],
+  ['docs', 'Складские операции'], ['inventory', 'Инвентаризация'],
+  ['labels', 'Печать товарных ценников'], ['reports', 'Отчеты'], ['settings', 'Настройки'],
+];
+
+test('stock sidebar has the reference group and ordered children in both menus', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../frontend/index.html'), 'utf8');
+  for (const navId of ['mainNav', 'mnavList']) {
+    const nav = htmlElementById(html, 'nav', navId);
+    const groupOpen = /<div\b[^>]*class="[^"]*nav-grp[^"]*"[^>]*data-grp="stock"[^>]*>/.exec(nav);
+    expect(groupOpen).not.toBeNull();
+    // Children carry both the shared page route and their own section route.
+    const items = [...nav.matchAll(/<div\b([^>]*data-stock-tab="[^"]+"[^>]*)>([\s\S]*?)<\/div>/g)].map(m => ({
+      tab: /data-stock-tab="([^"]+)"/.exec(m[1])[1],
+      label: m[2].replace(/<[^>]*>/g, '').trim(),
+      attrs: m[1],
+    }));
+    expect(items.map(x => [x.tab, x.label])).toEqual(STOCK_SIDEBAR_ITEMS);
+    for (const item of items) {
+      expect(item.attrs).toContain('data-p="stock"');
+      expect(item.attrs).toContain('data-roles="' + (item.tab === 'settings' ? 'owner' : 'owner,admin') + '"');
+    }
+    expect(nav.slice(groupOpen.index)).toMatch(/aria-expanded="(?:true|false)"/);
+    expect(nav.indexOf('Клиника')).toBeLessThan(groupOpen.index);
+  }
+});
+
+test('stock keeps compatible panes and replaces the horizontal primary tabs with a section heading', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../frontend/index.html'), 'utf8');
+  const page = htmlElementById(html, 'div', 'page-stock');
+  expect(page).toMatch(/<h1\b[^>]*id="stockSectionTitle"/);
+  expect(page).toContain('id="stockSectionTitle"');
+  expect(page).not.toMatch(/id="stockTabBtn-/);
+  for (const tab of ['goods', 'docs', 'balances', 'suppliers', 'turnover', 'tech-cards', 'inventory', 'settings', 'storages', 'labels']) {
+    expect(page).toContain('id="stockTab-' + tab + '"');
+  }
+});
+
+test('stock page title uses the warehouse label', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../frontend/js/core/nav.js'), 'utf8');
+  const declaration = /const\s+NAV_PAGE_TITLES\s*=\s*(\{[\s\S]*?\})\s*;/.exec(source);
+  expect(declaration).not.toBeNull();
+  const titles = vm.runInNewContext(`(${declaration[1]})`);
+  expect(titles.stock).toBe('Склад');
+});
+
+test.each(['navigation', 'role'])('late stock dictionaries cannot restore stock after %s changes', async (change) => {
+  const h = harness();
+  let resolve;
+  h.ctx.stockApi = jest.fn(() => new Promise(r => { resolve = r; }));
+  h.ctx.stockRenderFilters = jest.fn();
+  h.ctx.stockOnHashArg = jest.fn();
+  h.ctx.stockLoadCounters = jest.fn();
+  const loading = h.ctx.loadStock();
+  if (change === 'navigation') h.ctx.location.hash = '#other';
+  else h.ctx.ME = { role: 'specialist' };
+  resolve({ storages: [], units: [], suppliers: [], staff: [], categories: [] });
+  await loading;
+  expect(h.ctx.stockRenderFilters).not.toHaveBeenCalled();
+  expect(h.ctx.stockOnHashArg).not.toHaveBeenCalled();
+  expect(h.ctx.stockLoadCounters).not.toHaveBeenCalled();
+});
+
+test('new stock load owns the dictionaries when an older response arrives last', async () => {
+  const h = harness();
+  const pending = [];
+  h.ctx.stockApi = jest.fn(() => new Promise(resolve => pending.push(resolve)));
+  h.ctx.stockRenderFilters = jest.fn();
+  h.ctx.stockOnHashArg = jest.fn();
+  h.ctx.stockLoadCounters = jest.fn();
+  const older = h.ctx.loadStock();
+  const newer = h.ctx.loadStock();
+  pending[1]({ storages: [{ id: 2 }], units: [], suppliers: [], staff: [], categories: [] });
+  await newer;
+  pending[0]({ storages: [{ id: 1 }], units: [], suppliers: [], staff: [], categories: [] });
+  await older;
+  expect(h.run('_stock.dictionaries.storages[0].id')).toBe(2);
+  expect(h.ctx.stockRenderFilters).toHaveBeenCalledTimes(1);
+  expect(h.ctx.stockOnHashArg).toHaveBeenCalledTimes(1);
+  expect(h.ctx.stockLoadCounters).toHaveBeenCalledTimes(1);
 });
