@@ -828,6 +828,13 @@ class MaxClient {
           this.log.warn(`max_user_id ${n}: номер контакта ${c.phone} не совпадает с номером диалога ${p} — отправляем по номеру`);
           return this.resolveByPhone(p);
         }
+        if (!c?.phone) {
+          // A supplied phone + peer ID is not proof of identity. Confirm via
+          // phone lookup before teaching the echo/incoming paths this binding.
+          // A private/unavailable lookup must not break an existing ID dialog.
+          try { return await this.resolveByPhone(p); }
+          catch (_) { this.log.warn('max_contact send_binding_unconfirmed'); }
+        }
       }
       return { chatId: mapper.xorId(this.ownerId, n), peerId: n, phone: p };
     }
@@ -854,7 +861,13 @@ class MaxClient {
       const c = r && r.contact;
       if (c && c.id !== undefined && c.id !== null) {
         userId = Number(c.id);
-        this.rememberContactInfo({ ...c, phone: c.phone || p });
+        if (!Number.isSafeInteger(userId) || userId <= 0 || userId === this.ownerId
+            || (c.phone && normalizePhone(String(c.phone)) !== p)) {
+          throw httpError('MAX: contact_binding_conflict', 422);
+        }
+        const saved = await this.d.repo.confirmMaxContact(this.account.salon_id, this.id, p, String(userId));
+        if (!saved) throw httpError('MAX: contact_binding_conflict', 422);
+        this.rememberContactInfo({ ...c, phone: p }, { persist: false });
       }
     }
     if (!userId) throw httpError(`номер ${p} не найден в MAX`, 422);

@@ -273,7 +273,8 @@ router.post('/webhook', async (req, res) => {
       // чата, иначе одна переписка живёт в «Чате» двумя диалогами: начало под
       // chat_id, продолжение под номером.
       if (storedNew && salonId && msg.phone && msg.chatId) {
-        await chatPersist.adoptPhoneForChat(salonId, msg.chatId, msg.phone)
+        await chatPersist.adoptPhoneForChat(salonId, msg.chatId, msg.phone,
+          provider === 'gateway' && msg.channel === 'max' ? { channel: 'max', provider, accountId: customerId } : null)
           .then(n => { if (n) logger.info(`adopted client phone for ${n} previous messages salon=${salonId}`); })
           .catch(e => logger.warn(`adopt phone for chat failed salon=${salonId}: ${safeErrorCode(e)}`));
       }

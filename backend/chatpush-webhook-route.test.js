@@ -353,3 +353,21 @@ describe('перехват ответов на уведомления клини
     expect(dispatcher.enqueue).not.toHaveBeenCalled();
   });
 });
+
+test.each(['incoming', 'outgoing'])('MAX %s passes server-resolved salon and gateway account to scoped adoption; duplicate is inert', async direction => {
+  const persist = require('./services/chat-persist');
+  accounts.resolveSalon.mockResolvedValue(3);
+  const body = flatBody(9);
+  body.type = 'max_incoming_msg';
+  body.payload.direction = direction;
+  body.payload.sender_phone_number = '70000000000';
+  body.payload.recipient_phone_number = '70000000000';
+  const req = { baseUrl: '/gateway', query: { key: 'gwsecret' }, body };
+  await handle(req, fakeRes());
+  expect(persist.adoptPhoneForChat).toHaveBeenCalledWith(3, '5', '70000000000',
+    { channel: 'max', provider: 'gateway', accountId: 9 });
+  persist.adoptPhoneForChat.mockClear();
+  db.query.mockResolvedValue({ rowCount: 0, rows: [] });
+  await handle(req, fakeRes());
+  expect(persist.adoptPhoneForChat).not.toHaveBeenCalled();
+});
