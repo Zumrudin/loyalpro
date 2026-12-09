@@ -186,3 +186,60 @@ chat-persist и webhook route — 69 тестов; SQL на TEMP-таблица�
 - `backend/restore-max-contact.test.js`, `backend/chatpush-webhook-route.test.js`,
   `backend/scripts/restore-max-contact-db-test.js`;
 - настоящий раздел спецификации.
+
+### Выкладка 09.12.2026
+
+По прямому разрешению пользователя установлен фикс MAX-привязок на dev и
+production; код `64cc5b8` перенесён fast-forward в main. Коммит содержит только
+12 перечисленных выше файлов. Из общих max-client/webhook/test файлов взяты
+только участки этого исправления. Незакоммиченные правки основной рабочей копии,
+в том числе прежняя диагностика MAX и поддержка вложений Милы, в коммит не вошли.
+Необходимый сервис восстановления и его тесты добавлены в main, где их не было.
+
+Каждое окружение собрано поверх собственного фактического состояния. На dev и
+production установлены по четыре backend-файла: route chatpush-webhook,
+chat-persist, service messaging/restore-max-contact и CLI restore-max-contact.
+На production-шлюзе установлены только lib/max-client.js и lib/accounts-repo.js.
+Dev-шлюз отдельно не создавался и не подключался; конфигурация транспорта dev
+не менялась. Существовавшие production-изменения диагностики сохранены. Файлы
+конфигурации, зависимостей, миграций, frontend и остальных сервисов не менялись.
+
+Доказательства проверки точных кандидатов:
+- Main: 57 backend Jest +72 gateway Node; PostgreSQL TEMP-проверки PASS.
+- Dev: 57 backend Jest; PostgreSQL TEMP-проверки PASS.
+- Production: 57 backend Jest +77 gateway Node; PostgreSQL TEMP-проверки PASS.
+- Синтаксис изменяемых runtime-файлов и diff whitespace PASS.
+- PostgreSQL проверяет dry-run, доказательство доставки, идемпотентность,
+  конфликты, салон/аккаунт/канал, активный диалог и followup; только loyalpro_test.
+- Production gate прав/логирования до и после установки PASS.
+- SHA всех установленных файлов совпадают с кандидатами. Полные исходные
+  инвентаризации каждого target подтвердили ноль изменений вне allowlist.
+- Dev/production HTTPS 200; chat API без авторизации 401.
+- Dev, production backend и production gateway online; каждый перезапущен ровно
+  один раз, пути запуска и хеш окружения сохранены. MAX/Telegram/WhatsApp —
+  ready/connected. Новых fatal/EACCES/MODULE_NOT_FOUND и тегов ERROR в проверенном
+  участке логов не обнаружено.
+
+Тесты запускаются только в изолированных копиях, с синтетическим JWT/настройками
+шлюза; для main использован modulePaths на установленные тестовые зависимости,
+без установки или коммита node_modules. Команды: Jest --runTestsByPath для
+restore-max-contact, chat-persist, chatpush-webhook-route; Node --test для
+max-client, accounts-repo, max-mapper; scripts/restore-max-contact-db-test.js.
+Браузер/MCP недоступен, UI не менялся; browser E2E, mobile lint, полный suite и
+реальные тестовые отправки не выполнялись.
+
+Root-only пакеты, исходные файлы и manifests:
+- dev: `/srv/loyalpro-dev/updates/max-phone-binding-20261209/`;
+- production: `/srv/loyalpro-backups/max-phone-binding-20261209/`;
+- gateway: `/srv/loyalpro-updates/max-phone-binding-20261209/`.
+Локальные кандидаты, тесты и manifests:
+`/tmp/max-binding-release-20261209/`; изолированный feature worktree:
+`/tmp/loyalpro-max-binding-main/`. release.py verify повторяет SHA/inventory и
+проверку владельцев/прав. Для согласованного отката восстановить только файлы
+из backup соответствующего пакета с прежними владельцами/правами и перезапустить
+только соответствующий процесс. Новые dev CLI/service можно оставить неиспользуемыми;
+откат схемы/БД не требуется.
+
+Две старые привязки на production всё ещё требуют отдельного разрешения на apply:
+подготовленный dry-run показал возможность восстановления обеих строк, изменений
+данных и повторной отправки в этой выкладке не выполнялось.
