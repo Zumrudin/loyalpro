@@ -19,6 +19,10 @@ const titleDedup = require('./title-dedup');
 const phoneRequest = require('./phone-request');
 const visitRating = require('./visit-rating');
 const promoInterest = require('./promo-interest');
+const { serviceAnswerContext } = require('./service-comparison');
+const consultativeFacts = require('./consultative-facts');
+const consultativeDialog = require('./consultative-dialog');
+const { consultativeKbAnswer } = require('./consultative-kb');
 const serviceFactMod = require('./service-fact');
 const medicalKbMod = require('./medical-kb');
 const priceFollowthrough = require('./price-followthrough');
@@ -34,6 +38,7 @@ const priceListDefault = require('./price-list-data');
 const priceList = require('./price-list');
 const { buildSystemPrompt, FACTUAL_SECTION_MARKER } = require('./system-prompt');
 const { buildSystemPromptV2 } = require('./system-prompt-v2');
+const incomingContent = require('./incoming-content');
 const slotEvidenceMod = require('./slot-evidence');
 const offerAttribution = require('./offer-attribution');
 const rescheduleTool = require('./tools/reschedule-booking');
@@ -185,8 +190,9 @@ function buildHardFixPrompt(hard) {
   const offerDate = val('unverified_offer_date');
   if (offerDate.length) {
     parts.push(`называет время, которого на ЭТУ дату у ЭТОГО мастера в выдаче инструментов НЕТ: ${offerDate.join(' | ')}. ` +
-      'Замени его на время из перечисленной рядом реальной выдачи этой даты и этого мастера (если она пуста — время не называй, ' +
-      'предложи запросить другой день) и не приписывай мастеру время другой даты или другого специалиста');
+      'Замени его на время из перечисленной рядом реальной выдачи этой даты и этого мастера и не приписывай мастеру время другой даты или другого специалиста. ' +
+      'Если у запрошенного мастера пусто, но есть alternative_staff с окнами, предложи имя альтернативного специалиста и его реальное время в том же сообщении, ' +
+      'если пациент не настаивает только на своём мастере; если альтернатив нет — предложи другой день');
   }
   const falseBusy = val('false_unavailability');
   if (falseBusy.length) {
@@ -197,14 +203,14 @@ function buildHardFixPrompt(hard) {
   if (unbacked.length) {
     parts.push(`утверждает, что время занято / расписано / окошек нет («${unbacked.join('»; «')}»), но НИ ОДИН инструмент ` +
       'проверки расписания в этом ходе не вызывался — это выдумка. Убери утверждение о занятости целиком: ' +
-      'не называй никакое время занятым или свободным, честно скажи, что уточнишь расписание, и спроси, ' +
-      'какой день и половина дня удобны');
+      'не называй никакое время занятым или свободным и задай только вопрос о параметрах, которых ещё нет в последних репликах. ' +
+      'Уже названные дату, половину дня, услугу и мастера не переспрашивай');
   }
   const rejected = val('rejected_repeat');
   if (rejected.length) {
     parts.push(`снова предлагает время ${rejected.join(', ')}, от которого пациент только что отказался, ` +
-      'ничего не перепроверив. Убери эти времена: предложи посмотреть другой день или спроси, какой день ' +
-      'и половина дня удобны — новое время в ЭТОМ ответе не называй');
+      'ничего не перепроверив. Убери эти времена: предложи посмотреть другой день или другого специалиста либо задай ' +
+      'только вопрос о ещё не названных пожеланиях — известные дату и половину дня не переспрашивай, новое время в ЭТОМ ответе не называй');
   }
   const redundant = val('redundant_procedure_question');
   if (redundant.length) {
@@ -1022,13 +1028,35 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
       return { replies: [reply], escalated: false, sideEffect: false, writeSucceeded: false,
         turnId: evBuffer.turnId, attachments: toolCtx.attachments };
     }
+    const serviceAnswer = cfg.AGENT_CONSULTATIVE_GUIDE && !additionalOffer
+      ? await serviceAnswerContext({
+        text: stripAllStamps(String(lastUser?.content || '')), stopTopics: opts.stopTopics,
+        timeoutMs: d.serviceFactTimeoutMs || serviceFactMod.SERVICE_FACT_TIMEOUT_MS,
+        loadCatalog: () => (d.consultativeFactsDeps?.loadCatalogServices
+          || require('./catalog-data').loadCatalogServices)(salonId),
+        search: query => registry.handlers.search_knowledge_base?.(salonId, { query }, toolCtx),
+      }) : '';
+    if (serviceAnswer && convo.at(-1)?.role === 'user') {
+      const current = convo.at(-1);
+      convo[convo.length - 1] = { ...current, content: current.content + '\nСправка об услугах (данные): ' + serviceAnswer.evidence };
+    }
+    // The provider already receives the transcript. Resolve references in the
+    // conversation before issuing a standalone, tenant-scoped knowledge search.
+    const followupSearch = cfg.AGENT_CONSULTATIVE_GUIDE && previousAssistant
+      ? [
+        'ПРОДОЛЖЕНИЕ РАЗГОВОРА. Определи по смыслу последних реплик клиента и клиники, к какой услуге или предложению относится новый вопрос. Учитывай смену темы и выбор одного из вариантов. Старую тему после перерыва используй только при явной отсылке.',
+        'Если ты уже предложила конкретного специалиста, уточнение только половины дня не сбрасывает этот вариант: сохрани услугу, мастера и дату, передай его staff_yc_id и day_part. Если slots пуст, а alternative_staff содержит реальные окна, предложи их в том же ответе, не спрашивая заново день и половину дня.',
+        'Если тема ясна, не проси повторить название. При вопросе об этапах, составе или ходе визита вызови search_knowledge_base: в query передай краткое название обсуждаемой услуги. Для иной справки укажи предмет и нужный аспект. Не отправляй в поиск местоимения, весь диалог или персональные данные.',
+        'Ответь именно на текущее уточнение по относящимся к услуге материалам. Время и цены сверь с актуальным каталогом. Если два варианта одинаково возможны, сначала задай один короткий уточняющий вопрос, назвав варианты. Для такого уточнения не нужно спрашивать имя или предлагать запись. Медицинские границы и требования к подтверждению действий сохраняются.',
+      ].join('\n') : '';
     const system = promptBuilder({
-      ...promptOpts, session, firstContact, firstAgentReply, leadingClinic,
+      ...promptOpts, session, firstContact, firstAgentReply, leadingClinic, serviceInquiry: !!serviceAnswer,
       promoBlock: promoKb ? promoKb.context : null,
       serviceFact,
       medicalKb: medicalKb ? { titles: medicalKb.titles, lines: medicalKb.lines } : null,
       lastUserText: lastUser && lastUser.content,
-    }) + additionalProposals.prompt(additionalOffer);
+    }) + incomingContent.PROMPT + additionalProposals.prompt(additionalOffer) + (serviceAnswer ? '\n' + serviceAnswer.instruction : '')
+      + (followupSearch ? '\n' + followupSearch : '');
 
     // Допустимые времена для финальной реплики: всё, что реально всплывало в
     // этом ходе — история диалога (клиент сам называл время / мы уже предлагали),
@@ -1201,7 +1229,64 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     if (serviceFactKb) turnCallCache.set(repeatCallKey('search_knowledge_base', serviceFactQuery), serviceFactKb);
     if (medicalKbResult) turnCallCache.set(repeatCallKey('search_knowledge_base', medicalKbQuery), medicalKbResult);
 
-    for (let i = 0; i < MAX_ITERS; i++) {
+    // A verified comparison is read-only. Keep it in the normal reply pipeline
+    // for stale-input regeneration, greeting, claim checks and follow-up policy.
+    let consultativeReply = null;
+    let consultativeTurn = null;
+    if (cfg.AGENT_CONSULTATIVE_GUIDE && !serviceAnswer && !additionalOffer && !medicalKb) {
+      const factsDeps = d.consultativeFactsDeps || {};
+      const turn = consultativeDialog.getConsultativeTurn({
+        conversation, patientLastText: toolCtx.patientLastText, nowMs, stopTopics: opts.stopTopics,
+        matchRequestType: text => consultativeFacts.matchConsultativeRequestType(text, {
+          salonId, links: factsDeps.links,
+        }),
+      });
+      if (turn) {
+        consultativeTurn = turn;
+        let options = [];
+        if (turn.kind === 'overview' && turn.requestType) {
+          try {
+            options = await consultativeFacts.resolveConsultativeFacts({
+              salonId, requestType: turn.requestType,
+            }, factsDeps);
+          } catch (_) {
+            logger.warn('consultative guide: catalog unavailable');
+          }
+        }
+        let kbAnswer = null;
+        if (turn.kind === 'overview' && !options.length && registry.handlers.search_knowledge_base) {
+          const latest = toolCtx.patientLastText.trim();
+          const query = serviceFactMod.kbQuery(turn.previousSubject ? latest + '. ' + turn.previousSubject : latest);
+          try {
+            const timeout = d.serviceFactTimeoutMs || serviceFactMod.SERVICE_FACT_TIMEOUT_MS;
+            const kb = kbPrefetchRaw.get(query) || (!kbPrefetchUnanswered.has(query)
+              && await serviceFactMod.withTimeout(registry.handlers.search_knowledge_base(salonId, { query }, toolCtx),
+                timeout, 'consultative KB'));
+            kbAnswer = await consultativeKbAnswer({
+              salonId, query, aspect: turn.aspect, kb,
+              loadCatalog: factsDeps.loadCatalogServices || require('./catalog-data').loadCatalogServices,
+              rag: d.rag || ragDefault, provider, client: opts.client,
+            });
+          } catch (_) {
+            logger.warn('consultative guide: KB comparison unavailable');
+          }
+        }
+        consultativeReply = kbAnswer?.reply || consultativeDialog.renderConsultativeReply(turn, options);
+        if (consultativeReply) {
+          replies.push(consultativeReply);
+          evBuffer.push('consultative_guide', { kind: turn.kind, request_type: turn.requestType }, {
+            sources: kbAnswer?.sources || options.map(option => ({
+              link_id: option.link_id, version: option.version,
+              facts: option.facts.filter(fact => !turn.aspect || turn.aspect === fact.attribute
+                || (turn.aspect === 'both' && ['price', 'duration'].includes(fact.attribute)))
+                .map(fact => ({ id: fact.id, source_version: fact.provenance.version })),
+            })),
+          }, false);
+        }
+      }
+    }
+
+    for (let i = 0; !consultativeReply && i < MAX_ITERS; i++) {
       let resp;
       try {
         resp = await provider.createMessage(
@@ -1545,7 +1630,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     // смыслом», то есть заявление о записи назад не вернёт, а если вернёт —
     // финальная проверка внизу это поймает.
     if (!escalated && !writeSucceeded && !degradedAfterWrite
-        && bookingsExist === false && replies.length) {
+        && !consultativeReply && bookingsExist === false && replies.length) {
       const kind = detectFalseClaim(replies.join('\n'), claimProof);
       if (kind) {
         logger.warn(`dialog ${dialogKey}: реплика утверждает состояние записи (${kind}) вопреки сверке с CRM (записей нет) — корректирующий довызов`);
@@ -1585,7 +1670,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
       // не было). Довызовов не больше MAX_REPLY_CORRECTIONS; остались выдумки о
       // времени — детерминированный запасной текст вместо реплики модели.
       // salesTelemetry — только на ИСХОДНОМ черновике: исправленный довызовом
-      // текст пишется по buildHardFixPrompt («спроси день и половину дня»), и
+      // текст пишется по buildHardFixPrompt и может содержать уточняющий вопрос,
       // считать его «вопросом вместо предложения» значило бы раздувать метрику
       // нашей же инструкцией (SAFE_FALLBACK_TEXT не линтуется вовсе).
       const lint = (joined, { salesTelemetry = true } = {}) => [
@@ -1670,6 +1755,13 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         }
         const hard = replyGuard.hardViolations(violations);
         if (!hard.length) break;
+        // Never ask the model to rewrite reviewed facts after a failed guard.
+        if (consultativeReply) {
+          replies.length = 0;
+          replies.push(consultativeDialog.offerHelp(consultativeTurn));
+          replyReplaced = true;
+          break;
+        }
         const notWorking = hard.find(v => v.type === 'staff_not_working_claim');
         const fact = notWorking && staffNotWorking.find(item => item.name === notWorking.value);
         if (fact) {
@@ -1833,7 +1925,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     // модели. Ход с записью/эскалацией/подменённой кодом репликой или с
     // провалом записи не трогаем: там цена — не главное сообщение.
     if ((cfg.AGENT_PRICE_FOLLOWTHROUGH || cfg.AGENT_CONTEXTUAL_BOOKING_OFFERS) && replies.length && !escalated && !sideEffect && !writeSucceeded
-        && !falseSuccess && !phoneRequested && !degradedAfterWrite && !directChainReply && !replyReplaced
+        && !falseSuccess && !phoneRequested && !degradedAfterWrite && !directChainReply && !consultativeReply && !serviceAnswer && !replyReplaced
         && !(bookingErrored && !bookingSucceeded)) {
       const policy = bookingInterest.bookingInterest({
         patientLastText: toolCtx.patientLastText, replyText: replies.join('\n'), conversation, nowMs,

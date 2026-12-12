@@ -162,6 +162,7 @@ module.exports = {
   AGENT_MAX_TOKENS:  process.env.AGENT_MAX_TOKENS ? parseInt(process.env.AGENT_MAX_TOKENS, 10) : 4096,
   // v1 — действующий полный промпт; v2 — компактная сценарная версия.
   // Не принимаем значение из пользовательского ввода: переключение только env.
+  AGENT_CONSULTATIVE_GUIDE: process.env.AGENT_CONSULTATIVE_GUIDE === 'true',
   AGENT_PROMPT_VERSION: process.env.AGENT_PROMPT_VERSION === 'v2' ? 'v2' : 'v1',
   // Окно присутствия живого администратора чата (мск): вне окна фразы эскалации
   // не обещают «с минуты на минуту» (services/agent/admin-hours.js).

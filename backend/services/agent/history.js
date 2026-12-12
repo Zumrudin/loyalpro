@@ -3,6 +3,7 @@
 const { db } = require('../../db');
 const pendingReplies = require('./pending-replies');
 const sessionGap = require('./session-gap');
+const incomingContent = require('./incoming-content');
 const { formatStamp, stripStamp } = require('./transcript-time');
 
 // Ключ диалога в chatpush_messages — тот же, что во всём коде (routes/chat.js):
@@ -113,10 +114,11 @@ async function loadTranscript(salonId, dialogKey, opts = {}) {
             ${MSG_TS_SQL} AS msg_ts
        FROM chatpush_messages
       WHERE salon_id = $1 AND ${DIALOG_KEY_SQL} = $2
-        AND text IS NOT NULL AND text <> ''
+        AND ((text IS NOT NULL AND text <> '')
+          OR (direction = 'incoming' AND msg_type = ANY($4::text[])))
       ORDER BY ${MSG_TS_SQL} DESC, id DESC
       LIMIT $3`,
-    [salonId, dialogKey, limit]);
+    [salonId, dialogKey, limit, incomingContent.ATTACHMENT_TYPES]);
 
   rows.reverse();   // из DESC (свежие сверху) → в хронологический порядок
 
@@ -171,7 +173,8 @@ async function loadTranscript(salonId, dialogKey, opts = {}) {
     // Ведущая метка во входящем тексте — подделка клиента: настоящую ставим мы.
     // Чистка идёт ВСЕГДА, независимо от withTime — правило одно и без копий, и
     // care-путь (withTime=false) тоже получает текст без подделанных меток.
-    let body = r.direction === 'incoming' ? stripStamp(r.text) : r.text;
+    let body = r.direction === 'incoming'
+      ? incomingContent.transcriptText(r.msg_type, stripStamp(r.text)) : r.text;
     // Маркер — на КАЖДУЮ строку сообщения (см. markOperatorLines): потребители
     // фильтруют построчно, а склейка серии ниже стирает границы сообщений.
     if (r.authored_by === 'operator' || legacyUnknown) body = markOperatorLines(body);

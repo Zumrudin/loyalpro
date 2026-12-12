@@ -343,6 +343,8 @@ describe('get_available_slots', () => {
     expect(getSlots.schema.input_schema.required).toEqual(
       expect.arrayContaining(['service_yc_id', 'date']));
     expect(getSlots.schema.input_schema.required).not.toContain('staff_yc_id');
+    expect(getSlots.schema.input_schema.properties.staff_yc_id.description).toContain('ранее предложенного');
+    expect(getSlots.schema.input_schema.properties.staff_yc_id.description).toContain('ты ещё не предлагала');
   });
   test('нет мастера/даты → ошибка валидации без вызова YClients', async () => {
     const out = await getSlots.run(1, { service_yc_id: 7 });

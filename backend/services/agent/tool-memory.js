@@ -74,6 +74,7 @@ function shownTimes(holder, cap) {
 // слотов, названные цены. Всё, что Мила уже проговорила пациенту текстом, и
 // так вернётся к ней транскриптом, дублировать это в промпте незачем.
 const SKIP_TOOLS = new Set([
+  'consultative_guide', // Audit identifiers only, never instructions for the next turn.
   // escalate_to_operator: результат {escalated:true, reason:<текст модели>} —
   // reason скаляр, PII-фильтр по именам его не ловит, и он уходил бы в промпт
   // ПОСЛЕДНИМ блоком, то есть свежее всего. После кнопки «Вернуть боту» промпт

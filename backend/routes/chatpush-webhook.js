@@ -38,8 +38,7 @@ const followupQueue = require('../services/agent/followup-queue');
 const accounts = require('../services/messaging/accounts');
 const notifyReplies = require('../services/notifications/replies');
 
-// Текстовые типы разных каналов: WhatsApp/MAX → 'text', tdlib/Telegram → 'formattedText'.
-const AGENT_TEXT_TYPES = new Set(['text', 'formattedText']);
+const incomingContent = require('../services/agent/incoming-content');
 const { createLogger } = require('../logger');
 const logger = createLogger('ChatpushWebhook');
 const { safeErrorCode } = require('../utils/safe-error');
@@ -353,7 +352,7 @@ router.post('/webhook', async (req, res) => {
     }
 
     // 3) Авто-ответ агента — при глобальном флаге (env kill-switch) И только на
-    //    ВХОДЯЩЕЕ текстовое сообщение. Гейт допуска (per-salon вкл/выкл + бело/чёрный
+    //    ВХОДЯЩЕЕ текстовое сообщение или вложение. Гейт допуска (per-salon вкл/выкл + бело/чёрный
     //    список), дебаунс серии, ReAct-цикл и отправка — внутри диспетчера.
     //    Групповые чаты Мила игнорирует полностью (см. services/agent/group-chat.js):
     //    ключ диалога — `phone || chat_id`, а в группе Chatpush шлёт номер УЧАСТНИКА,
@@ -365,7 +364,7 @@ router.post('/webhook', async (req, res) => {
       config.CHATPUSH.agentEnabled &&
       storedNew &&
       msg && msg.direction === 'incoming' &&
-      AGENT_TEXT_TYPES.has(msg.type) && (msg.text || '').trim()
+      incomingContent.shouldHandle(msg)
     ) {
       if (groupChat.isGroupMessage(msg)) {
         logger.info(`skip agent: групповой чат (${msg.channel}) salon=${salonId} — Мила отвечает только в личной переписке`);

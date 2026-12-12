@@ -401,6 +401,21 @@ describe('chain booking incident: truthful staff and enforced choice', () => {
 });
 
 describe('runDialog', () => {
+  test.each(['v1', 'v2'])('%s: вложение без подписи просит текст, ограничения идут в system', async version => {
+    const incoming = require('./services/agent/incoming-content');
+    const deps = makeDeps({ history: { loadTranscript: jest.fn(async () => ({
+      messages: [{ role: 'user', content: incoming.transcriptText('image', '') }], watermark: 100,
+    })) } });
+    deps.config = { ...require('./config'), AGENT_PROMPT_VERSION: version, AGENT_CATALOG_IN_PROMPT: false };
+    const reply = 'Не могу прочитать содержимое вложения. Напишите, пожалуйста, ваш вопрос текстом.';
+    deps.provider.createMessage.mockResolvedValue(textResp(reply));
+    const out = await orchestrator.runDialog(2, 'synthetic-attachment', { deps });
+    expect(out.replies).toEqual([reply]);
+    expect(deps.provider.createMessage.mock.calls[0][0].system).toContain(incoming.PROMPT);
+    expect(deps.registry.handlers.create_booking).not.toHaveBeenCalled();
+    expect(deps.state.setWatermark).toHaveBeenCalledWith(2, 'synthetic-attachment', 100);
+  });
+
   test('AGENT_PROMPT_VERSION=v2 выбирает компактный сценарный промпт без изменения tool-цикла', async () => {
     const deps = makeDeps({
       history: {
@@ -3354,7 +3369,9 @@ describe('reply-guard: повторная проверка после довыз
     expect(deps.provider.createMessage).toHaveBeenCalledTimes(3);
     expect(out.replies).toHaveLength(1);
     expect(replyGuardMod.extractTimes(out.replies[0])).toEqual([]);
-    expect(out.replies[0]).toMatch(/день/);
+    expect(out.replies[0]).toBe(replyGuardMod.SAFE_FALLBACK_TEXT);
+    expect(out.replies[0]).toMatch(/другое время|другого специалиста/);
+    expect(out.replies[0]).not.toMatch(/какой день|половина дня/i);
   });
 
   test('«всё расписано» без вызова в этом ходу, но со СВЕЖЕЙ выдачей слотов в журнале — подкреплено, довызова нет', async () => {
@@ -3385,6 +3402,59 @@ describe('reply-guard: повторная проверка после довыз
     expect(deps.provider.createMessage).toHaveBeenCalledTimes(2);
     expect(out.replies[0]).toMatch(/не работает|не принимает|выходн/i);
     expect(out.replies[0]).not.toMatch(/всё занято/);
+  });
+});
+
+describe('продолжение записи: пустые слоты выбранного мастера', () => {
+  const NOW = Date.parse('2026-09-19T09:00:00+03:00');
+  const result = {
+    slots: [], staff_name: 'Гатауллина Юлия',
+    alternative_staff: [{ staff_yc_id: 2, name: 'Аида',
+      slots: [{ time: '15:00', datetime: '2026-09-21T15:00:00+03:00' }],
+      offer_slots: [{ time: '15:00', datetime: '2026-09-21T15:00:00+03:00' }] }],
+  };
+  const history = { loadTranscript: jest.fn(async () => ({ messages: [
+    { role: 'user', content: 'Хочу на чистку 21 сентября' },
+    { role: 'assistant', content: 'У Юлии 21 сентября свободное время есть в течение дня. Вам удобнее до обеда или после?' },
+    { role: 'user', content: 'А после обеда?' },
+  ], watermark: 100 })) };
+
+  test('правдивое «свободного времени нет» не уходит в повторные исправления', async () => {
+    const reply = 'В среду, 16 декабря, Пери Исамудиновна не принимает, а в пятницу, 18 декабря, свободного времени нет. Посмотреть более поздние даты?';
+    const deps = makeDeps({ handlers: { get_available_slots: jest.fn(async () => ({
+      slots: [], staff_name: 'Гаджиева Пери',
+      alternative_staff: [{ staff_yc_id: 2, name: 'Аида',
+        slots: [{ time: '15:00', datetime: '2026-12-16T15:00:00+03:00' }] }],
+    })) } });
+    deps.provider.createMessage
+      .mockResolvedValueOnce(toolResp('get_available_slots', { staff_yc_id: 1, service_yc_id: 900, date: '2026-12-18' }))
+      .mockResolvedValueOnce(textResp(reply))
+      .mockResolvedValueOnce(textResp(reply))
+      .mockResolvedValueOnce(textResp(reply));
+    const out = await orchestrator.runDialog(1, 'k', { deps, nowMs: Date.parse('2026-12-12T09:00:00+03:00') });
+    expect(out.replies).toEqual([reply]);
+    expect(deps.provider.createMessage).toHaveBeenCalledTimes(2);
+  });
+
+  test('реальное окно альтернативы доходит без довызовов и повторного вопроса', async () => {
+    const deps = makeDeps({ history, handlers: { get_available_slots: jest.fn(async () => result) } });
+    deps.config = { ...require('./config'), AGENT_CONSULTATIVE_GUIDE: true };
+    const good = 'После обеда у Юлии 21 сентября свободного времени нет. У Аиды есть окошко в 15:00. Записать вас к ней?';
+    deps.provider.createMessage
+      .mockResolvedValueOnce(toolResp('get_available_slots', {
+        staff_yc_id: 1, service_yc_id: 900, date: '2026-09-21', day_part: 'afternoon',
+      }))
+      .mockResolvedValueOnce(textResp(good))
+      .mockResolvedValueOnce(textResp('У Аиды 21 сентября есть окошко в 15:00. Записать вас к ней?'))
+      .mockResolvedValueOnce(textResp('У Аиды 21 сентября есть окошко в 15:00. Записать вас к ней?'));
+    const out = await orchestrator.runDialog(1, 'k', { deps, nowMs: NOW });
+    expect(out.replies).toEqual([good]);
+    expect(deps.provider.createMessage).toHaveBeenCalledTimes(2);
+    expect(deps.registry.handlers.get_available_slots).toHaveBeenCalledWith(1, {
+      staff_yc_id: 1, service_yc_id: 900, date: '2026-09-21', day_part: 'afternoon',
+    }, expect.any(Object));
+    expect(deps.provider.createMessage.mock.calls[0][0].system)
+      .toContain('уточнение только половины дня не сбрасывает этот вариант');
   });
 });
 

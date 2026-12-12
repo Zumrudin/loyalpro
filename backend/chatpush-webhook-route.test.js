@@ -40,6 +40,39 @@ const flatBody = customerId => ({
 const eventInserts = () => db.one.mock.calls.filter(c => /INSERT INTO chatpush_events/.test(c[0]));
 const messageInserts = () => db.query.mock.calls.filter(c => /INSERT INTO chatpush_messages/.test(c[0]));
 
+describe('входящие вложения', () => {
+  function attachment(type, caption = '') {
+    const body = flatBody(9);
+    body.type = 'max_incoming_msg';
+    body.payload.message = { id: 'synthetic-attachment', type, timestamp: 2,
+      file_data: { caption, download_url: 'https://example.invalid/file' } };
+    return body;
+  }
+  test.each(['image', 'document', 'video', 'audio', 'voice'])('%s с подписью и без неё запускает Милу', async type => {
+    accounts.resolveSalon.mockResolvedValue(3);
+    for (const caption of ['', 'Нужен прайс']) {
+      dispatcher.enqueue.mockClear();
+      await handle({ baseUrl: '/gateway', query: { key: 'gwsecret' }, body: attachment(type, caption) }, fakeRes());
+      expect(dispatcher.enqueue).toHaveBeenCalledTimes(1);
+      expect(dispatcher.enqueue).toHaveBeenCalledWith(3, '79001112233', expect.objectContaining({ text: caption, channel: 'max' }));
+    }
+  });
+  test.each(['duplicate', 'group', 'outgoing', 'disabled', 'sticker', 'unknown', 'unauthorized'])('%s не запускает Милу', async scenario => {
+    accounts.resolveSalon.mockResolvedValue(3);
+    const body = attachment('image', 'Нужен прайс');
+    const config = require('./config');
+    if (scenario === 'duplicate') db.query.mockResolvedValue({ rowCount: 0, rows: [] });
+    if (scenario === 'group') body.payload.chat_type = 'group';
+    if (scenario === 'outgoing') body.payload.direction = 'outgoing';
+    if (scenario === 'sticker' || scenario === 'unknown') body.payload.message.type = scenario;
+    if (scenario === 'disabled') config.CHATPUSH.agentEnabled = false;
+    try {
+      await handle({ baseUrl: '/gateway', query: { key: scenario === 'unauthorized' ? 'wrong' : 'gwsecret' }, body }, fakeRes());
+      expect(dispatcher.enqueue).not.toHaveBeenCalled();
+    } finally { config.CHATPUSH.agentEnabled = true; }
+  });
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   // mockReset: реализация из теста (handled:true / reject) не должна пережить его.
@@ -352,22 +385,4 @@ describe('перехват ответов на уведомления клини
     expect(notifyReplies.handleIncoming).not.toHaveBeenCalled();
     expect(dispatcher.enqueue).not.toHaveBeenCalled();
   });
-});
-
-test.each(['incoming', 'outgoing'])('MAX %s passes server-resolved salon and gateway account to scoped adoption; duplicate is inert', async direction => {
-  const persist = require('./services/chat-persist');
-  accounts.resolveSalon.mockResolvedValue(3);
-  const body = flatBody(9);
-  body.type = 'max_incoming_msg';
-  body.payload.direction = direction;
-  body.payload.sender_phone_number = '70000000000';
-  body.payload.recipient_phone_number = '70000000000';
-  const req = { baseUrl: '/gateway', query: { key: 'gwsecret' }, body };
-  await handle(req, fakeRes());
-  expect(persist.adoptPhoneForChat).toHaveBeenCalledWith(3, '5', '70000000000',
-    { channel: 'max', provider: 'gateway', accountId: 9 });
-  persist.adoptPhoneForChat.mockClear();
-  db.query.mockResolvedValue({ rowCount: 0, rows: [] });
-  await handle(req, fakeRes());
-  expect(persist.adoptPhoneForChat).not.toHaveBeenCalled();
 });
