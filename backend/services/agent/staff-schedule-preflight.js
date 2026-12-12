@@ -114,5 +114,5 @@ function renderNotWorkingReply(name, nextWorkingDate) {
 
 module.exports = {
   SCHEDULE_RE, BOOKING_RE, HORIZON_DAYS, moscowIsoDate, addDays, requestedDate, matchedStaff,
-  renderReply, renderNotWorkingReply, run,
+  formatDate, renderReply, renderNotWorkingReply, run,
 };

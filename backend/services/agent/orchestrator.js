@@ -43,6 +43,7 @@ const slotEvidenceMod = require('./slot-evidence');
 const offerAttribution = require('./offer-attribution');
 const rescheduleTool = require('./tools/reschedule-booking');
 const schedulePreflight = require('./staff-schedule-preflight');
+const { sanitizeLine } = require('./sanitize');
 const { stripAllStamps, stripStamp } = require('./transcript-time');
 const { createLogger } = require('../../logger');
 const logger = createLogger('AgentOrchestrator');
@@ -1190,7 +1191,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     // номер спрашивает код, провала записи нет, второго прохода провайдера нет
     // (инцидент 2026-09-18, см. phone-request.js). { datetime } — из аргументов вызова.
     let phoneRequested = null;
-    let directChainReply = null;
+    let directToolReply = null;
     let additionalProposalId = null;
     const rejectedConfirmationCalls = new Map();
     let confirmationBlocked = false;
@@ -1356,9 +1357,28 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         // Журнал tool-цикла: сырые input/result в БД (форензика + память).
         evBuffer.push(tc.name, tc.input, result, isError);
         toolCtx.slotEvidence.add(tc.name, tc.input, result);
+        if (tc.name === 'get_available_slots' && result?.next_opening && !isError) {
+          const next = result.next_opening;
+          const day = schedulePreflight.formatDate(tc.input.date);
+          const staff = sanitizeLine(result.staff_name, 100);
+          directToolReply = `${day} свободного времени для этой услуги нет. Специалист — ${staff}.`;
+          if (next.slot) {
+            const input = { ...tc.input, date: next.date };
+            const offer = { staff_name: result.staff_name, slots: [next.slot], offer_slots: [next.slot] };
+            evBuffer.push(tc.name, input, offer, false);
+            toolCtx.slotEvidence.add(tc.name, input, offer);
+            directToolReply += ` Ближайшее свободное время — ${schedulePreflight.formatDate(next.date)} в ${next.slot.time}. Вам подходит?`;
+          } else {
+            if (next.checked_until > tc.input.date) {
+              directToolReply += ` До ${schedulePreflight.formatDate(next.checked_until)} включительно подходящих окон тоже нет.`;
+            }
+            if (next.incomplete) directToolReply += ' Дальнейшее расписание уточнить не удалось.';
+          }
+          break;
+        }
         if (tc.name === 'prepare_additional_booking' && result && result.proposal_id && result.proposal_text && !isError) {
           additionalProposalId = result.proposal_id;
-          directChainReply = result.proposal_text;
+          directToolReply = result.proposal_text;
           confirmationBlocked = true;
           break;
         }
@@ -1437,16 +1457,16 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         results.push({ id: tc.id, name: tc.name, result, isError });
         if (tc.name === 'book_chain' && result) {
           if (result.booked_all || result.partial) {
-            directChainReply = chainConfirmation.confirmationReply(result);
+            directToolReply = chainConfirmation.confirmationReply(result);
           } else if (result.reschedule_blocked) {
-            directChainReply = 'Не удалось безопасно перенести существующие записи. Новые записи не созданы. Требуется помощь администратора.';
+            directToolReply = 'Не удалось безопасно перенести существующие записи. Новые записи не созданы. Требуется помощь администратора.';
           } else if (result.needs_confirmation) {
             const ids = result.matching_option_ids || [];
             const option = seqOffers.take(salonId, dialogKey, ids.length === 1 ? ids[0] : tc.input.option_id, { nowMs });
             const facts = option && chainConfirmation.formatOffer(option);
             const existingFacts = result.existing_overlap && option
               ? chainConfirmation.formatExisting(result.existing_records, option.chain) : [];
-            directChainReply = result.existing_overlap && facts && facts.length && existingFacts.length
+            directToolReply = result.existing_overlap && facts && facts.length && existingFacts.length
               ? `У Вас уже есть запись:\n${existingFacts.join('\n')}\nПеренести её на новое время или оформить дополнительный визит, сохранив прежнюю запись? ${chainConfirmation.VARIANT_MARK}\n${facts.join('\n')}`
               : facts && facts.length
               ? (result.reschedule_confirmation
@@ -1455,7 +1475,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
               : 'Выбранный вариант устарел. Нужно заново проверить доступное время перед оформлением записи.';
           }
           // Stop the batch: a second write cannot bypass rejection or add a duplicate.
-          if (directChainReply) break;
+          if (directToolReply) break;
         }
         const resultJson = JSON.stringify(result);
         for (const t of replyGuard.extractTimes(resultJson)) { allowedTimes.add(t); verifiedTimes.add(t); }
@@ -1516,9 +1536,9 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         }
       }
       for (const m of provider.toolResultMessages(results)) convo.push(m);
-      if (directChainReply) {
+      if (directToolReply) {
         replies.length = 0;
-        replies.push(directChainReply);
+        replies.push(directToolReply);
         break;
       }
       if (escalated) {
@@ -1663,7 +1683,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     const freshMs = toolMemoryDefault.SLOT_TIMES_FRESH_MS || 30 * 60 * 1000;
     const freshSlotJournal = journalRows.some(r => r && Number(r.age_ms) < freshMs
       && ((!r.is_error && SLOT_READ_TOOLS.has(r.tool)) || (r.is_error && WRITE_TOOLS.has(r.tool))));
-    if (replies.length && !degradedAfterWrite && !phoneRequested && !directChainReply) {
+    if (replies.length && !degradedAfterWrite && !phoneRequested && !directToolReply) {
       // Линт — ФУНКЦИЯ от текста: после корректирующего довызова исправленная
       // реплика проверяется ЗАНОВО (живой прогон 2026-09-19: довызов без
       // инструментов убирал выдуманное время и сочинял новое, а второй проверки
@@ -1925,7 +1945,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     // модели. Ход с записью/эскалацией/подменённой кодом репликой или с
     // провалом записи не трогаем: там цена — не главное сообщение.
     if ((cfg.AGENT_PRICE_FOLLOWTHROUGH || cfg.AGENT_CONTEXTUAL_BOOKING_OFFERS) && replies.length && !escalated && !sideEffect && !writeSucceeded
-        && !falseSuccess && !phoneRequested && !degradedAfterWrite && !directChainReply && !consultativeReply && !serviceAnswer && !replyReplaced
+        && !falseSuccess && !phoneRequested && !degradedAfterWrite && !directToolReply && !consultativeReply && !serviceAnswer && !replyReplaced
         && !(bookingErrored && !bookingSucceeded)) {
       const policy = bookingInterest.bookingInterest({
         patientLastText: toolCtx.patientLastText, replyText: replies.join('\n'), conversation, nowMs,

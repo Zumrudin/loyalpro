@@ -4213,3 +4213,16 @@ test('chain clarification → contacts → same visit without repeated confirmat
   expect(second.replies.join('\n')).toContain('Услуга А, Услуга Б');
   offers._reset();
 });
+
+test('пустая дата у выбранного мастера: код сообщает проверенную следующую дату без генерации', async () => {
+  const slot = { time: '15:30', datetime: '2026-12-27T15:30:00+03:00' };
+  const deps = makeDeps({ handlers: { get_available_slots: async () => ({
+    staff_name: 'Пери', slots: [], next_opening: { date: '2026-12-27', slot },
+  }) } });
+  deps.provider.createMessage.mockResolvedValueOnce(toolResp('get_available_slots',
+    { date: '2026-12-20', staff_yc_id: 5, service_yc_id: 9 }));
+  const out = await orchestrator.runDialog(1, 'k', { deps, nowMs: Date.parse('2026-12-12T09:00:00+03:00') });
+  expect(out.replies.join(' ')).toMatch(/20 декабря.*27 декабря в 15:30/s);
+  expect(deps.provider.createMessage).toHaveBeenCalledTimes(1);
+  expect(out.writeSucceeded).toBe(false);
+});

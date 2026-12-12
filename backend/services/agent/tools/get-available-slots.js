@@ -10,6 +10,7 @@ const eqContext = require('../equipment-context');
 const leadTime = require('../lead-time');
 const density = require('../slot-density');
 const staffSchedule = require('../staff-schedule');
+const { mentionsPerson } = require('../reply-guard');
 const patientTime = require('../patient-time');
 
 // Насколько вперёд смотрим график мастера, когда на запрошенную дату у него пусто.
@@ -488,6 +489,44 @@ function addDays(date, n) {
   return new Date(Date.UTC(y, m - 1, d) + n * 86400000).toISOString().slice(0, 10);
 }
 
+// A provider-supplied staff id alone does not establish a patient preference.
+function patientSelectedStaff(texts, staffList, staffId) {
+  for (const text of (texts || []).slice(-8).reverse()) {
+    if (/(?:любо(?:й|му|го) (?:мастер|специалист|врач)|без разницы.{0,12}к кому)/iu.test(text)) return false;
+    const normalized = text.replace(/\p{L}+/gu, word => word[0].toUpperCase() + word.slice(1).toLowerCase());
+    const matches = staffList.filter(person => mentionsPerson(normalized, person.name));
+    if (matches.length) return matches.length === 1 && String(matches[0].yc_id) === String(staffId);
+  }
+  return false;
+}
+
+async function findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart) {
+  const end = addDays(date, SCHEDULE_HORIZON_DAYS);
+  let checkedUntil = date;
+  try {
+    const rows = await ycGetStaffSchedule(salon, staffId, addDays(date, 1), end);
+    const days = new Map(rows.map(row => [row.date, row]));
+    while (checkedUntil < end) {
+      const next = addDays(checkedUntil, 1);
+      const row = days.get(next);
+      if (!row || ![0, 1, true, false].includes(row.is_working) || !Array.isArray(row.slots)) break;
+      if (row.is_working && !row.slots.length) break;
+      if (staffSchedule.isWorkingRow(row)) {
+        const result = await computeStaffSlots(salon, staffId, serviceId, next, nowMs, dayPart, null);
+        if (result.staff_mismatch || result.error) break;
+        const slots = density.filterByDayPart(result.slots, dayPart)
+          .filter(slot => /^\d{2}:\d{2}$/.test(slot.time) && slot.datetime?.startsWith(next + 'T'))
+          .sort((a, b) => a.time.localeCompare(b.time));
+        if (slots.length) return { date: next, slot: slots[0] };
+      }
+      checkedUntil = next;
+    }
+  } catch (_) {
+    // Only the contiguous, successfully checked prefix can be reported as full.
+  }
+  return { checked_until: checkedUntil, incomplete: checkedUntil < end };
+}
+
 // Работает ли мастер в этот день — спрашиваем ТОЛЬКО когда слотов не нашлось:
 // на счастливом пути это лишний запрос в YClients на каждом ходу каждого диалога.
 // Строго best-effort: сбой графика оставляет выдачу ровно такой, какой она была
@@ -726,6 +765,11 @@ async function run(salonId, input, ctx = {}) {
       else if (out.free_day) out.hint = HINT_FREE_DAY;
       else if (out.day_part_empty) out.hint = HINT_DAY_PART_EMPTY;
       return decorateRecord(out, rec);
+    }
+    if (!rec && !ctx.rescheduleRequested && !out.staff_mismatch && staffName
+        && patientSelectedStaff(ctx.patientRecentTexts, staffList, staffId)) {
+      out.next_opening = await findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart);
+      return out;
     }
     // У запрошенного мастера на эту дату пусто → сразу подсвечиваем альтернативу:
     // те же слоты у других исполнителей услуги, чтобы клиент не ушёл без записи.

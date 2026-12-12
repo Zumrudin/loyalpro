@@ -18,6 +18,7 @@ jest.mock('./db', () => ({
   },
 }));
 jest.mock('./services/yclients-booking', () => ({
+  ycGetStaffSchedule: jest.fn(async () => []),
   ycGetBookTimes: jest.fn(async () => []),
   ycGetStaffSeances: jest.fn(async () => []),
 }));
@@ -235,5 +236,43 @@ describe('get_available_slots — названное пациентом врем
     expect(alt.offer_slots[0].time).toBe('21:00');
     expect(alt.patient_time_free).toEqual(['21:00']);
     expect(out.hint).toContain('21:00');
+  });
+});
+
+describe('ближайшее окно у выбранного пациентом специалиста', () => {
+  const { ycGetStaffSchedule } = require('./services/yclients-booking');
+  const ctx = { nowMs: NOON, patientRecentTexts: ['Можно к пери?', 'Фотоомоложение лица', 'Посмотрите на этот день'] };
+  const working = date => ({ date, is_working: 1, slots: [{ from: '10:00', to: '20:00' }] });
+  beforeEach(() => {
+    listServices.run.mockResolvedValue({ services: [{ yc_id: 900, staff: [{ yc_id: 11, name: 'Пери' }] }] });
+    ycGetStaffSchedule.mockResolvedValue([working('2026-08-05'),
+      { date: '2026-08-03', is_working: 0, slots: [] }, working('2026-08-04')]);
+  });
+
+  test('пропускает выходной и занятую смену, возвращает первое окно для той же пары', async () => {
+    ycGetBookTimes.mockImplementation(async (_salon, staff, date, services) => {
+      expect(staff).toBe(11);
+      expect(services).toEqual([900]);
+      return date === '2026-08-05' ? ['16:00', '15:30'].map(time => ({
+        time, datetime: date + 'T' + time + ':00+03:00', seance_length: 3600,
+      })) : [];
+    });
+    const result = await slots.run(1, ARGS, ctx);
+    expect(result.next_opening).toMatchObject({ date: '2026-08-05', slot: { time: '15:30' } });
+    expect(ycGetBookTimes.mock.calls.map(c => c[2])).toEqual([DATE, '2026-08-04', '2026-08-05']);
+  });
+  test('при разрыве в графике указывает только проверенный период', async () => {
+    ycGetStaffSchedule.mockResolvedValue([{ date: '2026-08-03', is_working: 0, slots: [] }, working('2026-08-05')]);
+    expect((await slots.run(1, ARGS, ctx)).next_opening).toEqual({ checked_until: '2026-08-03', incomplete: true });
+  });
+  test('при недоступности расписания не сообщает о занятости будущих дат', async () => {
+    ycGetStaffSchedule.mockRejectedValueOnce(new Error('unavailable'));
+    expect((await slots.run(1, ARGS, ctx)).next_opening).toEqual({ checked_until: DATE, incomplete: true });
+  });
+  test('полный пустой период получает точную конечную дату', async () => {
+    ycGetStaffSchedule.mockResolvedValue(Array.from({ length: 30 }, (_, i) => ({
+      date: new Date(Date.UTC(2026, 7, 3+i)).toISOString().slice(0,10), is_working: 0, slots: [],
+    })));
+    expect((await slots.run(1, ARGS, ctx)).next_opening).toEqual({ checked_until: '2026-09-01', incomplete: false });
   });
 });
