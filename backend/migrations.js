@@ -2350,6 +2350,8 @@ async function runMigrations(client) {
   // Локальные товары не имеют id YClients: ослабление ограничения, не разрушение.
   await client.query(`ALTER TABLE yclients_goods_catalog ALTER COLUMN yclients_good_id DROP NOT NULL`).catch(() => {});
   for (const ddl of STOCK_DDL) await client.query(ddl).catch(() => {});
+  await client.query(STOCK_RECEIPT_DDL);
+  await client.query(STOCK_TENANT_INTEGRITY_DDL);
   // Inline journal goods: additive tables only. Codes are globally unique by
   // normalized_code, while every read/write remains tenant scoped by salon_id.
   for (const ddl of APPOINTMENT_GOODS_DDL) await client.query(ddl);
@@ -2936,6 +2938,49 @@ const JOURNAL_HISTORY_INDEX_DDL = `
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_record ON webhook_logs (salon_id, resource_id, created_at) WHERE event_type='record';
 `;
 // ── STOCK (склад, 2026-11-13): только аддитивно; выполняется в runMigrations после колонок каталога ──
+const STOCK_RECEIPT_DDL = `
+ALTER TABLE stock_documents ADD COLUMN IF NOT EXISTS is_paid BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stock_documents ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+`;
+
+// NOT VALID сохраняет старые связи, но проверяет новые записи. VALIDATE — отдельным аудитом.
+// Индексы могут блокировать запись; при применении нужны ограниченные таймауты.
+// DELETE /suppliers/:id только снимает is_active: NO ACTION не обнуляет обязательный salon_id.
+// У stock_storages и yclients_goods_catalog salon_id NOT NULL (DDL и проверка loyalpro_test).
+const STOCK_TENANT_INTEGRITY_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS uq_stock_storages_id_salon ON stock_storages (id, salon_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_stock_suppliers_id_salon ON stock_suppliers (id, salon_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_yclients_goods_catalog_id_salon ON yclients_goods_catalog (id, salon_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_stock_documents_id_salon ON stock_documents (id, salon_id);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_documents'::regclass AND conname='fk_stock_documents_storage_salon') THEN
+    ALTER TABLE stock_documents ADD CONSTRAINT fk_stock_documents_storage_salon
+      FOREIGN KEY (storage_id, salon_id) REFERENCES stock_storages (id, salon_id) ON DELETE NO ACTION NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_documents'::regclass AND conname='fk_stock_documents_to_storage_salon') THEN
+    ALTER TABLE stock_documents ADD CONSTRAINT fk_stock_documents_to_storage_salon
+      FOREIGN KEY (to_storage_id, salon_id) REFERENCES stock_storages (id, salon_id) ON DELETE NO ACTION NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_documents'::regclass AND conname='fk_stock_documents_supplier_salon') THEN
+    ALTER TABLE stock_documents ADD CONSTRAINT fk_stock_documents_supplier_salon
+      FOREIGN KEY (supplier_id, salon_id) REFERENCES stock_suppliers (id, salon_id) ON DELETE NO ACTION NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_movements'::regclass AND conname='fk_stock_movements_document_salon') THEN
+    ALTER TABLE stock_movements ADD CONSTRAINT fk_stock_movements_document_salon
+      FOREIGN KEY (document_id, salon_id) REFERENCES stock_documents (id, salon_id) ON DELETE CASCADE NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_movements'::regclass AND conname='fk_stock_movements_storage_salon') THEN
+    ALTER TABLE stock_movements ADD CONSTRAINT fk_stock_movements_storage_salon
+      FOREIGN KEY (storage_id, salon_id) REFERENCES stock_storages (id, salon_id) ON DELETE NO ACTION NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_movements'::regclass AND conname='fk_stock_movements_good_salon') THEN
+    ALTER TABLE stock_movements ADD CONSTRAINT fk_stock_movements_good_salon
+      FOREIGN KEY (good_row_id, salon_id) REFERENCES yclients_goods_catalog (id, salon_id) ON DELETE NO ACTION NOT VALID;
+  END IF;
+END $$;
+`;
+
 const STOCK_DDL = [
   `CREATE TABLE IF NOT EXISTS stock_storages (
     id BIGSERIAL PRIMARY KEY, salon_id INT NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
@@ -3515,7 +3560,7 @@ BEGIN
 END $$;
 `;
 
-module.exports = { SERVICE_TAXONOMY_DDL, SERVICE_CATEGORY_PHOTOS_DDL, SERVICE_STAFF_ASSIGNMENTS_DDL, HOME_CARE_TENANT_INTEGRITY_DDL, REGISTRATION_INVITES_DDL, runMigrations, MOBILE_AUTH_DDL, API_ACCESS_TICKETS_DDL, RESOURCE_LIMITS_DDL, CASE_TENANT_INTEGRITY_DDL, MAX_LOYALTY_DDL, FINANCE_OPS_DDL, EDOCS_BOARD_DDL, JOURNAL_DDL, SERVICE_CATALOG_DDL, JOURNAL_FINANCE_DDL, JOURNAL_LOCAL_DDL, JOURNAL_PREFS_DDL, JOURNAL_HISTORY_INDEX_DDL, STOCK_HISTORY_DDL, APPOINTMENT_GOODS_DDL };
+module.exports = { STOCK_RECEIPT_DDL, STOCK_TENANT_INTEGRITY_DDL, SERVICE_TAXONOMY_DDL, SERVICE_CATEGORY_PHOTOS_DDL, SERVICE_STAFF_ASSIGNMENTS_DDL, HOME_CARE_TENANT_INTEGRITY_DDL, REGISTRATION_INVITES_DDL, runMigrations, MOBILE_AUTH_DDL, API_ACCESS_TICKETS_DDL, RESOURCE_LIMITS_DDL, CASE_TENANT_INTEGRITY_DDL, MAX_LOYALTY_DDL, FINANCE_OPS_DDL, EDOCS_BOARD_DDL, JOURNAL_DDL, SERVICE_CATALOG_DDL, JOURNAL_FINANCE_DDL, JOURNAL_LOCAL_DDL, JOURNAL_PREFS_DDL, JOURNAL_HISTORY_INDEX_DDL, STOCK_HISTORY_DDL, APPOINTMENT_GOODS_DDL };
 
 // Fixed physical cabinet capacity. No existing document numbers are rewritten.
 const PAPER_FOLDERS_DDL = `
