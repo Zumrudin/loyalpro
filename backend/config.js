@@ -202,7 +202,10 @@ module.exports = {
   // инцидентов 402/421 (план миграции 2026-07-25). usage.cost_rub в ответе есть.
   POLZA_API_KEY:        process.env.POLZA_API_KEY        || '',
   POLZA_BASE:           process.env.POLZA_BASE           || 'https://api.polza.ai/api/v1',
-  POLZA_CHAT_MODEL:     process.env.POLZA_CHAT_MODEL     || 'anthropic/claude-sonnet-4.6',
+  // Existing installations can still specify the retired Gemini preview.
+  POLZA_CHAT_MODEL: process.env.POLZA_CHAT_MODEL === 'google/gemini-2.5-pro-preview'
+    ? 'google/gemini-3.1-flash-lite'
+    : process.env.POLZA_CHAT_MODEL || 'anthropic/claude-sonnet-4.6',
   // Аварийная модель при персистентном транзиентном сбое основной (429/5xx/сеть).
   // Sonnet 5: tool-calling проверен live 2026-07-26. Пусто = выкл.
   POLZA_FALLBACK_MODEL:      process.env.POLZA_FALLBACK_MODEL      || 'anthropic/claude-sonnet-5',

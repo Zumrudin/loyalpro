@@ -99,9 +99,12 @@ async function createMessage({ system, messages, tools }, opts = {}) {
     if (isLimitError(e)) throw e;
     const fallbackModel = opts.fallbackModel !== undefined
       ? opts.fallbackModel : config.POLZA_FALLBACK_MODEL;
-    if (!isTransient(e) || !fallbackModel || fallbackModel === primaryModel) throw e;
+    const missingModel = e.status === 400 && e.code === 'BAD_REQUEST'
+      && (e.error?.message === `Модель "${primaryModel}" не найдена`
+        || e.message === `400 Модель "${primaryModel}" не найдена`);
+    if ((!isTransient(e) && !missingModel) || !fallbackModel || fallbackModel === primaryModel) throw e;
     const fbTimeout = opts.fallbackTimeoutMs || config.POLZA_FALLBACK_TIMEOUT_MS;
-    logger.warn(`основная модель ${primaryModel} упала (${e.message}) — fallback на ${fallbackModel}`);
+    logger.warn(`основная модель ${primaryModel} недоступна (HTTP ${e.status || 0}) — fallback на ${fallbackModel}`);
     // Одна попытка со своим коротким таймаутом — не копить 60+60 с.
     // reasoning на fallback НЕ переносим: ручка проверена только на vertex-роутах
     // Gemini, а запасная модель — Anthropic, где бюджет размышлений живёт по своим

@@ -109,6 +109,19 @@ describe('polza.createMessage — fallback на другую модель при
     expect(calls).toContain('anthropic/claude-sonnet-5');
   });
 
+  test('снятая модель с HTTP 400 сразу переключается на настроенный резерв', async () => {
+    const create = jest.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('400 Модель "retired" не найдена'), {
+        status: 400, code: 'BAD_REQUEST', error: { message: 'Модель "retired" не найдена' },
+      }))
+      .mockResolvedValueOnce({ choices: [{ message: { role: 'assistant', content: 'ok' } }] });
+    const result = await provider.createMessage({ system: 's', messages: [], tools: [] }, {
+      client: { chat: { completions: { create } } }, model: 'retired', fallbackModel: 'backup',
+    });
+    expect(result.model).toBe('backup');
+    expect(create.mock.calls.map(([request]) => request.model)).toEqual(['retired', 'backup']);
+  });
+
   test('fallback выключен (пустая модель) → транзиентная ошибка пробрасывается', async () => {
     const fakeClient = { chat: { completions: { create: async () => {
       const e = new Error('service unavailable'); e.status = 503; throw e;
@@ -240,4 +253,18 @@ describe('polza.createMessage без инструментов', () => {
     expect(res.text).toBe('Завтра в 16:00.');
     expect(res.toolCalls).toEqual([]);
   });
+});
+
+test.each([
+  ['google/gemini-2.5-pro-preview', 'google/gemini-3.1-flash-lite'],
+  ['google/gemini-3.1-pro-preview', 'google/gemini-3.1-pro-preview'],
+])('resolves configured Polza model %s', (configured, expected) => {
+  const previous = process.env.POLZA_CHAT_MODEL;
+  try {
+    process.env.POLZA_CHAT_MODEL = configured;
+    jest.isolateModules(() => expect(jest.requireActual('./config').POLZA_CHAT_MODEL).toBe(expected));
+  } finally {
+    if (previous === undefined) delete process.env.POLZA_CHAT_MODEL;
+    else process.env.POLZA_CHAT_MODEL = previous;
+  }
 });
