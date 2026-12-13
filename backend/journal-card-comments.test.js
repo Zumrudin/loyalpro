@@ -39,3 +39,9 @@ test('local author comes from the same salon and retry key belongs to the authen
   expect(args).toEqual([2,4,6,'local:6:'+requestId,'Тест']);
   expect(sql).toContain('JOIN users u ON u.salon_id=c.salon_id');
 });
+
+test('counts an upstream 404 on the first page as unavailable without writing', async () => {
+  axios.get.mockRejectedValueOnce({ response:{ status:404 } });
+  await expect(importClient(salon,client)).resolves.toBeNull();
+  expect(db.query).not.toHaveBeenCalled();
+});

@@ -32,6 +32,7 @@ async function readPage(salon, url, page) {
       return response.data;
     } catch (error) {
       const status = error.response?.status;
+      if (status === 404 && page === 1) return null;
       if (attempt >= 3 || (status && status !== 429 && status < 500)) throw new Error('Comments request failed');
       const retryAfter = Number(error.response?.headers?.['retry-after']);
       const seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 2 ** attempt;
@@ -47,6 +48,7 @@ async function importClient(salon, client) {
   const seen = new Set();
   for (let page=1; ; page++) {
     const data = await readPage(salon, url, page);
+    if (data === null) return null;
     if (!data.success || !Array.isArray(data.data) || !Number.isSafeInteger(Number(data.meta?.count)) || data.meta.count == null) throw new Error('Invalid comments response');
     for (const row of data.data) {
       if (!Number.isSafeInteger(Number(row.id)) || Number(row.id)<=0 || seen.has(String(row.id)) || typeof row.text !== 'string' || !Number.isFinite(Date.parse(row.create_date))) throw new Error('Invalid comment or pagination');
