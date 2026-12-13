@@ -1,5 +1,5 @@
 // Staff journal. Upstream data is escaped; no patient data is stored in browser storage.
-const JR_GRID_CELL_PX = 24, JR_GRID_STEPS = [5, 10, 15], JR_GRID_STEP_KEY = 'loyalpro.journal.gridStep';
+const JR_GRID_CELL_PX = 16, JR_GRID_STEPS = [5, 10, 15], JR_GRID_STEP_KEY = 'loyalpro.journal.gridStep';
 function jrStoredGridStep() {
   try {
     const value = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(JR_GRID_STEP_KEY)) : NaN;
@@ -33,9 +33,9 @@ const JR_MOBILE_MAX = 700;
 const jrIsMobile = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(`(max-width: ${JR_MOBILE_MAX}px)`).matches;
 const jrEl = id => document.getElementById(id);
 const jrEscape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const jrToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+const jrToday = (now = Date.now()) => new Date(now + 3 * 3600000).toISOString().slice(0, 10);
 const jrGridStep = () => JR_GRID_STEPS.includes(Number(journal.gridStep)) ? Number(journal.gridStep) : 15;
-const jrPxPerMin = () => JR_GRID_CELL_PX / jrGridStep();
+const jrPxPerMin = () => (jrIsMobile() ? 22 : JR_GRID_CELL_PX) / jrGridStep();
 const jrMinutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 const jrTimeLabel = minute => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 const jrStatus = r => r.deleted ? 'Удалена' : ({ '-1': 'Не пришёл / отменена', 0: 'Ожидание', 1: 'Пришёл', 2: 'Подтверждена' }[r.attendance] || 'Ожидание');
@@ -75,7 +75,9 @@ async function loadJournal(opts = {}) {
   if (typeof jrSummaryLoad === 'function') void jrSummaryLoad(date);
   clearTimeout(journal.pollTimer); journal.pollTimer = null;
   if (!silent) {
+    jrEl('jrState').classList?.toggle('jr-state-ready', false);
     jrEl('jrState').textContent = 'Загружаем расписание…';
+    if (typeof jrStopNowClock === 'function') jrStopNowClock();
     jrEl('jrGrid').innerHTML = '';
     jrEl('jrNew').disabled = true;
     journal.data = null;
@@ -98,6 +100,7 @@ async function loadJournal(opts = {}) {
     jrUpdateStaffFilter();
     if (typeof jrToolbarSync === 'function') jrToolbarSync();
     jrEl('jrState').textContent = jrFreshnessText(data);
+    jrEl('jrState').classList?.toggle('jr-state-ready', true);
     jrEl('jrNew').disabled = !jrCanEditJournal() || !data.staff.length;
     jrUpdateDispatchButton(data.unsent);
     jrRender();
@@ -140,7 +143,7 @@ function jrUpdateStaffFilter() {
     return;
   }
   const select = jrEl('jrStaffFilter'), prev = select.value, staff = jrStaffList();
-  select.innerHTML = '<option value="">Все сотрудники</option>' + staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('');
+  select.innerHTML = `<option value="">${jrIsMobile() ? 'Все' : 'Все сотрудники'}</option>` + staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('');
   select.value = staff.some(s => String(s.id) === prev) ? prev : '';
 }
 function jrShift(days) {
@@ -217,6 +220,10 @@ function jrSectionOpen(title, className = '') {
   if (journal.section?.closing) journal.section.finish();
   const previous = journal.section;
   if (previous) {
+    if (previous.closeOverlay?.()) return null;
+    previous.cleanup?.();
+    delete previous.closeOverlay;
+    delete previous.cleanup;
     // Switching tiles keeps the already-open layout, including sidebar scroll.
     previous.title = title;
     previous.request = journal.sectionRequest = (journal.sectionRequest || 0) + 1;
@@ -270,6 +277,8 @@ function jrSectionClose(force = false) {
   const state = journal.section;
   if (!state) return false;
   if (state.closing) { if (force) state.finish(); return true; }
+  if (!force && state.closeOverlay?.()) return true;
+  state.cleanup?.();
   state.closing = true;
   journal.sectionRequest = (journal.sectionRequest || 0) + 1;
   state.split.inert = true;
@@ -409,4 +418,13 @@ async function jrSave(body) {
   else notify('Сохранено в журнале.');
   return true;
 }
+// Repeated native close requests can become non-cancelable in Chromium.
+// Handle Escape before it reaches the dialog close watcher so drafts keep
+// their normal save/discard guard, including after nested prescription forms.
+jrEl('jrModal').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  jrClose();
+});
 jrEl('jrModal').addEventListener('cancel', event => { event.preventDefault(); jrClose(); });

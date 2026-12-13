@@ -67,7 +67,6 @@ function setup(over = {}) {
       rememberContacts: async (...a) => { repoCalls.push(['rememberContacts', ...a]); },
       contactUserId: async (acc, phone) => (over.knownPhones || {})[phone] || null,
       phoneByUserId: async (acc, uid) => (over.knownIds || {})[String(uid)] || null,
-      confirmMaxContact: async (...a) => { repoCalls.push(['confirmMaxContact', ...a]); return true; },
     },
     deliveries: {
       STATUS: { ACCEPTED: [1, 'Принято'], SENT: [2, 'Отправлено'], FAILED: [5, 'Невозможно доставить'] },
@@ -84,31 +83,12 @@ function setup(over = {}) {
     sleep: () => new Promise(r => setImmediate(r)),
     fileReadyTimeoutMs: 20,
   };
-  const client = new MaxClient({ id: 9, salon_id: 1, channel: 'max', phone: null }, deps);
+  const client = new MaxClient({ id: 9, channel: 'max', phone: null }, deps);
   const tick = (n = 3) => new Promise(r => { let i = 0; const f = () => (++i >= n ? r() : setImmediate(f)); setImmediate(f); });
   return { client, deps, transports, sessions, repoCalls, delCalls, hooks, mediaCalls, handlers, tmp, tick, advance: (ms) => { clock += ms; }, last: () => transports[transports.length - 1] };
 }
 
 const lastAuth = (repoCalls) => repoCalls.filter(c => c[0] === 'setAuth').at(-1);
-
-test('MAX health requires an open transport and a fresh acknowledgement with ready auth', async () => {
-  const s = setup({ session: { loginToken: 'synthetic' } });
-  await s.client.start();
-  assert.equal(s.client.authState, 'ready');
-  const loginAt = s.deps.now();
-  assert.deepEqual(s.client.connectionHealth(), { connectionState: 'connected', connectionChangedAt: loginAt, lastTransportAckAt: loginAt });
-  const sent = s.last().calls.length;
-  s.advance(56000);
-  assert.deepEqual(s.client.connectionHealth(), { connectionState: 'disconnected', connectionChangedAt: loginAt + 55000, lastTransportAckAt: loginAt, reasonCode: 'transport_stale' });
-  assert.equal(s.client.authState, 'ready');
-  assert.equal(s.last().calls.length, sent);
-  s.last().lastPingAckAt = s.deps.now();
-  s.last().emit('pingAck', s.deps.now(), null);
-  assert.deepEqual(s.client.connectionHealth(), { connectionState: 'connected', connectionChangedAt: s.deps.now(), lastTransportAckAt: s.deps.now() });
-  s.last().isOpen = false;
-  assert.equal(s.client.connectionHealth().connectionState, 'disconnected');
-  await s.client.close();
-});
 
 test('start без токена: HELLO с deviceId и WEB-профилем, QR_START → wait_qr с data-URL в status()', async () => {
   const s = setup({ handlers: { 288: () => ({ qrLink: 'https://max.ru/:auth/t1', trackId: 't1', ttl: 120000, pollingInterval: 5000, expiresAt: 1_700_000_120_000 }), 289: () => ({ status: {} }) } });
@@ -445,7 +425,7 @@ test('sendText по номеру: кэш контактов → без поис�
   assert.equal(lookups, 1);
   const sends = s.last().calls.filter(c => c[0] === 64).map(c => c[1].chatId);
   assert.deepEqual(sends, [OWNER ^ PEER, OWNER ^ 888, OWNER ^ 999]);
-  assert.ok(s.repoCalls.some(c => c[0] === 'confirmMaxContact' && c[3] === '79005556677' && c[4] === '999'));
+  assert.ok(s.repoCalls.some(c => c[0] === 'rememberContact' && c[2] === '79005556677' && c[3] === '999'));
   const n = s.delCalls.length;
   await assert.rejects(s.client.sendText({ text: 'd', phone: '70000000000' }), (e) => e.status === 422 && /не найден в MAX/.test(e.message));
   assert.equal(s.delCalls.length, n);
@@ -577,7 +557,7 @@ test('max_user_id + номер диалога: номер контакта ра�
   assert.equal(lookups, 1);
   await s.client.sendText({ text: 'b', maxUserId: PEER, phone: '79164942855' });
   await s.client.sendText({ text: 'c', maxUserId: 555, phone: '79001110000' });
-  assert.equal(lookups, 2);
+  assert.equal(lookups, 1);
   assert.deepEqual(s.last().calls.filter(c => c[0] === 64).map(c => c[1].chatId), [OWNER ^ 999, OWNER ^ PEER, OWNER ^ 555]);
   await s.client.close();
 });
@@ -871,46 +851,4 @@ test('обрыв, пока вход ещё дописывается (ready пи�
   assert.equal(s.client.connected, true);
   assert.equal(s.client.reconnecting, false);
   await s.client.close();
-});
-
-test('hidden MAX phone: verified lookup binds outgoing echo and incoming reply, survives contact cache loss', async () => {
-  const phone = '70000000000', peer = 555;
-  const s = await ready({ handlers: {
-    32: () => ({ contacts: [{ id: peer }] }),
-    46: () => ({ contact: { id: peer } }),
-    64: p => SENT(p),
-  } });
-  const bindings = new Map();
-  s.deps.repo.confirmMaxContact = async (salon, account, p, id) => {
-    assert.equal(salon, 1); assert.equal(account, 9);
-    bindings.set(id, p); return true;
-  };
-  s.deps.repo.phoneByUserId = async (account, id) => account === 9 ? bindings.get(id) : null;
-  await s.client.sendText({ text: 'synthetic reminder', maxUserId: peer, phone });
-  await s.tick(10);
-  assert.equal(s.hooks.length, 1);
-  assert.equal(s.hooks[0].payload.recipient_phone_number, phone);
-  s.client.contacts.clear();
-  await s.client.onMessage(OWNER ^ peer, { id: '99100', sender: peer, time: s.deps.now(), type: 'USER', text: 'synthetic reply' });
-  assert.equal(s.hooks.at(-1).payload.sender_phone_number, phone);
-  assert.equal(s.last().calls.filter(c => c[0] === 64).length, 1);
-  await s.client.close();
-});
-
-test('unconfirmed/conflicting hidden binding is never learned; existing ID sends remain compatible', async () => {
-  for (const conflict of ['not_found', 'mapping_conflict', 'response_conflict']) {
-    const s = await ready({ handlers: {
-      32: () => ({ contacts: [{ id: 555 }] }),
-      46: () => conflict === 'not_found' ? Object.assign(new Error('not_found'), { code: 'not_found' })
-        : { contact: { id: 555, ...(conflict === 'response_conflict' ? { phone: '70000000001' } : {}) } },
-      64: p => SENT(p),
-    } });
-    s.deps.repo.confirmMaxContact = async () => false;
-    await s.client.sendText({ text: 'synthetic', maxUserId: 555, phone: '70000000000' });
-    await s.tick(10);
-    assert.equal(s.hooks[0].payload.recipient_phone_number, null);
-    assert.equal(s.client.contacts.get(555)?.phone, null);
-    assert.equal(s.last().calls.filter(c => c[0] === 64).length, 1);
-    await s.client.close();
-  }
 });

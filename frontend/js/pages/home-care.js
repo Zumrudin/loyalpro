@@ -1,7 +1,8 @@
 // ── HOME CARE PAGE ─────────────────────────────────────────────
 // Зависимости: api(), notify(), esc(), escAttr(), TOKEN
 
-let hcPage = 1, hcSearchTimer = null, hcEditId = null;
+let hcPage = 1, hcSearchTimer = null, hcEditor = null;
+let hcJournal = null, hcOverlayRequest = 0;
 
 const HC_SECTIONS = {
   morning:    { label: '🌅 Утро',    cats: ['Очищение','Демакияж','Тонизация','Сыворотка','Крем для лица','Крем для век','SPF'] },
@@ -23,11 +24,19 @@ async function hcFetch() {
   const search = document.getElementById('hcSearch')?.value || '';
   try {
     const d = await api('GET', `/api/home-care?search=${encodeURIComponent(search)}&page=${hcPage}&limit=20`);
-    const tbody = document.getElementById('hcTbody');
-    if (!d.rows.length) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty">Назначений не найдено</td></tr>';
-    } else {
-      tbody.innerHTML = d.rows.map(r => {
+    hcRenderRows(document.getElementById('hcTbody'), d.rows);
+    hcRenderPager(document.getElementById('hcPager'), hcPage, d.total);
+  } catch(e) { notify('Ошибка: ' + e.message, 'err'); }
+}
+
+function hcRenderRows(tbody, rows, currentRecordId = null) {
+  const journalList = currentRecordId !== null;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="${journalList ? 6 : 8}" class="empty">Назначений не найдено</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map(r => {
+        const current = journalList && String(r.record_id) === String(currentRecordId);
         const adh = r.adherence_pct;
         const adhText  = (adh === null || adh === undefined) ? '—' : `${adh}%`;
         const adhColor = (adh === null || adh === undefined) ? 'var(--t3)'
@@ -40,15 +49,14 @@ async function hcFetch() {
           : '—';
         const adhDisabled = (adh === null || adh === undefined) ? 'disabled' : '';
         return `
-        <tr ${UIEvents.attrs("click","home-care-1",[UIEvents.value(r.id)])}>
-          <td>${new Date(r.created_at).toLocaleDateString('ru')}</td>
-          <td><b>${esc(r.client_name||'—')}</b></td>
-          <td style="color:var(--t3)">${esc(r.client_phone||'—')}</td>
+        <tr${current ? ' class="jr-prescription-current"' : ''} ${UIEvents.attrs("click","home-care-1",[UIEvents.value(r.id)])}>
+          <td>${new Date(r.created_at).toLocaleDateString('ru')}${current ? '<strong class="jr-prescription-visit">Текущий визит</strong>' : ''}</td>
+          ${journalList ? '' : `<td><b>${esc(r.client_name||'—')}</b></td><td style="color:var(--t3)">${esc(r.client_phone||'—')}</td>`}
           <td style="color:var(--t2)">${esc(r.specialist_name||'—')}${r.specialist_position?`<br><span style="font-size:11px;color:var(--t3)">${esc(r.specialist_position)}</span>`:''}</td>
           <td style="color:var(--t3);font-size:12px;white-space:nowrap">${esc(periodText)}</td>
           <td style="color:var(--t3);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.notes||'')}</td>
           <td style="color:${adhColor};font-weight:600;text-align:right;white-space:nowrap">${adhText}</td>
-          <td ${UIEvents.attrs("click","home-care-2",[])} style="text-align:right;white-space:nowrap">
+          <td class="hc-list-actions" ${UIEvents.attrs("click","home-care-2",[])} style="text-align:right">
             <button class="btn btn-sec btn-sm" ${UIEvents.attrs("click","home-care-3",[UIEvents.value(r.id)])} title="Heatmap выполнения" ${adhDisabled}>Подробно</button>
             <button class="btn btn-sec btn-sm" style="margin-left:4px" ${UIEvents.attrs("click","home-care-4",[UIEvents.value(r.id)])} title="Открыть превью">👁</button>
             <button class="btn btn-sec btn-sm" style="margin-left:4px" ${UIEvents.attrs("click","home-care-5",[UIEvents.value(r.id)])} title="Скачать PDF">PDF</button>
@@ -57,17 +65,112 @@ async function hcFetch() {
             <button class="btn btn-sec btn-sm btn-dng" style="margin-left:4px" ${UIEvents.attrs("click","home-care-8",[UIEvents.value(r.id)])}>Удалить</button>
           </td>
         </tr>`;
-      }).join('');
-    }
-    const pager = document.getElementById('hcPager');
-    const pages = Math.ceil(d.total / 20);
-    pager.innerHTML = pages > 1
-      ? `<span>Страница ${hcPage} из ${pages}</span>
-         <button class="btn btn-sec btn-sm" ${hcPage<=1?'disabled':''} ${UIEvents.attrs("click","home-care-9",[])}>←</button>
-         <button class="btn btn-sec btn-sm" ${hcPage>=pages?'disabled':''} ${UIEvents.attrs("click","home-care-10",[])}>→</button>
-         <span style="margin-left:auto">Всего: ${d.total}</span>`
-      : `<span style="margin-left:auto">Всего: ${d.total}</span>`;
-  } catch(e) { notify('Ошибка: ' + e.message, 'err'); }
+  }).join('');
+}
+
+function hcRenderPager(pager, page, total) {
+  const pages = Math.ceil(total / 20);
+  pager.innerHTML = pages > 1
+    ? `<span>Страница ${page} из ${pages}</span>
+       <button type="button" class="btn btn-sec btn-sm" aria-label="Предыдущая страница" ${page <= 1 ? 'disabled' : ''} ${UIEvents.attrs('click', 'home-care-9')}>←</button>
+       <button type="button" class="btn btn-sec btn-sm" aria-label="Следующая страница" ${page >= pages ? 'disabled' : ''} ${UIEvents.attrs('click', 'home-care-10')}>→</button>
+       <span style="margin-left:auto">Всего: ${Number(total)}</span>`
+    : `<span style="margin-left:auto">Всего: ${Number(total)}</span>`;
+}
+
+function hcEnterJournal(scope) {
+  scope.overlays = [];
+  scope.feedback = document.createElement('div');
+  scope.feedback.className = 'jr-prescription-feedback';
+  scope.feedback.setAttribute('role', 'status');
+  scope.host.appendChild(scope.feedback);
+  hcJournal = scope;
+}
+
+function hcCloseJournalOverlay(scope) {
+  const overlay = scope.overlays?.at(-1);
+  if (!overlay) return false;
+  overlay.close();
+  return true;
+}
+
+function hcLeaveJournal(scope) {
+  if (hcJournal !== scope) return;
+  hcOverlayRequest++;
+  while (scope.overlays.length) scope.overlays.at(-1).close(true);
+  clearTimeout(scope.feedbackTimer);
+  scope.feedback.remove();
+  hcJournal = null;
+}
+
+function hcNotify(message, type = 'ok', scope = hcJournal) {
+  if (scope !== hcJournal) return;
+  if (!scope) { notify(message, type); return; }
+  scope.feedback.classList.toggle('is-error', type === 'err');
+  scope.feedback.textContent = message;
+  clearTimeout(scope.feedbackTimer);
+  scope.feedbackTimer = setTimeout(() => { scope.feedback.textContent = ''; }, 3500);
+}
+
+function hcMountOverlay(node, close, initialFocus) {
+  const scope = hcJournal;
+  if (!scope) return;
+  const origin = document.activeElement;
+  const placeholder = node.parentNode ? document.createComment(node.id) : null;
+  if (placeholder) node.replaceWith(placeholder);
+  if (!scope.overlays.length) scope.hostScroll = scope.host.scrollTop;
+  const inline = node.id === 'hcFormOv' && !!scope.editorHost;
+  const current = scope.overlays.at(-1)?.node || (inline ? scope.listPage : scope.body);
+  current.inert = true;
+  scope.overlays.push({ node, close, placeholder, origin, current, inline });
+  if (inline) {
+    scope.listPage.hidden = true;
+    scope.editorScroll = scope.editorHost.scrollTop;
+    scope.editorHost.scrollTop = 0;
+    if (scope.footer) scope.footer.inert = true;
+    node.classList.add('jr-prescription-editor');
+    node.setAttribute('role', 'region');
+    const back = node.querySelector('.mc');
+    back.textContent = '‹ К назначениям';
+    back.setAttribute('aria-label', 'Вернуться к списку назначений');
+    scope.editorHost.appendChild(node);
+  } else scope.host.appendChild(node);
+  scope.host.scrollTop = 0;
+  initialFocus?.focus({ preventScroll: true });
+}
+
+function hcUnmountOverlay(node) {
+  const scope = hcJournal;
+  const entry = scope?.overlays.at(-1);
+  if (!entry || entry.node !== node) return;
+  scope.overlays.pop();
+  if (entry.placeholder) entry.placeholder.replaceWith(node);
+  else node.remove();
+  if (entry.inline) {
+    scope.listPage.hidden = false;
+    scope.editorHost.scrollTop = scope.editorScroll;
+    if (scope.footer) scope.footer.inert = false;
+    node.classList.remove('jr-prescription-editor');
+    node.setAttribute('role', 'dialog');
+    const back = node.querySelector('.mc');
+    back.textContent = '✕';
+    back.setAttribute('aria-label', 'Закрыть назначение');
+  }
+  const current = entry.current;
+  current.inert = false;
+  if (!scope.overlays.length) scope.host.scrollTop = scope.hostScroll;
+  const focus = entry.origin?.isConnected ? entry.origin : current.querySelector('.jr-section-close');
+  focus?.focus({ preventScroll: true });
+}
+
+function hcRefreshList(scope = hcJournal, firstPage = false) {
+  return scope ? hcJournal === scope && scope.load(firstPage ? 1 : scope.pageNumber) : hcFetch();
+}
+
+function hcChangePage(delta) {
+  if (hcJournal) return hcJournal.load(hcJournal.pageNumber + delta);
+  hcPage += delta;
+  return hcFetch();
 }
 
 function hcSearchDebounce() {
@@ -83,11 +186,18 @@ function hcSwitchTab(tab, el) {
 }
 
 function hcOpenNew() {
-  hcEditId = null;
+  hcOverlayRequest++;
+  const context = hcJournal?.context;
+  hcEditor = { editId: null, recordId: context?.record_id, scope: hcJournal };
+  document.getElementById('hcFormTitle').textContent = 'Домашний уход';
   hcFillFormHeader(null);
   hcResetForm();
+  if (context) {
+    document.getElementById('hcClientSearch').value = context.client_name || '';
+    document.getElementById('hcClientId').value = context.client_id;
+  }
   document.querySelectorAll('.hc-tab')[0]?.click();
-  document.getElementById('hcFormOv').classList.add('open');
+  hcShowForm();
 }
 
 function hcFillFormHeader(d) {
@@ -128,9 +238,17 @@ function hcFillFormHeader(d) {
 }
 
 async function hcOpenEdit(id) {
+  const scope = hcJournal;
+  const request = ++hcOverlayRequest;
   try {
     const d = await api('GET', `/api/home-care/${id}`);
-    hcEditId = id;
+    if (request !== hcOverlayRequest || scope !== hcJournal) return;
+    if (scope && String(d.client_id) !== String(scope.context.client_id)) {
+      hcNotify('Назначение больше не относится к этому клиенту. Обновите список.', 'err');
+      hcRefreshList(scope);
+      return;
+    }
+    hcEditor = { editId: id, recordId: d.record_id, scope };
     document.getElementById('hcFormTitle').textContent = 'Редактировать назначение';
     hcResetForm();
     hcFillFormHeader(d);
@@ -153,14 +271,44 @@ async function hcOpenEdit(id) {
       if (endEl)  { endEl.value = ''; endEl.disabled = true; }
       if (openEl) openEl.checked = true;
     }
-    document.getElementById('hcFormOv').classList.add('open');
-  } catch(e) { notify('Ошибка загрузки: ' + e.message, 'err'); }
+    hcShowForm();
+  } catch(e) {
+    if (request === hcOverlayRequest && scope === hcJournal) hcNotify('Ошибка загрузки: ' + e.message, 'err');
+  }
 }
 
-function hcCloseForm() {
-  document.getElementById('hcFormOv').classList.remove('open');
+function hcFormSnapshot() {
+  const controls = document.querySelectorAll('#hcFormBox input, #hcFormBox textarea, #hcFormBox .hc-day.active');
+  return JSON.stringify(Array.from(controls, control => [
+    control.dataset.day || control.id || control.dataset.field || '',
+    control.type === 'checkbox' ? control.checked : control.value,
+  ]));
+}
+
+function hcShowForm() {
+  const form = document.getElementById('hcFormOv');
+  const clientSearch = document.getElementById('hcClientSearch');
+  clientSearch.readOnly = !!hcJournal;
+  if (hcJournal) hcEditor.baseline = hcFormSnapshot();
+  form.classList.add('open');
+  hcMountOverlay(form, hcCloseForm, form.querySelector('.mc'));
+  form.scrollTop = 0;
+}
+
+function hcCloseForm(force = false) {
+  const form = document.getElementById('hcFormOv');
+  if (!form.classList.contains('open')) return;
+  if (!force && hcEditor?.saving) return;
+  if (!force && hcEditor?.scope && hcEditor.baseline !== hcFormSnapshot() &&
+      !confirm('Закрыть назначение без сохранения изменений?')) return;
+  if (hcEditor?.scope) hcResetForm();
+  hcEditor = null;
+  hcOverlayRequest++;
+  form.classList.remove('open');
+  document.getElementById('hcClientSearch').readOnly = false;
   const d = document.getElementById('hcClientDrop');
   if (d) d.style.display = 'none';
+  hcUnmountOverlay(form);
 }
 
 let _hcOpenEndedBound = false;
@@ -322,9 +470,10 @@ async function hcFillServicePrice(uid, title) {
 }
 
 // ── Catalog Picker ─────────────────────────────────────────────
-let hcPickerUid = null, hcPickerIsService = false, hcPickerData = [];
+let hcPickerUid = null, hcPickerIsService = false, hcPickerData = [], hcPickerRequest = 0;
 
 async function hcOpenPicker(uid, isService) {
+  const request = ++hcPickerRequest;
   hcPickerUid       = uid;
   hcPickerIsService = isService;
   document.getElementById('hcPickerTitle').textContent            = isService ? 'Выберите услугу' : 'Выберите продукт';
@@ -332,26 +481,34 @@ async function hcOpenPicker(uid, isService) {
   document.getElementById('hcPickerSyncBtn').style.display        = isService ? 'none' : '';
   const body = document.getElementById('hcPickerBody');
   body.innerHTML = '<div style="padding:20px;text-align:center;color:var(--t3)">Загрузка...</div>';
-  document.getElementById('hcPickerOv').classList.add('open');
+  const overlay = document.getElementById('hcPickerOv');
+  overlay.classList.add('open');
+  hcMountOverlay(overlay, hcPickerClose, document.getElementById('hcPickerSearch'));
   try {
     const ep  = isService ? '/api/home-care/service-tree' : '/api/home-care/product-tree';
-    hcPickerData = await api('GET', ep);
+    const data = await api('GET', ep);
+    if (request !== hcPickerRequest) return;
+    hcPickerData = data;
     if (isService) hcServicePriceMap = hcIndexServicePrices(hcPickerData);
     hcPickerRender(hcPickerData);
   } catch(e) {
-    body.innerHTML = `<div style="padding:20px;color:var(--danger)">Ошибка: ${esc(e.message)}</div>`;
+    if (request === hcPickerRequest) body.innerHTML = `<div style="padding:20px;color:var(--danger)">Ошибка: ${esc(e.message)}</div>`;
   }
 }
 
 async function hcSyncGoodsCategories() {
+  const request = hcPickerRequest;
   const btn = document.getElementById('hcPickerSyncBtn');
   btn.disabled    = true;
   btn.textContent = '↻ Синхронизация...';
   try {
     const r  = await api('POST', '/api/home-care/sync-goods-categories');
     btn.textContent = `✓ ${r.updated} обновлено`;
-    hcPickerData = await api('GET', '/api/home-care/product-tree');
-    hcPickerRender(hcPickerData);
+    const data = await api('GET', '/api/home-care/product-tree');
+    if (request === hcPickerRequest) {
+      hcPickerData = data;
+      hcPickerRender(hcPickerData);
+    }
   } catch(e) {
     btn.textContent = 'Ошибка';
     alert('Ошибка синхронизации: ' + e.message);
@@ -361,8 +518,11 @@ async function hcSyncGoodsCategories() {
 }
 
 function hcPickerClose() {
-  document.getElementById('hcPickerOv').classList.remove('open');
+  hcPickerRequest++;
+  const overlay = document.getElementById('hcPickerOv');
+  overlay.classList.remove('open');
   hcPickerUid = null;
+  hcUnmountOverlay(overlay);
 }
 
 function hcPickerSearchFn(q) {
@@ -413,15 +573,14 @@ function hcPickerToggle(gi) {
 }
 
 function hcPickerSelect(title) {
+  const inp = hcPickerUid && document.querySelector(`[data-uid="${hcPickerUid}"]`);
   if (hcPickerUid) {
-    const inp = document.querySelector(`[data-uid="${hcPickerUid}"]`);
     if (inp) {
       inp.value = title;
       if (hcPickerIsService) hcFillServicePrice(hcPickerUid, title);
       // Триггерим input-event на случай если на input навешены слушатели,
       // которые ждут любого изменения (autocomplete, dirty-tracking).
       inp.dispatchEvent(new Event('input', { bubbles: true }));
-      inp.focus();
     } else {
       console.warn('[home-care] picker: input with data-uid="' + hcPickerUid + '" не найден на странице');
     }
@@ -429,6 +588,7 @@ function hcPickerSelect(title) {
     console.warn('[home-care] picker: hcPickerUid не установлен — клик игнорируется');
   }
   hcPickerClose();
+  inp?.focus();
 }
 
 document.addEventListener('click', e => {
@@ -451,12 +611,15 @@ function hcToggleSection(hd) {
 
 async function hcSearchClient(q) {
   const drop = document.getElementById('hcClientDrop');
-  if (!q || q.length < 2) { drop.style.display = 'none'; return; }
+  const editor = hcEditor;
+  const search = document.getElementById('hcClientSearch');
+  if (search.readOnly || !q || q.length < 2) { drop.style.display = 'none'; return; }
   try {
     // /api/home-care/clients-search вместо /api/clients?search — первый
     // в SPECIALIST_ALLOWED_PREFIXES, второй нет (специалист не видит общий
     // список клиентов, но в дропдауне home-care должен искать).
     const d = await api('GET', `/api/home-care/clients-search?search=${encodeURIComponent(q)}&limit=6`);
+    if (editor !== hcEditor || search.readOnly || search.value !== q) return;
     if (!d.clients?.length) { drop.style.display = 'none'; return; }
     // Use data-attr + delegation — never interpolate client.name into onclick.
     drop.innerHTML = d.clients.map(c =>
@@ -478,6 +641,7 @@ async function hcSearchClient(q) {
 }
 
 function hcSelectClient(id, name) {
+  if (hcJournal) return;
   document.getElementById('hcClientId').value     = id;
   document.getElementById('hcClientSearch').value = name;
   document.getElementById('hcClientDrop').style.display = 'none';
@@ -517,6 +681,8 @@ function hcCollectItems() {
 }
 
 async function hcSave() {
+  const editor = hcEditor;
+  if (!editor || editor.saving) return false;
   const clientId = document.getElementById('hcClientId').value;
   const startDateEl = document.getElementById('hcStartDate');
   const endDateEl   = document.getElementById('hcEndDate');
@@ -534,44 +700,57 @@ async function hcSave() {
     return false;
   }
   const body = {
-    client_id: clientId ? parseInt(clientId) : null,
+    client_id: editor.scope ? editor.scope.context.client_id : clientId ? parseInt(clientId, 10) : null,
     notes:     document.getElementById('hcNotes').value.trim() || null,
     items:     hcCollectItems(),
     start_date: startDate,
     end_date:   endDate,
   };
+  // An editor cannot change the visit. The server preserves the existing
+  // link on PUT, including an association changed after the editor opened.
+  if (!editor.editId && editor.recordId != null) body.record_id = editor.recordId;
+  const baseline = editor.scope ? hcFormSnapshot() : null;
+  const creating = !editor.editId;
+  editor.saving = true;
   try {
-    if (hcEditId) {
-      await api('PUT', `/api/home-care/${hcEditId}`, body);
+    if (editor.editId) {
+      await api('PUT', `/api/home-care/${editor.editId}`, body);
     } else {
       const r = await api('POST', '/api/home-care', body);
-      hcEditId = r.id;
+      editor.editId = r.id;
     }
-    notify(hcEditId ? 'Назначение сохранено' : 'Назначение создано', 'ok');
-    hcFetch();
+    editor.baseline = baseline;
+    hcNotify('Назначение сохранено', 'ok', editor.scope);
+    hcRefreshList(editor.scope, creating);
     return true;
-  } catch(e) { notify('Ошибка сохранения: ' + e.message, 'err'); return false; }
+  } catch(e) {
+    hcNotify('Ошибка сохранения: ' + e.message, 'err', editor.scope);
+    return false;
+  } finally { editor.saving = false; }
 }
 
 async function hcDelete(id) {
+  const scope = hcJournal;
   if (!confirm('Удалить назначение?')) return;
   try {
     await api('DELETE', `/api/home-care/${id}`);
-    notify('Удалено', 'ok');
-    hcFetch();
-  } catch(e) { notify('Ошибка: ' + e.message, 'err'); }
+    hcNotify('Удалено', 'ok', scope);
+    hcRefreshList(scope);
+  } catch(e) { hcNotify('Ошибка: ' + e.message, 'err', scope); }
 }
 
 async function hcPrint() {
+  const editor = hcEditor;
   const ok = await hcSave();
-  if (!ok || !hcEditId) return;
-  await hcPrintById(hcEditId);
+  if (!ok || editor !== hcEditor || !editor.editId) return;
+  await hcPrintById(editor.editId);
 }
 
 async function hcPrintById(id) {
+  const scope = hcJournal;
   // Reserve the popup during the user gesture; fetch protected HTML with Bearer.
   const preview = window.open('', '_blank');
-  if (!preview) { notify('Разрешите всплывающие окна в браузере', 'err'); return; }
+  if (!preview) { hcNotify('Разрешите всплывающие окна в браузере', 'err', scope); return; }
   try {
     const resp = await fetch(`/api/home-care/${id}/preview`, {headers: {'Authorization': 'Bearer ' + TOKEN}});
     if (!resp.ok) throw new Error('Не удалось загрузить превью');
@@ -582,12 +761,13 @@ async function hcPrintById(id) {
     preview.document.close();
     preview.document.getElementById('hcPrintPreview')?.addEventListener('click', () => preview.print());
     preview.document.getElementById('hcClosePreview')?.addEventListener('click', () => preview.close());
-  } catch(e) { preview.close(); notify('Ошибка превью: ' + e.message, 'err'); }
+  } catch(e) { preview.close(); hcNotify('Ошибка превью: ' + e.message, 'err', scope); }
 }
 
 async function hcDownloadPdf(id) {
+  const scope = hcJournal;
   try {
-    notify('Генерируем PDF…', 'ok');
+    hcNotify('Генерируем PDF…', 'ok', scope);
     const resp = await fetch(`/api/home-care/${id}/pdf`, {headers: {'Authorization': 'Bearer ' + TOKEN}});
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({error: 'Ошибка сервера'}));
@@ -602,7 +782,7 @@ async function hcDownloadPdf(id) {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  } catch(e) { notify('Ошибка PDF: ' + e.message, 'err'); }
+  } catch(e) { hcNotify('Ошибка PDF: ' + e.message, 'err', scope); }
 }
 
 function hcOpenPrintWindow(d) {
@@ -792,26 +972,51 @@ body{font-family:'Lora',Georgia,serif;background:#faf4ec;color:#2c2416;font-size
   else notify('Разрешите всплывающие окна в браузере', 'err');
 }
 
+const hcModalClosers = new WeakMap();
+function hcShowModal(modal, title) {
+  const scope = hcJournal;
+  const button = modal.querySelector('.hc-modal-close');
+  function onEsc(event) { if (event.key === 'Escape') close(); }
+  function close() {
+    if (scope) hcUnmountOverlay(modal);
+    else {
+      modal.remove();
+      document.removeEventListener('keydown', onEsc);
+    }
+  }
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', title);
+  modal.addEventListener('click', event => { if (event.target === modal) close(); });
+  button.addEventListener('click', close);
+  hcModalClosers.set(modal, close);
+  if (scope) hcMountOverlay(modal, close, button);
+  else {
+    document.body.appendChild(modal);
+    document.addEventListener('keydown', onEsc);
+  }
+  return close;
+}
+
 async function openAdherenceModal(prescriptionId) {
+  const scope = hcJournal;
+  const request = ++hcOverlayRequest;
   const url = `/api/home-care/${prescriptionId}/adherence-history`;
   try {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    if (request !== hcOverlayRequest || scope !== hcJournal) return;
     if (!res.ok) {
-      notify('Не удалось загрузить данные выполнения', 'err');
+      hcNotify('Не удалось загрузить данные выполнения', 'err');
       return;
     }
     const data = await res.json();
+    if (request !== hcOverlayRequest || scope !== hcJournal) return;
     renderAdherenceModal(data, prescriptionId);
   } catch (e) {
-    notify('Ошибка: ' + e.message, 'err');
+    if (request === hcOverlayRequest && scope === hcJournal) hcNotify('Ошибка: ' + e.message, 'err');
   }
 }
 
 function renderAdherenceModal(data, prescriptionId) {
-  // Remove any previous instance
-  const old = document.getElementById('hcAdherenceModal');
-  if (old) old.remove();
-
   const pr = data.prescription;
   const totalExpected  = data.days.reduce((a, d) => a + d.expected, 0);
   const totalCompleted = data.days.reduce((a, d) => a + d.completed, 0);
@@ -904,15 +1109,7 @@ function renderAdherenceModal(data, prescriptionId) {
     </div>
   `;
 
-  // Close handlers — every path also detaches the keydown listener
-  function onEsc(ev) { if (ev.key === 'Escape') closeModal(); }
-  function closeModal() {
-    modal.remove();
-    document.removeEventListener('keydown', onEsc);
-  }
-  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
-  modal.querySelector('.hc-modal-close').addEventListener('click', closeModal);
-  document.addEventListener('keydown', onEsc);
+  const scope = hcJournal;
 
   // Click on a day cell → fetch items_for_day
   modal.querySelectorAll('.hc-cal-cell').forEach(el => {
@@ -926,7 +1123,8 @@ function renderAdherenceModal(data, prescriptionId) {
         );
         if (!r.ok) return;
         const d = await r.json();
-        const detail = document.getElementById('hcDayDetail');
+        if (!modal.isConnected) return;
+        const detail = modal.querySelector('#hcDayDetail');
         const fmtTime = (t) => t ? new Date(t).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : '';
         const sectionLabel = (s) => ({ morning: 'Утро', evening: 'Вечер', additional: 'Доп.' }[s] || s);
         const items = (d.items_for_day || []);
@@ -935,7 +1133,7 @@ function renderAdherenceModal(data, prescriptionId) {
           ${items.length === 0 ? '<div class="hc-day-empty">На этот день не было назначений</div>'
             : items.map(item => `
               <div class="hc-day-item">
-                <span class="hc-day-section">${sectionLabel(item.time_of_day)}</span>
+                <span class="hc-day-section">${esc(sectionLabel(item.time_of_day))}</span>
                 <span class="hc-day-name">${esc(item.product_name)}</span>
                 <span class="hc-day-status" style="color:${item.completed ? '#2e8b57' : '#c33'}">
                   ${item.completed ? '✓ ' + fmtTime(item.completed_at) : '✗ Не выполнено'}
@@ -945,12 +1143,13 @@ function renderAdherenceModal(data, prescriptionId) {
         `;
         detail.style.display = 'block';
       } catch (e) {
-        notify('Ошибка загрузки дня: ' + e.message, 'err');
+        if (modal.isConnected) hcNotify('Ошибка загрузки дня: ' + e.message, 'err', scope);
       }
     });
   });
 
-  document.body.appendChild(modal);
+  hcModalClosers.get(document.getElementById(modal.id))?.();
+  hcShowModal(modal, 'Выполнение назначений');
 }
 
 // ── «Лист назначения» в мессенджер клиента ────────────────────
@@ -960,10 +1159,16 @@ function renderAdherenceModal(data, prescriptionId) {
 const HC_SEND_ICONS = { whatsapp: '🟢', tdlib: '✈️', max: '🔷' };
 
 async function hcOpenSendModal(id) {
-  document.getElementById('hcSendModal')?.remove();
+  hcModalClosers.get(document.getElementById('hcSendModal'))?.();
+  const scope = hcJournal;
+  const request = ++hcOverlayRequest;
   let o;
   try { o = await api('GET', `/api/home-care/${id}/send-options`); }
-  catch (e) { notify('Не удалось загрузить мессенджеры: ' + e.message, 'err'); return; }
+  catch (e) {
+    if (request === hcOverlayRequest && scope === hcJournal) hcNotify('Не удалось загрузить мессенджеры: ' + e.message, 'err');
+    return;
+  }
+  if (request !== hcOverlayRequest || scope !== hcJournal) return;
 
   const modal = document.createElement('div');
   modal.id = 'hcSendModal';
@@ -991,29 +1196,23 @@ async function hcOpenSendModal(id) {
       <div class="hc-send-status" id="hcSendStatus"></div>
     </div>`;
 
-  function onEsc(ev) { if (ev.key === 'Escape') close(); }
-  function close() { modal.remove(); document.removeEventListener('keydown', onEsc); }
-  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
-  modal.querySelector('.hc-modal-close').addEventListener('click', close);
-  document.addEventListener('keydown', onEsc);
+  const close = hcShowModal(modal, 'Отправить «Лист назначения»');
 
   modal.querySelectorAll('.hc-send-ch').forEach(b => b.addEventListener('click', async () => {
     if (b.disabled || o.configured === false) return;
     const all = modal.querySelectorAll('.hc-send-ch');
     all.forEach(x => { x.disabled = true; });
-    const st = document.getElementById('hcSendStatus');
+    const st = modal.querySelector('#hcSendStatus');
     st.textContent = 'Формируем лист назначения и отправляем…';
     try {
       const r = await api('POST', `/api/home-care/${id}/send`, { channel: b.dataset.channel });
-      notify(`Лист назначения отправлен в ${r.label || b.dataset.channel}`, 'ok');
+      hcNotify(`Лист назначения отправлен в ${r.label || b.dataset.channel}`, 'ok', scope);
       close();
     } catch (e) {
       st.textContent = 'Ошибка: ' + e.message;
       all.forEach(x => { x.disabled = !(o.channels.find(c => c.channel === x.dataset.channel) || {}).available; });
     }
   }));
-
-  document.body.appendChild(modal);
 }
 
 // 4500 → «4 500 ₽» (то же правило, что formatRub в homecare-template.js).

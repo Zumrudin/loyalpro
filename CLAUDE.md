@@ -45,10 +45,6 @@ npx jest <имя без .test.js>     # Jest-сьюты
 ```
 Jest идёт в `TZ=Europe/Moscow` — как боевой процесс (`ecosystem.config.js`): `backend/jest.config.js` → `jest.global-setup.js`. ЗАЧЕМ: хост дев-сервера в UTC, и регрессия класса «pg отдаёт DATE полуночью локальной TZ, `toISOString()` даёт вчера» (`messenger-stats.dateKey`, 2026-10-03) на UTC-хосте невидима — тест зеленел и на сломанном коде. `process.env.TZ` внутри тест-файла НЕ действует (песочница Jest), только `globalSetup`.
 
-## Messenger health monitoring
-
-- Connection monitoring and owner-only group tests: `backend/services/messenger-health/`, `backend/routes/messenger-health.js`, and `frontend/js/pages/messaging-health.js`. Both server flags default off; salon alerts require a verified destination and a confirmed test. Setup: `docs/2026-11-29-messenger-health-runbook.md`; production rollout: `docs/2026-11-29-messenger-health-production.md`.
-
 ## Architecture
 
 ### Backend structure
@@ -73,12 +69,6 @@ SSE чата использует одноразовый ticket из `POST /api/
 Mobile clients use a separate auth path: `routes/mobile-auth.js` + `routes/mobile-client.js` under `/api/mobile/`. Вход требует подтверждённый Telegram contact самого пользователя и HMAC-хешированный одноразовый OTP; `/start <phone>` и plaintext OTP не поддерживаются. Серверный `MOBILE_SALON_ID` и `MOBILE_OTP_HASH_KEY` обязательны.
 
 ### Security changes (актуально 17.11.2026, production rollout)
-
-- **Production 29.11.2026 — payroll-20261129:** установлены 12 файлов зарплаты поверх messenger-health-20261129: процент/фикс за процедуру, база абонементов, косметика. Две добавочные таблицы, прежние 2 схемы/4 назначения сохранены; история не загружалась. Точный кандидат315 backend +52 frontend +7 browser PASS; SHA12/HTTPS4/auth4/runtime PASS. Backup/откат: `docs/2026-11-29-payroll-production.md`.
-
-- **Production 25.11.2026 — mila-consent-20261125:** явный выбор ранее предложенного непрерывного визита сохраняется после обсуждения альтернатив; неизвестные имя и телефон собираются перед записью без повторного согласия. Один специалист и услуги подряд описываются одним визитом. Exact production candidate811 / isolated commit809 Jest PASS, HTTPS/auth, 8 SHA-256 и runtime PASS. Предыдущий релиз folders3000-20261124; миграций нет. Отчёт и откат: `docs/2026-11-25-mila-consent-production.json`.
-
-- **Dev и production 24.11.2026:** учёт бумажных папок 1–2000 с повторным использованием номеров и архивом; «Номер папки пациента» на странице рабочего дня. Журнал открыт всем сотрудникам; specialist — только чтение без телефонов в API журнала, admin_cashier — рабочий день и отметка подготовки папки. Административные права owner сохранены. Подробности: `docs/2026-11-24-paper-folders-production.md`, `docs/2026-11-24-journal-staff-access.md`.
 
 - **Актуальный dev и production — site-taxonomy-20261117:** каталог salon1 приведён к пяти направлениям и 23 разделам peri-clinic.ru; дополнительные услуги сохранены отдельно. 272 услуги, 637 назначений, 33 ссылки прайсов сохранены; шесть вторичных связей для трихологии. Архив категорий и исходная категория учёта защищают расчёты; откат приложения требует сначала обратного переноса данных. Подробности, исключения и backup: `docs/catalog/2026-11-17-peri-taxonomy.md`.
 - **Текущий feature release production и dev — 17.11.2026:** mila-catalog-20261117, код 5b4c433. Единый каталог Settings/экономика/журнал/Мила, назначения и прайсы категорий. Production current → /srv/loyalpro/releases/mila-catalog-20261117; rollback auth-tenant-20261117. Import272/reconcile269/assignments637/photoRefs33/uniqueFiles22/subcats19; 3 zero-duration исключения. Backup и приёмка: docs/superpowers/plans/2026-11-17-mila-unified-catalog-price-images.md. Auth/tenant transport A1–A5 и LLM routing не менялись.
@@ -575,11 +565,9 @@ agent-orchestrator, agent-followup-worker. Read-only проверка реаль
 - Этап 3, флаг `BONUS_LEDGER_PRIMARY` (по умолчанию false), `services/bonus-ledger.js`: `bonus_balance` = сумма бонусных строк `queued|sending|confirmed` — ТОЛЬКО у клиентов с входящим остатком (`kind='bonus_opening'`, одна строка на клиента, `scripts/bonus-ledger-opening.js --salon=1 [--write]`; `--write` только при флаге). Пересчёт (`recompute`) — после каждого бонусного изменения в finance-ops. `yclients_card_balance` при флаге — ПОКАЗАНИЕ карты: его задаёт только чтение карты (`setCardReading` — вместо всех прежних «bonus_balance = карта» в loyalty/linkClientCard/runSync/сверке/импорте) и сдвигают только наши УСПЕШНЫЕ записи в карту (`bumpCardReading`: кэшбэк, отмена кэшбэка, подтверждённая бонусная оплата журнала без уже связанной проводки). Дельта `finances_operation` в loyalty.js считается от показания (`cardBase`), а не от `bonus_balance` (тот включает очередь и локальные начисления). ГОТЧА порядка: в пути `finances_operation` входящий остаток заводится по ПРЕЖНЕМУ показанию (`openingFirst`), иначе дельта вошла бы и в остаток, и в проводку. Локальные начисления без записи в карту (ручная правка, ДР-крон, `runSync`) у нас учитываются, в карте — нет: это и есть расхождение (подтверждённое ≠ карта), WARN ночной сверки + список на странице; автоматически ничего не правится. Форма оплаты при флаге берёт лимит от нашего баланса (в нём уже вся очередь). Откат: флаг false + рестарт.
 
 
-### Склад и товары («Клиника → Склад», ветка feat/stock-goods, 14.11.2026)
-- В рабочем коде с 04.12.2026 склад — раскрываемая группа после заголовка «Клиника» в desktop/mobile-меню: Склады, Товары, Технологические карты, Складские операции, Инвентаризация, Печать товарных ценников, Отчеты, Настройки. Поставщики/единицы доступны из «Склады», остатки/оборотка — из «Отчеты». Старые `#stock` и deep-links сохранены; owner/admin, настройки только owner. Печать ценников — локальный frontend, 58×40 мм, максимум 500 за раз, без записей в API; каталог ограничен первыми 2000 товарами с явным предупреждением. План исправления и приемка: `docs/superpowers/plans/2026-12-04-stock-sidebar-correction.md`. Новый вариант установлен на dev 04.12.2026 по разрешению пользователя; пакет `/srv/loyalpro-dev/updates/stock-sidebar-20261204/`, 6 frontend-файлов, без перезапуска/БД. Production обновлён 04.12.2026 после переноса `742fb98` в main; 6 frontend-файлов, без перезапуска/БД. Отчёт: `docs/2026-12-04-stock-sidebar-production.md`. Ниже описана предыдущая dev-выкладка одиночного пункта.
+### Склад и товары («Управление → Товары», ветка feat/stock-goods, 14.11.2026)
 - Реализация и приёмка: `docs/superpowers/plans/2026-11-13-stock-goods.md`,
-  `docs/2026-11-13-stock-acceptance.md`, `docs/2026-11-13-stock-review.md`. Production не развёрнут.
-  04.12.2026 навигация «Клиника → Склад» точечно установлена на dev (`frontend/index.html`, `frontend/js/core/nav.js`), без перезапуска и изменения backend/БД. Пакет и откат: `/srv/loyalpro-dev/updates/stock-top-level-tab-20261204-113235/`.
+  `docs/2026-11-13-stock-acceptance.md`, `docs/2026-11-13-stock-review.md`. Ветка ещё не развёрнута.
 - API `/api/stock`, роли owner/admin; изменение настроек складов — только owner.
 - `stock_documents`, `stock_movements`, `stock_openings`, `stock_inventory_lines`,
   `stock_ingest_pending`, `stock_settings`; справочники `stock_storages/units/suppliers`.

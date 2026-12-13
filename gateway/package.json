@@ -8,8 +8,11 @@
     "start": "node server.js",
     "test": "node --test"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
+    "@msgpack/msgpack": "3.1.2",
     "@whiskeysockets/baileys": "6.7.24",
     "axios": "^1.6.0",
     "dotenv": "^16.3.0",

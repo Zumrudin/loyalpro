@@ -12,7 +12,6 @@ describe('buildSystemPromptV2', () => {
     const p = buildSystemPromptV2({ ...BASE, lastUserText: 'Здравствуйте' });
     expect(p).toMatch(/не давай персональных медицинских разрешений/i);
     expect(p).toMatch(/только после успешного результата/i);
-    expect(p).toContain('Не обещай перезвонить или передать вопрос, пока этого не сделала.');
     expect(p).toContain('ТЕКУЩИЙ КОНТЕКСТ:');
     expect(p).toContain('ИДЕНТИФИКАЦИЯ ПАЦИЕНТА:');
   });

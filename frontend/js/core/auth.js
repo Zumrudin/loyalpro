@@ -53,6 +53,7 @@ async function doRegister() {
 
 // ── LOGOUT ──
 async function doLogout() {
+  if (typeof finPaymentBeforeNavigate === 'function' && !finPaymentBeforeNavigate('logout')) return;
   try { await api('POST', '/api/auth/logout'); } catch {}
   localStorage.removeItem('lp_tk');
   location.reload();

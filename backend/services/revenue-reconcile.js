@@ -10,7 +10,7 @@
 //    86 800 ₽ на 5 визитах из 302): экономика теряла эквайринг этих оплат,
 //    дашборды — выручку. Кэшбэк этот путь НЕ начисляет (он живёт в вебхуке).
 
-const { db } = require('../db');
+const { db, withTransaction } = require('../db');
 const { ycGet } = require('./yclients');
 const { classifyExpense, recordRevenueOperation } = require('./revenue');
 const finOps = require('./finance-ops');
@@ -88,7 +88,9 @@ async function reconcileSalon(salon, fromDay, toDay, { apply = false, rateMs = 3
   for (let day = fromDay; day <= toDay; day = addDays(day, 1)) {
     const ours = await db.any(
       `SELECT id, yclients_operation_id, category, amount
-       FROM revenue_operations WHERE salon_id=$1 AND operation_date=$2::date`,
+       FROM revenue_operations r WHERE salon_id=$1 AND operation_date=$2::date
+         AND NOT EXISTS (SELECT 1 FROM finance_external_operations x
+           WHERE x.salon_id=r.salon_id AND x.yclients_operation_id=r.yclients_operation_id)`,
       [salon.id, day]);
     checked += ours.length;
 
@@ -108,7 +110,13 @@ async function reconcileSalon(salon, fromDay, toDay, { apply = false, rateMs = 3
       stale.push({ ...o, day });
       if (onStale) onStale(o, day);
       if (apply) {
-        await db.query(`DELETE FROM revenue_operations WHERE id=$1`, [o.id]);
+        const removed = await withTransaction(async client => {
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`finance-external:${salon.id}`]);
+          return client.query(`DELETE FROM revenue_operations r WHERE r.id=$1 AND r.salon_id=$2
+            AND NOT EXISTS (SELECT 1 FROM finance_external_operations x
+              WHERE x.salon_id=r.salon_id AND x.yclients_operation_id=r.yclients_operation_id) RETURNING r.id`, [o.id,salon.id]);
+        });
+        if (!removed.rowCount) continue;
         await finOps.safely('revenue-reconcile-delete', () => finOps.cancelRevenueOp(salon.id, o.yclients_operation_id));
         deleted++;
         logger.info(`salon=${salon.id} ${day}: удалена зависшая op_id=${o.yclients_operation_id} (${o.category}, ${o.amount} ₽)`);

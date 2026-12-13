@@ -88,7 +88,7 @@ function jrTools(record, card = false) {
   const ids = { 'Списание расходников': card && record ? 'jrConsumablesOpen' : null, 'История изменений': live ? 'jrHistoryOpen' : null,
     'Расширенные поля': card ? 'jrExtraOpen' : null,
     'Повторение записи': card && record && !record.deleted ? 'jrRebook' : null };
-  return `<div class="jr-tools">${[['ЕГИСЗ','egisz'],['Текущий прием','plus'],['Расширенные поля','list'],['Повторение записи','repeat'],['Уведомления о визите','bell'],['Списание расходников','box'],['История изменений','receipt'],['Лист назначения','receipt']]
+  return `<div class="jr-tools">${[['ЕГИСЗ','egisz'],['Текущий прием','plus'],['Расширенные поля','list'],['Повторение записи','repeat'],['Уведомления о визите','bell'],['Списание расходников','box'],['История изменений','receipt']]
     .map(([title, icon]) => jrTile(title, icon, ids[title])).join('')}</div>${live ? '<div id="jrHistory" class="jr-history-box" hidden></div>' : ''}`;
 }
 function jrPhoneHtml(r) {
@@ -111,8 +111,8 @@ function jrClientPanel(record, creating = false, editable = false) {
     : `<div class="jr-client-head"><div class="jr-client-identity">${editable && record && jrCanOpenClientCard()
       ? `<button type="button" class="jr-client-link" id="jrClientLink" title="Открыть карточку клиента"><span id="jrClientName">${name}</span></button>`
       : `<h3 id="jrClientName">${name}</h3>`}</div><div class="jr-client-acts">${editable && record && jrCanOpenClientCard() ? `<button type="button" class="jr-icon-btn" id="jrClientIcon" title="Карточка клиента" aria-label="Карточка клиента">${jrIcon('user')}</button>` : ''}<button type="button" class="jr-icon-btn jr-placeholder" disabled title="Другие действия — скоро появятся в журнале" aria-label="Другие действия">${jrIcon('dots')}</button></div></div>${editable ? jrPhoneHtml(record) : ''}`}
-    <div class="jr-client-tools">${[['Планы лечения','folder'],['Медкарта','medcard'],['История посещений','clock'],['Лояльность','loyalty'],['Счета клиента','wallet']].map(([title, icon]) => {
-      const live = !creating && editable && record && { 'Планы лечения': 'jrTreatmentPlansOpen', 'Медкарта': 'jrMedicalCardOpen', 'История посещений': 'jrVisitsOpen', 'Лояльность': 'jrLoyaltyOpen', 'Счета клиента': 'jrClientAccountsOpen' }[title];
+    <div class="jr-client-tools">${[['Лист назначения','file'],['Медкарта','medcard'],['История посещений','clock'],['Лояльность','loyalty'],['Счета клиента','wallet']].map(([title, icon]) => {
+      const live = !creating && editable && record && { 'Лист назначения': 'jrPrescriptionsOpen', 'Медкарта': 'jrMedicalCardOpen', 'История посещений': 'jrVisitsOpen', 'Лояльность': 'jrLoyaltyOpen', 'Счета клиента': 'jrClientAccountsOpen' }[title];
       return jrTile(title, icon, live || null);
     }).join('')}</div>
     <label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя</label>
@@ -325,7 +325,8 @@ function jrRenderRecord(r) {
     if (!r.deleted && jrEl('jrRebook')) jrEl('jrRebook').onclick = () => jrRebook(r);
     if (jrEl('jrVisitsOpen')) jrEl('jrVisitsOpen').onclick = () => jrOpenVisits(r);
     if (jrEl('jrLoyaltyOpen')) jrEl('jrLoyaltyOpen').onclick = () => jrOpenLoyalty(r);
-    for (const [id, title] of [['jrTreatmentPlansOpen', 'Планы лечения'], ['jrMedicalCardOpen', 'Медкарта'], ['jrClientAccountsOpen', 'Счета клиента']]) {
+    if (jrEl('jrPrescriptionsOpen')) jrEl('jrPrescriptionsOpen').onclick = () => jrOpenPrescriptions(r);
+    for (const [id, title] of [['jrMedicalCardOpen', 'Медкарта'], ['jrClientAccountsOpen', 'Счета клиента']]) {
       if (jrEl(id)) jrEl(id).onclick = () => jrOpenUnavailable(title);
     }
     if (jrEl('jrClientLink')) jrEl('jrClientLink').onclick = () => jrOpenClientCard(r);

@@ -23,23 +23,25 @@
 <script src="js/core/ui-events.js"></script>
 <script src="js/core/dynamic-events.js?v=20261129-payroll"></script>
 <script src="js/core/utils.js?v=2026-11-13fav"></script>
-<script src="js/core/api.js"></script>
+<script src="js/core/api.js?v=20261127-finance-sync"></script>
 <script src="js/core/theme.js?v=2026-11-08p"></script>
-<script src="js/core/auth.js?v=2026-11-24-cashier-workday"></script>
+<script src="js/core/auth.js?v=20261127-finance-sync"></script>
 <script src="js/core/nav.js?v=20261204-sidebar"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=2026-11-16-sidebar"></script>
-<link rel="stylesheet" href="css/journal.css?v=20261130-card-reference">
-<link rel="stylesheet" href="css/base.css?v=2026-08-10-mobile">
+<link rel="stylesheet" href="css/journal.css?v=20261202-mobile-status">
+<link rel="stylesheet" href="css/base.css?v=20261201-mobile-journal">
 <link rel="stylesheet" href="css/features.css?v=2026-11-13p">
+<link rel="stylesheet" href="css/messaging-health.css?v=20261129">
 <link rel="stylesheet" href="css/ivory-brass.css?v=2026-11-08p">
 <link rel="stylesheet" href="css/sidebar.css?v=2026-11-16-sidebar">
 <link rel="stylesheet" href="css/sidebar-calendar.css?v=2026-11-16-sidebar">
 <link rel="stylesheet" href="css/service-catalog.css?v=20261117-mila-prices">
-<link rel="stylesheet" href="css/finance.css?v=2026-11-12fin2">
+<link rel="stylesheet" href="css/finance.css?v=20261127-finance-sync">
+<link rel="stylesheet" href="css/finance-payment.css?v=20261127-finance-sync">
 <link rel="stylesheet" href="css/stock.css?v=20261204-sidebar">
-<link rel="stylesheet" href="css/paper-folders.css?v=2026-11-29-primary">
-<link rel="stylesheet" href="css/messaging-health.css?v=20261129">
+<link rel="stylesheet" href="css/paper-folders.css?v=2026-11-25-primary">
+<link rel="stylesheet" href="css/economics-staff-filter.css?v=20261208-staff-filter">
 </head>
 <body>
 
@@ -187,6 +189,21 @@
       <button class="btn btn-sm tb-logout" style="color:var(--t3);border:1px solid var(--bd)" data-static-onclick="s15">Выйти</button>
     </div>
   </div>
+
+  <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Быстрая навигация">
+    <button type="button" class="mobile-nav-item" data-mobile-nav="journal" aria-label="Журнал записи">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/><path d="M8 14h1m6 0h1m-8 4h1m6 0h1"/></svg><span>Журнал</span>
+    </button>
+    <button type="button" class="mobile-nav-item" data-mobile-nav="clients" aria-label="Клиенты">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M6 21v-3a6 6 0 0 1 12 0v3M5 5a3 3 0 0 0 0 6m14-6a3 3 0 0 1 0 6M2 19v-2a4 4 0 0 1 3-4m17 6v-2a4 4 0 0 0-3-4"/></svg><span>Клиенты</span>
+    </button>
+    <button type="button" class="mobile-nav-item" data-mobile-nav="chat" aria-label="Сообщения">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H3l2.5-5A8.5 8.5 0 1 1 21 11.5Z"/></svg><span>Сообщения</span>
+    </button>
+    <button type="button" class="mobile-nav-item" id="mobileNavMore" data-mobile-nav="more" aria-label="Все разделы" aria-controls="mnavDrawer" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg><span>Еще</span>
+    </button>
+  </nav>
 
   <!-- ═══ MOBILE DRAWER ═══ -->
   <div class="mnav-ov" id="mnavOv" data-static-onclick="s16"></div>
@@ -473,11 +490,11 @@
       <dialog id="svcModal" class="svc-modal"><h2 id="svcModalTitle"></h2><form id="svcForm"><div id="svcModalBody" class="svc-form"></div><p id="svcError" class="svc-error" role="alert"></p><div class="svc-toolbar"><button type="button" class="btn btn-sec" data-static-onclick="s52">Закрыть</button><button type="submit" id="svcSave" class="btn btn-pri">Сохранить</button></div></form></dialog>
     </div>
     <div class="page" id="page-journal">
-      <div class="jr-toolbar">
+      <div class="jr-toolbar jr-toolbar-main">
         <button class="btn btn-sec jr-today" data-static-onclick="s53">Сегодня</button>
         <span class="jr-date-nav" role="group" aria-label="Навигация по датам">
-          <button class="btn btn-sec" data-static-onclick="s54" aria-label="Предыдущий день">‹</button>
-          <button class="btn btn-sec" data-static-onclick="s55" aria-label="Следующий день">›</button>
+          <button class="btn btn-sec jr-date-arrow" data-static-onclick="s54" aria-label="Предыдущий день">‹</button>
+          <button class="btn btn-sec jr-date-arrow" data-static-onclick="s55" aria-label="Следующий день">›</button>
           <button class="jr-date-label" id="jrMonthBtn" type="button" data-static-onclick="s56" aria-label="Выбрать дату"><span id="jrDateLabel"></span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg></button>
         </span>
         <input id="jrDate" type="date" aria-label="Дата журнала" data-static-onchange="s57" tabindex="-1">
@@ -2450,7 +2467,32 @@
         <button class="tab" id="ecoTabBtn-equipment" data-static-onclick="s297">🔬 Аппараты</button>
         <button class="tab" id="ecoTabBtn-settings" data-static-onclick="s298">⚙️ Настройки</button>
       </div>
-      <div id="ecoTab-services"><p class="eco-kpi-sub">Справочник услуг, цены и специалисты — в <a href="#service-catalog">настройках услуг</a>. Здесь показаны расчёты по состоявшимся визитам за выбранный период.</p><div id="ecoSummary" class="eco-summary"></div><div id="ecoWarnings"></div><div id="ecoServices" class="empty">Загрузка…</div><div id="ecoDetail"></div></div>
+      <div id="ecoTab-services">
+        <p class="eco-kpi-sub">Справочник услуг, цены и специалисты — в <a href="#service-catalog">настройках услуг</a>. Здесь показаны расчёты по состоявшимся визитам за выбранный период.</p>
+        <div class="eco-staff-filter" id="ecoStaffFilter">
+          <span id="ecoStaffFilterLabel">Сотрудники</span>
+          <button type="button" class="btn btn-sm btn-sec" id="ecoStaffFilterButton" aria-labelledby="ecoStaffFilterLabel ecoStaffFilterButton" aria-controls="ecoStaffFilterPanel" aria-expanded="false" disabled>Все сотрудники</button>
+          <div class="card eco-staff-filter-panel" id="ecoStaffFilterPanel" hidden>
+            <label class="fl" for="ecoStaffSearch">Поиск по имени</label>
+            <input id="ecoStaffSearch" type="search" autocomplete="off">
+            <div class="eco-staff-options" id="ecoStaffOptions" role="group" aria-label="Сотрудники отчёта"></div>
+            <div class="eco-kpi-sub" id="ecoStaffFilterStatus" role="status"></div>
+            <div class="eco-actions">
+              <button type="button" class="btn btn-sm btn-pri" id="ecoStaffApply" disabled>Применить</button>
+              <button type="button" class="btn btn-sm btn-sec" id="ecoStaffReset">Сбросить</button>
+            </div>
+          </div>
+        </div>
+        <div id="ecoSummary" class="eco-summary"></div>
+        <section id="ecoSalonContext" class="card eco-salon-context" aria-label="По всему салону" hidden></section>
+        <div id="ecoWarnings"></div>
+        <details id="ecoStaffBreakdown" class="card eco-staff-breakdown" hidden>
+          <summary>По сотрудникам</summary>
+          <div id="ecoByStaff"></div>
+        </details>
+        <div id="ecoServices" class="empty">Загрузка…</div>
+        <div id="ecoDetail"></div>
+      </div>
       <div id="ecoTab-goods" style="display:none"><div id="ecoGoods" class="empty">Загрузка…</div></div>
       <div id="ecoTab-tech-cards" style="display:none"><div id="ecoTechCards" class="empty">Загрузка…</div></div>
       <div id="ecoTab-pay" style="display:none"><div id="ecoPay" class="empty">Загрузка…</div></div>
@@ -2492,7 +2534,7 @@
 </div><!-- /app -->
 
 <!-- HOME CARE FORM OVERLAY -->
-<div class="hc-form-ov" id="hcFormOv" data-static-onclick="s299">
+<div class="hc-form-ov" id="hcFormOv" role="dialog" aria-labelledby="hcFormTitle" data-static-onclick="s299">
   <div class="hc-form-box" id="hcFormBox">
     <!-- Шапка в стиле документа -->
     <div class="hc-form-header" id="hcFormHeader">
@@ -2506,7 +2548,7 @@
       <div class="hc-form-title-row" id="hcFormTitle">Домашний уход</div>
       <div class="hc-form-divider" id="hcFormDivider"></div>
     </div>
-    <button class="mc" data-static-onclick="s300" style="position:absolute;top:16px;right:16px">✕</button>
+    <button class="mc" data-static-onclick="s300" aria-label="Закрыть назначение" style="position:absolute;top:16px;right:16px">✕</button>
 
     <!-- Client selector -->
     <div class="hc-client-input-wrap">
@@ -2647,7 +2689,7 @@
 </div>
 
 <!-- CATALOG PICKER -->
-<div class="hc-picker-ov" id="hcPickerOv" data-static-onclick="s326">
+<div class="hc-picker-ov" id="hcPickerOv" role="dialog" aria-labelledby="hcPickerTitle" data-static-onclick="s326">
   <div class="hc-picker-box">
     <div class="hc-picker-hdr">
       <div id="hcPickerTitle" style="font-weight:700;font-size:14px;flex:1">Выберите</div>
@@ -2743,14 +2785,15 @@
 
 <script src="js/core/index-inline.js?v=2026-11-16-csp"></script>
 <script src="js/pages/staff.js?v=2026-06-11a"></script>
-<script src="js/pages/home-care.js?v=2026-11-13p"></script>
+<script src="js/pages/home-care.js?v=20261127-journal"></script>
 <script src="js/pages/segments.js"></script>
 <script src="js/pages/service-catalog.js?v=20261118-collapsed"></script>
-<script src="js/pages/journal.js?v=2026-11-24-journal-roles"></script>
-<script src="js/pages/journal-toolbar.js?v=2026-11-24-journal-roles"></script>
-<script src="js/pages/journal-grid.js?v=2026-11-24-journal-roles"></script>
+<script src="js/pages/journal.js?v=20261201-mobile-journal"></script>
+<script src="js/pages/journal-toolbar.js?v=20261201-mobile-journal"></script>
+<script src="js/pages/journal-grid.js?v=20261201-mobile-journal"></script>
 <script src="js/pages/journal-staff-menu.js?v=2026-11-24-journal-roles"></script>
 <script src="js/pages/journal-card.js?v=20261130-card-reference"></script>
+<script src="js/pages/journal-prescriptions.js?v=20261127-journal"></script>
 <script src="js/pages/journal-forms.js?v=2026-11-24-journal-roles"></script>
 <script src="js/pages/journal-payment.js?v=20261115-inline-goods"></script>
 <script src="js/pages/journal-dispatch.js?v=2026-11-24-journal-roles"></script>
@@ -2772,8 +2815,8 @@
 <script src="js/pages/patient-portfolio.js?v=2026-06-01e"></script>
 <script src="js/pages/staff-dashboard.js?v=2026-11-08p"></script>
 <script src="js/pages/users.js"></script>
-<script src="js/pages/clients.js?v=2026-11-24-paper-folders"></script>
-<script src="js/pages/workday.js?v=2026-11-29-primary"></script>
+<script src="js/pages/clients.js?v=2026-11-24-folders3000"></script>
+<script src="js/pages/workday.js?v=2026-11-25-primary"></script>
 <script src="js/pages/dashboard.js?v=2026-11-06f"></script>
 <script src="js/pages/dashboard-messengers.js?v=2026-10-04-verdicts1"></script>
 <script src="js/pages/dashboard-verdicts.js?v=2026-11-06c"></script>
@@ -2800,9 +2843,10 @@
 <script src="js/pages/stock-refs.js?v=20261204-sidebar"></script>
 <script src="js/pages/stock-labels.js?v=20261204-sidebar"></script>
 <div id="stockPrintArea" aria-hidden="true"></div>
-<script src="js/pages/economics-table.js?v=20261129-payroll"></script>
-<script src="js/pages/economics.js?v=20261129-payroll"></script>
-<script src="js/pages/finance.js?v=2026-11-12fin3"></script>
+<script src="js/pages/economics-table.js?v=20261208-staff-filter"></script>
+<script src="js/pages/economics.js?v=20261208-staff-filter"></script>
+<script src="js/pages/finance.js?v=20261127-finance-sync"></script>
+<script src="js/pages/finance-payment.js?v=20261127-finance-sync"></script>
 <script src="js/pages/medical-cert.js?v=2026-06-19"></script>
 <script src="js/pages/cert-requests.js?v=2026-06-19b"></script>
 <script src="js/pages/edocs-helpers.js?v=2026-11-08p"></script>

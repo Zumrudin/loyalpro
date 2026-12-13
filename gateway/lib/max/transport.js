@@ -1,6 +1,6 @@
 'use strict';
 // ============================================================
-// MaxTransport — WebSocket веб-протокола MAX: JSON-кадры {ver, cmd, seq, opcode, payload}.
+// MaxTransport — бинарный WebSocket MAX; codec сохраняет форму кадров клиента.
 // cmd 0 — наш запрос (и push сервера), 1 — ответ, 3 — ошибка (payload.error/message).
 // Ответ сопоставляется запросу по паре opcode:seq; push (cmd 0 от сервера)
 // отдаётся событием 'push', квитируется ack() — cmd 1 с тем же opcode/seq.
@@ -18,6 +18,7 @@
 // ============================================================
 const { EventEmitter } = require('events');
 const { PROTOCOL_VERSION, CMD, Op, DEFAULT_WS_URL, WEB_ORIGIN, HEADER_USER_AGENT } = require('./protocol');
+const { encodeFrame, decodeFrame, MAX_FRAME_BYTES } = require('./codec');
 
 class MaxServerError extends Error {
   constructor(opcode, payload) {
@@ -61,7 +62,7 @@ class MaxTransport extends EventEmitter {
   connect() {
     this.lastPingAckAt = null;
     return new Promise((resolve, reject) => {
-      const ws = new this.WebSocket(this.url, { headers: this.headers, handshakeTimeout: this.handshakeTimeoutMs });
+      const ws = new this.WebSocket(this.url, { headers: this.headers, handshakeTimeout: this.handshakeTimeoutMs, maxPayload: MAX_FRAME_BYTES });
       this.ws = ws;
       const onOpen = () => { ws.off('error', onErr); this.isOpen = true; this.startPing(); this.emit('open'); resolve(); };
       const onErr = (e) => { ws.off('open', onOpen); reject(e); };
@@ -75,9 +76,14 @@ class MaxTransport extends EventEmitter {
 
   request(opcode, payload) {
     if (!this.ws || !this.isOpen) return Promise.reject(closedError(opcode, false));
+    // MAX uses a signed 16-bit sequence. Reconnect before exhausting it, as web.max.ru does.
+    if (this.seq > 32767) { this.dropDead(); return Promise.reject(closedError(opcode, false)); }
     const seq = this.seq++;
     const frame = { ver: PROTOCOL_VERSION, cmd: CMD.REQUEST, seq, opcode };
     if (payload !== undefined) frame.payload = payload;   // GET_QR идёт без payload — как web.max.ru
+    let data;
+    try { data = encodeFrame(frame); }
+    catch (_) { return Promise.reject(Object.assign(new Error('не удалось закодировать кадр MAX'), { code: 'encode_error', opcode, sent: false })); }
     return new Promise((resolve, reject) => {
       const key = `${opcode}:${seq}`;
       const timer = setTimeout(() => {
@@ -85,9 +91,8 @@ class MaxTransport extends EventEmitter {
         reject(Object.assign(new Error(`MAX op ${opcode}: нет ответа ${this.requestTimeoutMs} мс`), { code: 'timeout', opcode }));
       }, this.requestTimeoutMs);
       this.pending.set(key, { resolve, reject, timer, opcode });
-      this.ws.send(JSON.stringify(frame), (err) => {
-        if (err) { clearTimeout(timer); this.pending.delete(key); reject(err); }
-      });
+      const fail = (err) => { if (err) { clearTimeout(timer); this.pending.delete(key); reject(err); } };
+      try { this.ws.send(data, fail); } catch (err) { fail(err); }
     });
   }
 
@@ -99,16 +104,18 @@ class MaxTransport extends EventEmitter {
 
   sendRaw(frame) {
     if (!this.ws || !this.isOpen) return;
-    try { this.ws.send(JSON.stringify({ ver: PROTOCOL_VERSION, ...frame }), () => {}); }
+    try { this.ws.send(encodeFrame({ ver: PROTOCOL_VERSION, ...frame }), () => {}); }
     catch (e) { this.raise(e); }
   }
 
   onMessage(data) {
     let frame;
-    try { frame = JSON.parse(String(data)); }
-    catch (e) { this.raise(new Error(`битый кадр MAX: ${e.message}`)); return; }
+    try { frame = decodeFrame(data); }
+    catch (_) { this.raise(new Error('битый бинарный кадр MAX')); this.dropDead(); return; }
     if (!frame || typeof frame !== 'object') return;
     this.emit('raw', frame);
+    if (frame.cmd === CMD.REQUEST && frame.opcode === Op.PING) { this.ack(frame); return; }
+    if (frame.cmd === CMD.REQUEST && frame.opcode === 3) { this.dropDead(); return; }
     if (frame.cmd === CMD.RESPONSE || frame.cmd === CMD.ERROR) {
       const key = `${frame.opcode}:${frame.seq}`;
       const p = this.pending.get(key);

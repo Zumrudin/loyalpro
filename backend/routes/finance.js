@@ -9,6 +9,7 @@ const { db } = require('../db');
 const { isCalendarDate } = require('../utils/period');
 const { KINDS, METHODS, STATUSES } = require('../services/finance-ops');
 const bonusLedger = require('../services/bonus-ledger');
+const read = require('../services/finance-read');
 const { createLogger } = require('../logger');
 const logger = createLogger('FinanceAPI');
 
@@ -45,6 +46,10 @@ function posInt(v, label) {
   return Number(s);
 }
 const likeEscape = s => s.replace(/[\\%_]/g, c => '\\' + c);
+const articles = () => require('../services/finance-manual').ARTICLES;
+const LEGACY_ARTICLES = { visit_payment: 'Оказание услуг', goods_sale: 'Продажа товаров',
+  certificate_sale: 'Продажа сертификатов', abonement_sale: 'Продажа абонементов', deposit: 'Пополнение счета', other_income: 'Прочие доходы', other_expense: 'Прочие расходы' };
+const shortText = (v, label, max = 100) => { const s = one(v, label); if (s.length > max) bad(`Некорректный параметр: ${label}`); return s; };
 
 // Разбор и проверка фильтров. Бросает FinanceQueryError (-> 400).
 function parseFilters(query, { now = new Date() } = {}) {
@@ -72,10 +77,17 @@ function parseFilters(query, { now = new Date() } = {}) {
     if (!/^\d{1,9}$/.test(s)) bad('Некорректный параметр: offset');
     offset = Number(s);
   }
+  const articleId = shortText(q.articleId, 'articleId');
+  if (articleId && !articles().some(a => a.id === articleId)) bad('Некорректная статья платежа.');
+  const cancellation = one(q.cancellation, 'cancellation') || 'all';
+  if (!['all', 'active', 'cancelled'].includes(cancellation)) bad('Некорректный фильтр отмены.');
   return {
     from, to, kind: enumList(q.kind, KINDS, 'kind'), method: enumList(q.method, METHODS, 'method'),
     status: enumList(q.status, STATUSES, 'status'), clientId: posInt(q.clientId, 'clientId'),
-    account, q: search, limit, offset,
+    account, q: search, limit, offset, articleId, cancellation,
+    documentNumber: shortText(q.documentNumber, 'documentNumber'), clientSearch: shortText(q.clientSearch, 'clientSearch'),
+    counterpartyId: posInt(q.counterpartyId, 'counterpartyId'), staffId: posInt(q.staffId, 'staffId'),
+    goodId: posInt(q.goodId, 'goodId'), serviceId: posInt(q.serviceId, 'serviceId'),
   };
 }
 
@@ -83,11 +95,41 @@ function parseFilters(query, { now = new Date() } = {}) {
 function buildWhere(salonId, f) {
   const params = [salonId, f.from, f.to];
   const w = ['f.salon_id=$1', 'f.op_date BETWEEN $2::date AND $3::date'];
+  // Keep historical audit rows in storage, but show the canonical external
+  // operation once. Manual documents and journal operations retain their history.
+  w.push(`NOT EXISTS (SELECT 1 FROM finance_operations canonical
+    JOIN finance_external_operations canonical_source ON canonical_source.id=canonical.external_operation_id
+      AND canonical_source.salon_id=canonical.salon_id
+    WHERE f.status='cancelled' AND f.external_operation_id IS NULL AND f.origin IN ('yclients','backfill')
+      AND canonical.salon_id=f.salon_id AND canonical.id<>f.id
+      AND canonical_source.yclients_operation_id=f.yclients_operation_id)`);
+
   const add = v => { params.push(v); return '$' + params.length; };
   if (f.kind) w.push(`f.kind = ANY(${add(f.kind)}::text[])`);
   if (f.method) w.push(`f.method = ANY(${add(f.method)}::text[])`);
   if (f.status) w.push(`f.status = ANY(${add(f.status)}::text[])`);
   if (f.clientId) w.push(`f.client_id=${add(f.clientId)}`);
+  if (f.cancellation === 'active') w.push("f.status<>'cancelled'");
+  if (f.cancellation === 'cancelled') w.push("f.status='cancelled'");
+  if (f.documentNumber) w.push(`${read.DOCUMENT_SQL} ILIKE ${add('%' + likeEscape(f.documentNumber) + '%')}`);
+  if (f.counterpartyId) w.push(`d.counterparty_id=${add(f.counterpartyId)}`);
+  if (f.staffId) w.push(`st.id=${add(f.staffId)}`);
+  if (f.articleId) {
+    const article = articles().find(a => a.id === f.articleId);
+    const code = add(f.articleId), title = add(article.title);
+    const kinds = Object.keys(LEGACY_ARTICLES).filter(k => LEGACY_ARTICLES[k] === article.title);
+    w.push(`(d.article_code=${code} OR (d.id IS NULL AND (${read.ARTICLE_SOURCE_SQL}=${title} OR
+      (${read.ARTICLE_SOURCE_SQL} IS NULL AND (f.title=${title} OR f.kind=ANY(${add(kinds)}::text[]))))))`);
+  }
+  if (f.goodId) w.push(`EXISTS (SELECT 1 FROM (${read.GOODS_SQL}) goods WHERE goods.id=${add(f.goodId)})`);
+  if (f.serviceId) w.push(`EXISTS (SELECT 1 FROM jsonb_array_elements(${read.SERVICES_SQL}) svc WHERE svc->>'id'=${add(String(f.serviceId))})`);
+  if (f.clientSearch) {
+    const like = add('%' + likeEscape(f.clientSearch) + '%');
+    const parts = [`c.name ILIKE ${like}`, `c.phone ILIKE ${like}`];
+    const digits = f.clientSearch.replace(/\D/g, '');
+    if (digits.length >= 4) parts.push(`regexp_replace(COALESCE(c.phone,''),'\\D','','g') LIKE ${add('%' + digits + '%')}`);
+    w.push('(' + parts.join(' OR ') + ')');
+  }
   if (f.account) {
     if (/^\d{1,15}$/.test(f.account)) w.push(`f.account_id=${add(Number(f.account))}`);
     else w.push(`f.account_title ILIKE ${add('%' + likeEscape(f.account) + '%')}`);
@@ -103,9 +145,7 @@ function buildWhere(salonId, f) {
   return { where: w.join(' AND '), params };
 }
 
-const FROM_SQL = `FROM finance_operations f
-  LEFT JOIN clients c ON c.id=f.client_id AND c.salon_id=f.salon_id
-  LEFT JOIN users u ON u.id=f.user_id`;
+const FROM_SQL = read.FROM_SQL;
 const LIVE = `'queued','sending','confirmed'`;
 const SUMMARY_SQL = `SELECT
   COALESCE(SUM(CASE WHEN f.method<>'bonus' AND f.status='confirmed' AND f.amount>0 THEN f.amount END),0) AS income,
@@ -117,12 +157,13 @@ const SUMMARY_SQL = `SELECT
   ${FROM_SQL}`;
 const ROW_SQL = `SELECT f.id, f.occurred_at, f.op_date, f.kind, f.method, f.amount, f.status, f.origin,
   f.account_id, f.account_title, f.client_id, c.name AS client_name, c.phone AS client_phone,
-  f.yclients_record_id, f.outbox_id, f.user_id, u.name AS user_name, f.title, f.comment
+  f.yclients_record_id, f.outbox_id, f.user_id, u.name AS user_name, f.title, f.comment, ${read.EXTRA_SELECT}
   ${FROM_SQL}`;
 
 const money = v => Math.round((Number(v) || 0) * 100) / 100;
 const dateOnly = v => (v instanceof Date ? v.toLocaleDateString('sv', { timeZone: 'Europe/Moscow' }) : String(v || '').slice(0, 10));
 function mapRow(r) {
+  const article = articles().find(a => r.article_code ? a.id === r.article_code : a.title === (r.article_title || LEGACY_ARTICLES[r.kind]));
   return {
     id: Number(r.id), occurredAt: r.occurred_at, date: dateOnly(r.op_date), kind: r.kind, method: r.method,
     amount: money(r.amount), status: r.status, origin: r.origin,
@@ -132,6 +173,14 @@ function mapRow(r) {
     outboxId: r.outbox_id != null ? Number(r.outbox_id) : null,
     userId: r.user_id != null ? Number(r.user_id) : null, userName: r.user_name || null,
     title: r.title || null, comment: r.comment || null,
+    documentNumber: r.document_number || 'OP-' + r.id,
+    articleId: article?.id || r.article_code || null, articleTitle: article?.title || r.article_title || null,
+    recipientType: r.recipient_type || (r.client_id != null ? 'client' : null),
+    recipientId: r.recipient_id != null ? Number(r.recipient_id) : r.client_id != null ? Number(r.client_id) : null,
+    recipientName: r.recipient_name || r.client_name || null,
+    staffId: r.staff_id != null ? Number(r.staff_id) : null, staffName: r.staff_name || null,
+    items: Array.isArray(r.items) ? r.items.map(i => ({ type: i.type, id: i.id != null && /^\d+$/.test(String(i.id)) ? Number(i.id) : null, title: String(i.title || '') })) : [],
+    balance: null, balanceComplete: false, visitAt: r.visit_at || null,
   };
 }
 function mapSummary(s) {
@@ -154,7 +203,7 @@ const KIND_RU = {
   visit_payment: 'Оплата визита', payment_reversal: 'Отмена оплаты', bonus_redemption: 'Списание бонусов',
   bonus_accrual: 'Начисление бонусов', bonus_adjustment: 'Корректировка бонусов', bonus_opening: 'Входящий остаток бонусов',
   goods_sale: 'Продажа товаров', certificate_sale: 'Продажа сертификата', abonement_sale: 'Продажа абонемента',
-  deposit: 'Депозит', other_income: 'Прочий приход',
+  deposit: 'Депозит', other_income: 'Прочий приход', other_expense: 'Прочий расход', manual_income: 'Ручной приход', manual_expense: 'Ручной расход',
 };
 const METHOD_RU = { cash: 'Наличные', card: 'Карта', bonus: 'Бонусы', other: 'Другое' };
 const STATUS_RU = { queued: 'В очереди', sending: 'Передаётся', confirmed: 'Проведено', cancelled: 'Отменено', failed: 'Ошибка' };
@@ -163,18 +212,21 @@ const ORIGIN_RU = { journal: 'Журнал', yclients: 'YClients', loyalpro: 'Lo
 // Текст из данных клиентов/названий не должен исполняться как формула в Excel.
 function csvCell(v) {
   let s = v == null ? '' : String(v);
-  if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d\s().-]+$/.test(s)) s = "'" + s;
+  if ((/^\s*[=+\-@]/.test(s) || /^[\t\r\n]/.test(s)) && !/^[+-]?\d+(?:[.,]\d+)?$/.test(s)) s = "'" + s;
   return /[";\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 function toCsv(rows) {
-  const head = ['Дата', 'Время', 'Тип', 'Способ', 'Касса', 'Клиент', 'Телефон', 'Визит YClients', 'Сумма', 'Статус', 'Источник', 'Кто', 'Описание'];
+  const head = ['Дата', 'Время', 'Тип', 'Способ', 'Касса', 'Клиент', 'Телефон', 'Визит YClients', 'Сумма', 'Статус', 'Источник', 'Кто', 'Описание',
+    '№ документа', 'Получатель/Плательщик', 'Статья платежа', 'Комментарий', 'Сотрудник', 'Услуга/Товар', 'Остаток в кассе'];
   const lines = [head.map(csvCell).join(';')];
   for (const r of rows) {
     const t = r.occurredAt ? new Date(r.occurredAt) : null;
     const time = t && !Number.isNaN(t.getTime()) ? t.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' }) : '';
     lines.push([r.date, time, KIND_RU[r.kind] || r.kind, METHOD_RU[r.method] || r.method || '', r.accountTitle || '',
       r.clientName || '', r.clientPhone || '', r.yclientsRecordId || '', String(r.amount).replace('.', ','),
-      STATUS_RU[r.status] || r.status, ORIGIN_RU[r.origin] || r.origin, r.userName || '', r.title || ''].map((v, i) => (i === 8 ? String(v) : csvCell(v))).join(';'));
+      STATUS_RU[r.status] || r.status, ORIGIN_RU[r.origin] || r.origin, r.userName || '', r.title || '',
+      r.documentNumber || '', r.recipientName || '', r.articleTitle || '', r.comment || '', r.staffName || '',
+      (r.items || []).map(i => i.title).join(', '), r.balanceComplete ? r.balance : 'Нет данных'].map((v, i) => (i === 8 ? String(v) : csvCell(v))).join(';'));
   }
   return '﻿' + lines.join('\r\n') + '\r\n';
 }
@@ -183,13 +235,14 @@ function toCsv(rows) {
 
 router.use(auth, requireRole('owner', 'admin'));
 router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+router.use(require('./finance-manual'));
 
 const handle = fn => async (req, res) => {
   try { await fn(req, res); }
   catch (e) {
     if (e instanceof FinanceQueryError) return res.status(400).json({ error: e.message });
     if (e && e.code === '42P01') return res.status(503).json({ error: 'Таблица финансовых операций ещё не создана: нужна миграция базы.' });
-    logger.error(`finance api: ${e && e.message}`);
+    logger.error('finance api failed', { code: /^[A-Z0-9_]{1,40}$/.test(e?.code || '') ? e.code : 'UNKNOWN' });
     res.status(500).json({ error: 'Не удалось загрузить финансовые операции.' });
   }
 };
@@ -200,7 +253,8 @@ router.get('/operations', handle(async (req, res) => {
 
 router.get('/operations/export.csv', handle(async (req, res) => {
   const f = { ...parseFilters(req.query), limit: EXPORT_LIMIT, offset: 0 };
-  const { rows } = await list(req.user.salonId, f);
+  const { rows, total } = await list(req.user.salonId, f);
+  if (total > EXPORT_LIMIT) return res.status(422).json({ error: `Для выгрузки выберите не более ${EXPORT_LIMIT} операций. Сократите период или уточните фильтры.`, code: 'export_limit', limit: EXPORT_LIMIT, total });
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="finance-${f.from}_${f.to}.csv"`);
   res.send(toCsv(rows));
@@ -214,10 +268,30 @@ router.get('/accounts', handle(async (req, res) => {
   const map = new Map();
   try {
     const cached = await require('../services/journal/reference-cache').getReference(salonId, 'accounts');
-    for (const a of Array.isArray(cached) ? cached : []) if (a && a.id && a.title) map.set(String(a.title), { id: Number(a.id), title: String(a.title) });
+    for (const a of Array.isArray(cached) ? cached : []) if (a && a.id && a.title) map.set('id:' + String(a.id), { id: Number(a.id), title: String(a.title) });
   } catch (_) { /* справочник необязателен */ }
-  for (const r of seen) if (!map.has(r.account_title)) map.set(r.account_title, { id: r.account_id != null ? Number(r.account_id) : null, title: r.account_title });
+  for (const r of seen) {
+    const key = r.account_id != null ? 'id:' + String(r.account_id) : 'title:' + r.account_title;
+    if (!map.has(key)) map.set(key, { id: r.account_id != null ? Number(r.account_id) : null, title: r.account_title });
+  }
   res.json({ accounts: [...map.values()] });
+}));
+
+// Searchable, bounded local dictionaries. No external calls, no personal
+// contact fields; the operation filter uses these exact local/YC identifiers.
+router.get('/filter-options', handle(async (req, res) => {
+  const q = shortText(req.query?.q, 'q');
+  const params = [req.user.salonId, '%' + likeEscape(q) + '%'];
+  const [staff, goods, services, counterparties] = await Promise.all([
+    db.any(`SELECT id,name FROM staff_members WHERE salon_id=$1 AND name ILIKE $2 ORDER BY name,id LIMIT 501`, params),
+    db.any(`SELECT id,title AS name FROM yclients_goods_catalog WHERE salon_id=$1 AND title ILIKE $2 ORDER BY title,id LIMIT 501`, params),
+    db.any(`SELECT DISTINCT ON (yclients_id) yclients_id AS id,title AS name FROM service_catalog
+      WHERE salon_id=$1 AND yclients_id IS NOT NULL AND title ILIKE $2 ORDER BY yclients_id,title LIMIT 501`, params),
+    db.any(`SELECT id,name FROM finance_counterparties WHERE salon_id=$1 AND name ILIKE $2 ORDER BY name,id LIMIT 501`, params),
+  ]);
+  const map = rows => rows.slice(0, 500).map(r => ({ id: Number(r.id), name: String(r.name || '') }));
+  res.json({ staff: map(staff), goods: map(goods), services: map(services), counterparties: map(counterparties), limit: 500,
+    truncated: { staff: staff.length > 500, goods: goods.length > 500, services: services.length > 500, counterparties: counterparties.length > 500 } });
 }));
 
 // Расхождения баланса бонусов с картой YClients (этап 3). Без флага — пусто, в БД не ходим.

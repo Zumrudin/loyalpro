@@ -29,7 +29,7 @@ async function touchBonus(q, rows) {
 }
 
 const KINDS = ['visit_payment', 'payment_reversal', 'bonus_redemption', 'bonus_accrual', 'bonus_adjustment',
-  'bonus_opening', 'goods_sale', 'certificate_sale', 'abonement_sale', 'deposit', 'other_income'];
+  'bonus_opening', 'goods_sale', 'certificate_sale', 'abonement_sale', 'deposit', 'other_income', 'manual_income', 'manual_expense', 'other_expense'];
 const METHODS = ['cash', 'card', 'bonus', 'other'];
 const STATUSES = ['queued', 'sending', 'confirmed', 'cancelled', 'failed'];
 const ORIGINS = ['journal', 'yclients', 'loyalpro', 'staff', 'backfill', 'opening'];
@@ -269,7 +269,7 @@ async function linkRow(q, id, fields) {
 async function findJournalForRevenue(q, op) {
   if (op.kind !== 'visit_payment' || op.yclients_record_id == null || !op.method || op.method === 'other') return null;
   const r = await q(`SELECT id FROM finance_operations WHERE salon_id=$1 AND origin='journal' AND kind='visit_payment'
-    AND revenue_operation_id IS NULL AND status IN ('sending','confirmed') AND yclients_record_id=$2
+    AND revenue_operation_id IS NULL AND external_operation_id IS NULL AND status IN ('sending','confirmed') AND yclients_record_id=$2
     AND amount=$3 AND method=$4 AND op_date BETWEEN ($5::date - 1) AND ($5::date + 1)
     ORDER BY occurred_at, id LIMIT 1`, [op.salon_id, op.yclients_record_id, op.amount, op.method, op.op_date]);
   return r.rows[0]?.id ?? null;
@@ -303,7 +303,7 @@ async function absorbStandalone(q, row) {
   }
   if (row.kind === 'visit_payment' && row.revenue_operation_id == null && row.yclients_record_id != null && ['cash', 'card'].includes(row.method)) {
     dup = (await q(`SELECT id, revenue_operation_id AS link, yclients_operation_id AS yc FROM finance_operations
-      WHERE salon_id=$1 AND step_op_id IS NULL AND revenue_operation_id IS NOT NULL AND kind='visit_payment'
+      WHERE salon_id=$1 AND step_op_id IS NULL AND revenue_operation_id IS NOT NULL AND kind='visit_payment' AND external_operation_id IS NULL
       AND method=$2 AND amount=$3 AND yclients_record_id=$4 AND id<>$5 AND op_date BETWEEN ($6::date - 1) AND ($6::date + 1)
       ORDER BY occurred_at, id LIMIT 1`,
     [row.salon_id, row.method, row.amount, row.yclients_record_id, row.id, mskDate(row.occurred_at)])).rows[0];
@@ -411,7 +411,8 @@ async function recordRevenueOp(rev, opts = {}) {
   const op = buildRevenueOp(rev, opts);
   if (!op) return null;
   const q = qOf(opts);
-  const known = (await q('SELECT id FROM finance_operations WHERE salon_id=$1 AND revenue_operation_id=$2', [op.salon_id, op.revenue_operation_id])).rows[0];
+  const known = (await q('SELECT id, external_operation_id FROM finance_operations WHERE salon_id=$1 AND revenue_operation_id=$2', [op.salon_id, op.revenue_operation_id])).rows[0];
+  if (known?.external_operation_id != null) return { action: 'unchanged', row: known };
   if (!known) {
     const journalId = await findJournalForRevenue(q, op);
     if (journalId) {
@@ -429,9 +430,9 @@ async function cancelRevenueOp(salonId, yclientsOperationId, opts) {
   const q = qOf(opts);
   const c = await q(`UPDATE finance_operations SET status='cancelled', updated_at=NOW()
     WHERE salon_id=$1 AND yclients_operation_id=$2 AND revenue_operation_id IS NOT NULL AND step_op_id IS NULL
-      AND status<>'cancelled'`, [salonId, yclientsOperationId]);
+      AND external_operation_id IS NULL AND status<>'cancelled'`, [salonId, yclientsOperationId]);
   const u = await q(`UPDATE finance_operations SET revenue_operation_id=NULL, yclients_operation_id=NULL, updated_at=NOW()
-    WHERE salon_id=$1 AND yclients_operation_id=$2 AND step_op_id IS NOT NULL`, [salonId, yclientsOperationId]);
+    WHERE salon_id=$1 AND yclients_operation_id=$2 AND step_op_id IS NOT NULL AND external_operation_id IS NULL`, [salonId, yclientsOperationId]);
   return { cancelled: c.rowCount || 0, unlinked: u.rowCount || 0 };
 }
 
@@ -520,7 +521,7 @@ async function reconcile({ days = 7, salonId = null, now = new Date() } = {}) {
       out.cancelled += await syncCancelledOutbox(s.id);
       // удалённые кассовые операции, чей хук удаления не отработал
       const gone = await db.query(`UPDATE finance_operations f SET status='cancelled', updated_at=NOW()
-        WHERE f.salon_id=$1 AND f.origin IN ('yclients','backfill') AND f.revenue_operation_id IS NOT NULL
+        WHERE f.salon_id=$1 AND f.origin IN ('yclients','backfill') AND f.external_operation_id IS NULL AND f.revenue_operation_id IS NOT NULL
           AND f.status<>'cancelled' AND f.op_date >= ($2::timestamptz AT TIME ZONE 'Europe/Moscow')::date
           AND NOT EXISTS (SELECT 1 FROM revenue_operations r WHERE r.id=f.revenue_operation_id)`, [s.id, since]);
       out.cancelled += gone.rowCount || 0;
@@ -578,3 +579,92 @@ async function cancelByStockDocument(q, salonId, docId) {
     WHERE salon_id=$1 AND stock_document_id=$2`, [salonId, docId]);
 }
 Object.assign(module.exports, { recordStockSalePayment, cancelByStockDocument });
+
+// Caller owns the transaction. Never swallow errors of the primary money write.
+async function recordManualPayment(q, d, title) {
+  const result = await q(`INSERT INTO finance_operations
+    (salon_id,manual_document_id,occurred_at,op_date,kind,method,amount,status,origin,
+     account_id,account_title,client_id,user_id,title,comment)
+    VALUES($1,$2,$3,($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date,$4,$5,$6,'confirmed','staff',
+     $7,$8,$9,$10,$11,$12) RETURNING *`,
+  [d.salon_id,d.id,d.occurred_at,Number(d.amount)<0 ? 'manual_expense' : 'manual_income',d.method,d.amount,
+    d.account_id,d.account_title,d.client_id,d.user_id,title,d.comment]);
+  return result.rows[0];
+}
+module.exports.recordManualPayment = recordManualPayment;
+
+// Caller has locked the salon's external ingest and checked source freshness.
+// This is deliberately separate from generic upsert: authoritative external
+// corrections may change money/date, while journal and bonus writes may not.
+async function reconcileExternalOperation(q, { external, payload, revenue, clientId, occurredAt, fullCancellation = false }) {
+  const salonId = Number(external.salon_id), ycId = Number(external.yclients_operation_id);
+  const externalId = Number(external.id), revenueId = revenue?.id || null;
+  const cancelled = external.status === 'cancelled';
+  const candidates = (await q(`SELECT * FROM finance_operations WHERE salon_id=$1
+    AND (external_operation_id=$2 OR yclients_operation_id=$3 OR ($4::bigint IS NOT NULL AND revenue_operation_id=$4))
+    ORDER BY (external_operation_id=$2) DESC NULLS LAST,(status='confirmed') DESC,id DESC FOR UPDATE`,
+  [salonId,externalId,ycId,revenueId])).rows;
+  if (candidates.some(r => r.method === 'bonus' || r.loyalty_txn_id != null)) return { action: 'ambiguous', reason: 'bonus_identity_conflict' };
+  if (candidates.some(r => r.external_operation_id != null && Number(r.external_operation_id) !== externalId)) return { action: 'ambiguous', reason: 'external_identity_conflict' };
+  const active = candidates.filter(r => r.status !== 'cancelled');
+  if (active.length > 1) return { action: 'ambiguous', reason: 'multiple_active_operations' };
+  // Prefer the stable canonical link, otherwise the one live row, otherwise
+  // only the latest historical cancelled row. Older cancelled history stays.
+  let target = candidates.find(r => Number(r.external_operation_id) === externalId) || active[0] || candidates[0];
+  if (target && (target.manual_document_id != null || target.stock_document_id != null || target.origin === 'staff')) return { action: 'ambiguous', reason: 'local_document_identity_conflict' };
+  if (target && target.origin === 'journal' && !['confirmed', 'cancelled'].includes(target.status)) return { action: 'ambiguous', reason: 'journal_not_confirmed' };
+  if (cancelled && !fullCancellation) {
+    if (target) await q(`UPDATE finance_operations SET external_operation_id=$3,status='cancelled',
+      revenue_operation_id=NULL,updated_at=NOW() WHERE salon_id=$1 AND id=$2`, [salonId,target.id,externalId]);
+    return { action: 'cancelled', ...(target ? { operationId: Number(target.id) } : {}) };
+  }
+  const category = require('./revenue').classifyExpense(payload.expense?.title);
+  const amount = Number(payload.amount);
+  const zeroExpense = amount === 0 && ['Закупка материалов','Закупка товаров','Зарплата персонала',
+    'Комиссия за эквайринг','Налоги и сборы','Прочие расходы','Расходники и Сервис'].includes(payload.expense?.title);
+  const kind = amount < 0 || zeroExpense ? 'other_expense' : revenueKind(category);
+  const method = typeof payload.account?.is_cash === 'boolean' ? revenueMethod(payload.account.is_cash)
+    : payload.account?.type_slug === 'cash' ? 'cash' : payload.account?.type_slug === 'card' ? 'card' : 'other';
+  const recordId = payload.record_id || null, date = mskDate(occurredAt), accountId = payload.account?.id || null;
+  if (!cancelled && !target && kind === 'visit_payment' && recordId) {
+    // A conservative superset of plausible overlaps. Never arbitrarily take
+    // the first identical payment: repeated equal instalments need evidence.
+    const journals = (await q(`SELECT * FROM finance_operations WHERE salon_id=$1 AND origin='journal'
+      AND kind='visit_payment' AND yclients_record_id=$2 AND amount=$3 AND method=$4
+      AND external_operation_id IS NULL AND yclients_operation_id IS NULL AND revenue_operation_id IS NULL
+      AND status IN ('queued','sending','confirmed') AND op_date BETWEEN ($5::date-1) AND ($5::date+1)
+      ORDER BY id FOR UPDATE`, [salonId,recordId,amount,method,date])).rows;
+    if (journals.length) {
+      const only = journals[0];
+      if (journals.length !== 1 || only.status !== 'confirmed' || only.external_operation_id != null
+        || only.yclients_operation_id != null || only.revenue_operation_id != null
+        || Number(only.account_id) !== Number(accountId)
+        || (only.client_id != null && clientId != null && Number(only.client_id) !== Number(clientId))) {
+        return { action: 'ambiguous', reason: 'journal_overlap' };
+      }
+      target = only;
+    }
+  }
+  const fields = {
+    external_operation_id: externalId, yclients_operation_id: ycId,
+    revenue_operation_id: cancelled || revenue?.excluded ? null : revenueId,
+    occurred_at: occurredAt, op_date: date, kind, method, amount, status: cancelled ? 'cancelled' : 'confirmed',
+    account_id: accountId, account_title: payload.account?.title || null,
+    client_id: clientId, yclients_client_id: payload.client?.id || null, yclients_record_id: recordId,
+    title: payload.expense?.title || null, comment: payload.comment || null,
+  };
+  const columns = Object.keys(fields), values = Object.values(fields);
+  if (target) {
+    // A cancelled historical sibling may own a legacy UNIQUE revenue link.
+    // Move that linkage only; keep its cancelled financial history intact.
+    await q(`UPDATE finance_operations SET revenue_operation_id=NULL,updated_at=NOW()
+      WHERE salon_id=$1 AND id<>$2 AND status='cancelled' AND revenue_operation_id=$3`, [salonId,target.id,fields.revenue_operation_id]);
+    await q(`UPDATE finance_operations SET ${columns.map((c,i) => `${c}=$${i+3}`).join(',')},updated_at=NOW()
+      WHERE salon_id=$1 AND id=$2`, [salonId,target.id,...values]);
+    return { action: cancelled ? 'cancelled' : 'updated', operationId: Number(target.id), ...(cancelled ? { created: false } : {}) };
+  }
+  const row = (await q(`INSERT INTO finance_operations(salon_id,origin,${columns.join(',')})
+    VALUES($1,'yclients',${columns.map((_,i) => `$${i+2}`).join(',')}) RETURNING id`, [salonId,...values])).rows[0];
+  return { action: cancelled ? 'cancelled' : 'inserted', operationId: Number(row.id), ...(cancelled ? { created: true } : {}) };
+}
+module.exports.reconcileExternalOperation = reconcileExternalOperation;

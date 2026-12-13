@@ -49,6 +49,7 @@ const ECO_SERVICE_COLS = [
   { key: 'operating_pct', title: '%', fmt: 'pct' },
   { key: 'profit_per_hour', title: '₽/час', fmt: 'money' },
 ];
+const ECO_STAFF_COLS = [{ ...ECO_SERVICE_COLS[0], title: 'Сотрудник' }, ...ECO_SERVICE_COLS.slice(1)];
 function ecoFmt(v, fmt) {
   if (fmt === 'money') return ecoMoney(v);
   if (fmt === 'pct') return ecoPct(v);
@@ -113,17 +114,27 @@ function ecoSortNext(state, key) {
 }
 
 /** Плитки сводки периода: {kpi, title, sub} — строки уже отформатированы, без HTML. */
-function ecoSummaryTiles(s) {
+function ecoSummaryTiles(s, { includeSalonRates = true } = {}) {
   const c = s.coverage || {};
   const bonus = Number(s.bonus_redeemed) > 0 ? ` · бонусов списано ${ecoMoney(s.bonus_redeemed)}` : '';
   return [
     { kpi: ecoMoney(s.revenue), title: 'Выручка', sub: `${ecoNum(s.visits)} визитов · ${ecoNum(s.hours, 0)} ч${bonus}` },
     { kpi: ecoMoney(s.contribution), title: 'Маржинальная прибыль', sub: ecoPct(s.contribution_pct) },
     { kpi: ecoMoney(s.operating_profit), title: 'Операционная прибыль', sub: `${ecoPct(s.operating_pct)} · УСН ≈ ${ecoMoney(s.usn_estimate)}` },
-    { kpi: `${ecoNum(s.rate_minute_fact, 1)} ₽`, title: 'Ставка минуты (факт)',
-      sub: Number(s.rate_minute_capacity) > 0 ? `при полной загрузке ${ecoNum(s.rate_minute_capacity, 1)} ₽ · простой ${ecoMoney(s.idle_cost)}` : 'график сотрудников не загружен' },
+    ...(includeSalonRates ? [{ kpi: `${ecoNum(s.rate_minute_fact, 1)} ₽`, title: 'Ставка минуты (факт)',
+      sub: Number(s.rate_minute_capacity) > 0 ? `при полной загрузке ${ecoNum(s.rate_minute_capacity, 1)} ₽ · простой ${ecoMoney(s.idle_cost)}` : 'график сотрудников не загружен' }] : []),
     { kpi: ecoPct(c.consumables_share), title: 'Визитов со списаниями', sub: `${ecoNum(c.services_without_tech_card)} из ${ecoNum(c.services_total)} услуг без техкарты` },
     { kpi: ecoNum((c.goods_without_price || []).length), title: 'Товаров без цены', sub: `${ecoNum(c.staff_without_pay_rule)} сотрудников без правила оплаты` },
+  ];
+}
+
+function ecoSalonContextTiles(s) {
+  const capacityKnown = Number(s.capacity_minutes) > 0;
+  return [
+    { kpi: `${ecoNum(s.rate_minute_fact, 1)} ₽`, title: 'Ставка минуты (факт)' },
+    { kpi: capacityKnown ? `${ecoNum(s.rate_minute_capacity, 1)} ₽` : '—', title: 'Ставка минуты при полной загрузке',
+      sub: capacityKnown ? `По графику ${ecoNum(s.capacity_minutes / 60, 1)} ч` : 'График сотрудников не загружен' },
+    { kpi: ecoMoney(s.idle_cost), title: 'Стоимость простоя' },
   ];
 }
 

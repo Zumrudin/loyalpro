@@ -8,7 +8,7 @@ const FIN_KIND = {
   visit_payment: 'Оплата визита', payment_reversal: 'Отмена оплаты', bonus_redemption: 'Списание бонусов',
   bonus_accrual: 'Начисление бонусов', bonus_adjustment: 'Корректировка бонусов', bonus_opening: 'Входящий остаток бонусов',
   goods_sale: 'Продажа товаров', certificate_sale: 'Продажа сертификата', abonement_sale: 'Продажа абонемента',
-  deposit: 'Депозит', other_income: 'Прочий приход',
+  deposit: 'Депозит', other_income: 'Прочий приход', other_expense: 'Прочий расход',
 };
 const FIN_METHOD = { cash: 'Наличные', card: 'Карта', bonus: 'Бонусы', other: 'Другое' };
 const FIN_STATUS = {
@@ -17,23 +17,28 @@ const FIN_STATUS = {
 };
 const FIN_STATUS_SHORT = { queued: 'В очереди', sending: 'Передаётся', confirmed: 'Проведено', cancelled: 'Отменено', failed: 'Ошибка' };
 const FIN_ORIGIN = { journal: 'Журнал', yclients: 'YClients', loyalpro: 'LoyalPro', staff: 'Вручную', backfill: 'Перенос истории', opening: 'Входящий остаток' };
-const FIN_PAGE_SIZE = 50;
+const FIN_PAGE_SIZES = [25, 50, 100];
 
-const finState = { built: false, preset: 'month', from: '', to: '', kind: '', method: '', account: '', status: '', q: '',
+
+const finState = { built: false, preset: 'month', from: '', to: '', kind: '', method: '', account: '', status: '', cancellation: 'active', clientSearch: '', q: '',
+  articleId: '', counterpartyId: '', staffId: '', documentNumber: '', goodId: '', serviceId: '', limit: 25,
   clientId: '', clientName: '', offset: 0, total: 0, req: 0, timer: null,
-  disc: null, discOpen: false, discReq: 0 };
+  optionsReq: 0, optionsTimer: null, disc: null, discOpen: false, discReq: 0 };
 
 function finEsc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-const finYmd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-function finPresetRange(p) {
-  const now = new Date();
+const finYmd = d => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(d);
+function finPresetRange(p, now = new Date()) {
   const to = finYmd(now);
   if (p === 'today') return { from: to, to };
-  if (p === 'week') return { from: finYmd(new Date(now.getTime() - 6 * 864e5)), to };
-  return { from: finYmd(new Date(now.getFullYear(), now.getMonth(), 1)), to };   // month
+  if (p === 'week') {
+    const start = new Date(to + 'T12:00:00Z');
+    start.setUTCDate(start.getUTCDate() - 6);
+    return { from: start.toISOString().slice(0, 10), to };
+  }
+  return { from: to.slice(0, 8) + '01', to };
 }
 const finRu = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return m ? `${m[3]}.${m[2]}.${m[1]}` : '—'; };
 const finNum = n => Math.abs(Number(n) || 0).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
@@ -54,51 +59,52 @@ function finBuild() {
   if (!el) return false;
   const opt = (map, all) => `<option value="">${all}</option>` + Object.entries(map).map(([k, v]) => `<option value="${finEsc(k)}">${finEsc(v)}</option>`).join('');
   el.innerHTML = `
-    <div class="bc-head">
-      <div>
-        <div class="bc-head-title">Операции за период</div>
-        <div class="bc-head-sub">Оплаты визитов, бонусы и кассовые операции · <span id="finRangeLbl"></span></div>
-      </div>
-      <button class="btn btn-sec btn-sm" type="button" id="finExport">Скачать CSV</button>
+    <div class="bc-head fin-head">
+      <div><div class="fin-breadcrumb">Финансы</div><h1 class="bc-head-title">Финансовые операции</h1><div class="bc-head-sub" id="finRangeLbl"></div></div>
+      <div class="fin-head-actions"><button class="btn btn-sec btn-sm" type="button" id="finExport">Скачать CSV</button>
+      <button class="btn btn-pri" type="button" id="finNewPayment">＋ Новый платёж</button></div>
     </div>
-    <div class="fin-filters">
-      <div class="pb-btns" id="finPresets">
-        <button type="button" class="pb-btn" data-fp="today">Сегодня</button>
-        <button type="button" class="pb-btn" data-fp="week">Неделя</button>
-        <button type="button" class="pb-btn active" data-fp="month">Месяц</button>
-        <button type="button" class="pb-btn" data-fp="custom">Свой</button>
+    <form class="fin-filter-form" id="finFilterForm">
+      <div class="fin-filters">
+        <label class="fin-date"><span>С</span><input type="date" id="finFrom" required aria-label="С"></label>
+        <label class="fin-date"><span>По</span><input type="date" id="finTo" required aria-label="По"></label>
+        <select id="finMethod" aria-label="Вид платежа">${opt(FIN_METHOD, 'Все виды платежей')}</select>
+        <select id="finCounterparty" aria-label="Контрагент"><option value="">Контрагент не выбран</option></select>
+        <select id="finAccount" aria-label="Касса"><option value="">Выберите кассу</option></select>
+        <select id="finArticle" aria-label="Статья платежа"><option value="">Статья платежа не выбрана</option></select>
+        <select id="finEmployee" aria-label="Сотрудник"><option value="">Сотрудник не выбран</option></select>
+        <select id="finStatus" aria-label="Статус"><option value="active">Не отменённые</option><option value="cancelled">Отменённые</option><option value="all">Все операции</option></select>
+        <input type="search" id="finQ" placeholder="Поиск клиента (имя или телефон)" maxlength="100" aria-label="Поиск клиента">
+        <input type="search" id="finDocument" placeholder="Поиск по номеру документа" maxlength="100" aria-label="Номер документа">
+        <select id="finGoods" aria-label="Товары"><option value="">Выберите товары…</option></select>
+        <select id="finService" aria-label="Услуги"><option value="">Выберите услуги…</option></select>
       </div>
-      <div class="fin-range" id="finRange" style="display:none">
-        <input type="date" id="finFrom" class="pb-date" aria-label="С"><span class="pb-dash">—</span>
-        <input type="date" id="finTo" class="pb-date" aria-label="По">
-        <button type="button" class="btn btn-sm btn-pri" id="finApply">OK</button>
+      <div class="fin-reference-search"><label for="finReferenceSearch">Поиск в справочниках</label><input type="search" id="finReferenceSearch" maxlength="100" placeholder="Сотрудники, товары, услуги, контрагенты"><span id="finReferenceNote" role="status"></span></div>
+      <div class="fin-filter-footer">
+        <label class="fin-page-size"><select id="finPageSize" aria-label="Платежей на странице">${FIN_PAGE_SIZES.map(n => `<option value="${n}">${n}</option>`).join('')}</select> платежей на странице</label>
+        <select id="finKind" aria-label="Тип операции">${opt(FIN_KIND, 'Все типы операций, включая бонусы')}</select>
+        <button type="submit" class="btn btn-sec" id="finApply">Показать</button>
       </div>
-      <select id="finKind" aria-label="Тип">${opt(FIN_KIND, 'Все типы')}</select>
-      <select id="finMethod" aria-label="Способ">${opt(FIN_METHOD, 'Все способы')}</select>
-      <select id="finAccount" aria-label="Касса"><option value="">Все кассы</option></select>
-      <select id="finStatus" aria-label="Статус">${opt(FIN_STATUS, 'Все статусы')}</select>
-      <input type="text" id="finQ" placeholder="Клиент, телефон, № визита" maxlength="100" aria-label="Поиск клиента">
-    </div>
+    </form>
+    <div id="finFound" class="fin-found" aria-live="polite"></div>
     <div class="fin-chip-row" id="finChips"></div>
     <div class="fin-tiles" id="finTiles"></div>
     <div class="fin-disc" id="finDisc" style="display:none"></div>
     <div class="card" style="padding:0"><div class="tw"><table class="fin-table">
-      <thead><tr><th>Дата</th><th>Тип</th><th>Способ</th><th>Касса</th><th>Клиент</th><th>Визит</th><th style="text-align:right">Сумма</th><th>Статус</th><th>Источник</th><th>Кто</th></tr></thead>
-      <tbody id="finBody"><tr><td colspan="10" class="empty">Загрузка…</td></tr></tbody>
+      <thead><tr><th>Дата</th><th>№ док-та</th><th>Получатель/Плательщик</th><th>Назначение</th><th>Касса</th><th>Комментарий</th><th>Автор</th><th style="text-align:right">Сумма</th><th>Остаток в кассе</th><th>Услуга/Товар</th><th>Визит</th></tr></thead>
+      <tbody id="finBody"><tr><td colspan="11" class="empty">Загрузка…</td></tr></tbody>
     </table></div></div>
     <div class="fin-pager" id="finPager"></div>`;
 
-  el.querySelector('#finPresets').addEventListener('click', e => {
-    const b = e.target.closest('[data-fp]');
-    if (b) finSetPreset(b.dataset.fp);
+  el.querySelector('#finFilterForm').addEventListener('submit', e => { e.preventDefault(); finReadFilters(true); });
+  el.querySelector('#finNewPayment').addEventListener('click', () => {
+    if (typeof window.finPaymentOpen === 'function') window.finPaymentOpen();
+    else notify('Форма платежа недоступна. Обновите страницу.', 'err');
   });
-  el.querySelector('#finApply').addEventListener('click', finApplyRange);
-  for (const id of ['finKind', 'finMethod', 'finAccount', 'finStatus']) {
-    el.querySelector('#' + id).addEventListener('change', () => finReadFilters(true));
-  }
-  const q = el.querySelector('#finQ');
-  q.addEventListener('input', () => { clearTimeout(finState.timer); finState.timer = setTimeout(() => finReadFilters(true), 400); });
-  q.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(finState.timer); finReadFilters(true); } });
+  el.querySelector('#finReferenceSearch').addEventListener('input', e => {
+    clearTimeout(finState.optionsTimer);
+    finState.optionsTimer = setTimeout(() => finLoadFilterOptions(e.target.value.trim(), false), 250);
+  });
   el.querySelector('#finExport').addEventListener('click', finExport);
   el.querySelector('#finBody').addEventListener('click', finBodyClick);
   el.querySelector('#finChips').addEventListener('click', e => {
@@ -114,42 +120,23 @@ function finBuild() {
   return true;
 }
 
-function finSetPreset(p) {
-  finState.preset = p;
-  document.querySelectorAll('#finPresets .pb-btn').forEach(b => b.classList.toggle('active', b.dataset.fp === p));
-  const custom = p === 'custom';
-  document.getElementById('finRange').style.display = custom ? '' : 'none';
-  if (custom) {
-    const r = finPresetRange('month');
-    const f = document.getElementById('finFrom'), t = document.getElementById('finTo');
-    if (!f.value) f.value = finState.from || r.from;
-    if (!t.value) t.value = finState.to || r.to;
-    return;
-  }
-  const r = finPresetRange(p);
-  finState.from = r.from; finState.to = r.to; finState.offset = 0;
-  finFetch();
-}
-function finApplyRange() {
-  const f = document.getElementById('finFrom').value, t = document.getElementById('finTo').value;
-  if (!f || !t) { notify('Укажите обе даты периода', 'err'); return; }
-  if (f > t) { notify('Начало периода позже конца', 'err'); return; }
-  if ((Date.parse(t) - Date.parse(f)) / 864e5 + 1 > 366) { notify('Период не больше 366 дней', 'err'); return; }
-  finState.from = f; finState.to = t; finState.offset = 0;
-  finFetch();
-}
 function finReadFilters(reset) {
-  finState.kind = document.getElementById('finKind').value;
-  finState.method = document.getElementById('finMethod').value;
-  finState.account = document.getElementById('finAccount').value;
-  finState.status = document.getElementById('finStatus').value;
-  finState.q = document.getElementById('finQ').value.trim();
+  const from = document.getElementById('finFrom').value, to = document.getElementById('finTo').value;
+  if (!from || !to) { notify('Укажите обе даты периода', 'err'); return; }
+  if (from > to) { notify('Начало периода позже конца', 'err'); return; }
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 + 1 > 366) { notify('Период не больше 366 дней', 'err'); return; }
+  finState.from = from; finState.to = to;
+  const fields = { kind: 'finKind', method: 'finMethod', account: 'finAccount', cancellation: 'finStatus', clientSearch: 'finQ',
+    articleId: 'finArticle', counterpartyId: 'finCounterparty', staffId: 'finEmployee', documentNumber: 'finDocument', goodId: 'finGoods', serviceId: 'finService' };
+  for (const [key, id] of Object.entries(fields)) finState[key] = document.getElementById(id).value.trim();
+  const limit = Number(document.getElementById('finPageSize').value);
+  finState.limit = FIN_PAGE_SIZES.includes(limit) ? limit : 25;
   if (reset) finState.offset = 0;
   finFetch();
 }
 function finQuery(extra) {
   const p = new URLSearchParams({ from: finState.from, to: finState.to });
-  for (const k of ['kind', 'method', 'account', 'status', 'q', 'clientId']) if (finState[k]) p.set(k, finState[k]);
+  for (const k of ['kind', 'method', 'account', 'status', 'q', 'clientId', 'clientSearch', 'cancellation', 'articleId', 'counterpartyId', 'staffId', 'documentNumber', 'goodId', 'serviceId']) if (finState[k]) p.set(k, finState[k]);
   for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
   return p;
 }
@@ -158,7 +145,10 @@ async function loadFinance() {
   if (!finState.built) finState.built = finBuild();
   if (!finState.built) return;
   if (!finState.from) { const r = finPresetRange(finState.preset === 'custom' ? 'month' : finState.preset); finState.from = r.from; finState.to = r.to; }
+  document.getElementById('finFrom').value = finState.from;
+  document.getElementById('finTo').value = finState.to;
   finLoadAccounts();
+  finLoadFilterOptions();
   finLoadDisc();
   finFetch();
 }
@@ -176,22 +166,45 @@ async function finLoadAccounts() {
   } catch (e) { /* фильтр кассы необязателен */ }
 }
 
+async function finLoadFilterOptions(q = '', includeArticles = true) {
+  const request = ++finState.optionsReq;
+  const fill = (id, rows, valueKey = 'id', labelKey = 'name') => {
+    const el = document.getElementById(id);
+    if (!el || !Array.isArray(rows)) return;
+    const current = el.value, first = el.options[0].outerHTML;
+    const selected = current && !rows.some(row => String(row[valueKey]) === current) ? el.selectedOptions[0]?.outerHTML || '' : '';
+    el.innerHTML = first + selected + rows.map(row => `<option value="${finEsc(row[valueKey])}">${finEsc(row[labelKey])}</option>`).join('');
+    el.value = current;
+  };
+  const results = await Promise.allSettled([includeArticles ? api('GET', '/api/finance/references') : Promise.resolve(null), api('GET', '/api/finance/filter-options?' + new URLSearchParams({ q }))]);
+  if (request !== finState.optionsReq) return;
+  if (results[0].status === 'fulfilled' && results[0].value) fill('finArticle', results[0].value.articles, 'id', 'title');
+  if (results[1].status === 'fulfilled') {
+    const data = results[1].value;
+    const truncated = data.truncated === true || Object.values(data.truncated || {}).some(Boolean);
+    document.getElementById('finReferenceNote').textContent = truncated ? 'Показаны первые 500 совпадений. Уточните поиск.' : '';
+    for (const [id, key] of [['finEmployee', 'staff'], ['finGoods', 'goods'], ['finService', 'services'], ['finCounterparty', 'counterparties']]) fill(id, data[key]);
+  }
+  if (results.some(result => result.status === 'rejected')) notify('Не удалось загрузить часть фильтров. Обновите раздел.', 'err');
+}
+
 async function finFetch() {
   const my = ++finState.req;
   const body = document.getElementById('finBody');
   if (!body) return;
   document.getElementById('finRangeLbl').textContent = `${finRu(finState.from)} — ${finRu(finState.to)}`;
   try {
-    const d = await api('GET', '/api/finance/operations?' + finQuery({ limit: FIN_PAGE_SIZE, offset: finState.offset }));
+    const d = await api('GET', '/api/finance/operations?' + finQuery({ limit: finState.limit, offset: finState.offset }));
     if (my !== finState.req) return;   // ответ устаревшего запроса
     finState.total = d.total || 0;
+    document.getElementById('finFound').textContent = `Найдено: ${finState.total}`;
     finRenderTiles(d.summary || {});
     finRenderRows(d.rows || []);
     finRenderPager();
     finRenderChips();
   } catch (e) {
     if (my !== finState.req) return;
-    body.innerHTML = `<tr><td colspan="10" class="empty">${finEsc(e.message || 'Не удалось загрузить')}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="11" class="empty">${finEsc(e.message || 'Не удалось загрузить')}</td></tr>`;
     notify(e.message || 'Не удалось загрузить финансовые операции', 'err');
   }
 }
@@ -199,8 +212,8 @@ async function finFetch() {
 function finRenderTiles(s) {
   const t = (label, val, unit, cls, hint) => `<div class="sc fin-tile" title="${finEsc(hint)}"><div class="sl">${finEsc(label)}</div><div class="sv ${cls}">${finNum(val)}<span class="fin-unit"> ${unit}</span></div></div>`;
   document.getElementById('finTiles').innerHTML =
-    t('Приход', s.income, '₽', 'fin-pos', 'Деньги, проведённые в YClients') +
-    t('Расход / возврат', s.expense, '₽', 'fin-neg', 'Возвраты и отмены оплат деньгами') +
+    t('Приход', s.income, '₽', 'fin-pos', 'Подтверждённые поступления денег') +
+    t('Расход / возврат', s.expense, '₽', 'fin-neg', 'Подтверждённые расходы и возвраты денег') +
     t('Бонусов списано', s.bonusRedeemed, 'Б', '', 'Списание бонусов за вычетом возвратов, включая ещё не отправленное') +
     t('Бонусов начислено', s.bonusAccrued, 'Б', '', 'Кэшбэк, подарки и корректировки, включая ещё не отправленное') +
     `<div class="sc fin-tile" title="Операции журнала, которые ещё не проведены в YClients"><div class="sl">Не отправлено в YClients</div><div class="sv${(s.queued || 0) > 0 ? ' fin-warn' : ''}">${Number(s.queued) || 0}<span class="fin-unit"> оп.</span></div></div>`;
@@ -208,7 +221,7 @@ function finRenderTiles(s) {
 
 function finRenderRows(rows) {
   const body = document.getElementById('finBody');
-  if (!rows.length) { body.innerHTML = '<tr><td colspan="10" class="empty">Операций за период нет</td></tr>'; return; }
+  if (!rows.length) { body.innerHTML = '<tr><td colspan="11" class="empty">Операций за период нет</td></tr>'; return; }
   body.innerHTML = rows.map(r => {
     const visit = r.yclientsRecordId
       ? `<a href="#journal" class="fin-visit" data-rec="${finEsc(r.yclientsRecordId)}" title="Открыть визит в журнале">#${finEsc(r.yclientsRecordId)}</a>`
@@ -216,18 +229,25 @@ function finRenderRows(rows) {
     const client = r.clientId
       ? `<a href="#clients" class="fin-client" data-cid="${finEsc(r.clientId)}" data-cname="${finEsc(r.clientName || '')}"><strong>${finEsc(r.clientName || 'Без имени')}</strong></a><br><span class="fin-sub">${finEsc(r.clientPhone || '')}</span>`
       : '<span class="fin-sub">—</span>';
-    const note = r.title ? `<br><span class="fin-sub">${finEsc(r.title)}</span>` : '';
+    const recipient = r.recipientName ? finEsc(r.recipientName) : client;
+    const detail = `<details class="fin-operation-detail"><summary>${finEsc(FIN_STATUS_SHORT[r.status] || r.status)}</summary><p>${finEsc(FIN_KIND[r.kind] || r.kind)}</p><p>${finEsc(FIN_METHOD[r.method] || r.method || '—')} · ${finEsc(FIN_ORIGIN[r.origin] || r.origin)}</p></details>`;
+    const items = Array.isArray(r.items) && r.items.length ? r.items.map(i => finEsc(i.title || '—')).join('<br>')
+      : r.kind === 'goods_sale' ? '<span class="fin-sub">Название товара недоступно</span>' : '—';
+    const visitDate = r.visitAt ? new Date(r.visitAt) : null;
+    const visitTime = visitDate && !isNaN(visitDate) ? `${finRu(finYmd(visitDate))} ${finTime(r.visitAt)}` : '';
+    const balance = r.balanceComplete && r.balance != null ? `${Number(r.balance) < 0 ? '−' : ''}${finNum(r.balance)} ₽` : '<span class="fin-sub" title="Недостаточно данных для расчёта остатка кассы">Нет данных</span>';
     return `<tr class="fin-row fin-s-${finEsc(r.status)}">
       <td class="fin-card-title" style="white-space:nowrap">${finEsc(finRu(r.date))}<span class="fin-sub"> · ${finEsc(finTime(r.occurredAt))}</span></td>
-      <td data-label="Тип">${finEsc(FIN_KIND[r.kind] || r.kind)}${note}</td>
-      <td data-label="Способ">${finEsc(FIN_METHOD[r.method] || r.method || '—')}</td>
+      <td data-label="№ док-та">${finEsc(r.documentNumber || '—')}</td>
+      <td data-label="Получатель/Плательщик">${recipient}</td>
+      <td data-label="Назначение">${finEsc(r.articleTitle || r.title || FIN_KIND[r.kind] || r.kind)}${detail}</td>
       <td data-label="Касса">${finEsc(r.accountTitle || '—')}</td>
-      <td data-label="Клиент">${client}</td>
-      <td data-label="Визит">${visit}</td>
+      <td data-label="Комментарий">${finEsc(r.comment || '—')}</td>
+      <td data-label="Автор">${finEsc(r.userName || '—')}</td>
       <td data-label="Сумма" class="fin-amt">${finAmount(r)}</td>
-      <td data-label="Статус"><span class="fin-badge fin-st-${finEsc(r.status)}" title="${finEsc(FIN_STATUS[r.status] || r.status)}">${finEsc(FIN_STATUS_SHORT[r.status] || r.status)}</span></td>
-      <td data-label="Источник">${finEsc(FIN_ORIGIN[r.origin] || r.origin)}</td>
-      <td data-label="Кто">${finEsc(r.userName || '—')}</td>
+      <td data-label="Остаток в кассе" class="fin-amt">${balance}</td>
+      <td data-label="Услуга/Товар">${items}</td>
+      <td data-label="Визит">${visit}${visitTime ? `<br><span class="fin-sub">${finEsc(visitTime)}</span>` : ''}</td>
     </tr>`;
   }).join('');
 }
@@ -236,10 +256,10 @@ function finRenderPager() {
   const el = document.getElementById('finPager');
   const total = finState.total, off = finState.offset;
   if (!total) { el.innerHTML = ''; return; }
-  const to = Math.min(total, off + FIN_PAGE_SIZE);
+  const to = Math.min(total, off + finState.limit);
   el.innerHTML = `<span>Операции ${off + 1}–${to} из ${total}</span>
-    <button type="button" class="btn btn-sec" data-fin-off="${off - FIN_PAGE_SIZE}" ${off <= 0 ? 'disabled' : ''}>← Назад</button>
-    <button type="button" class="btn btn-sec" data-fin-off="${off + FIN_PAGE_SIZE}" ${to >= total ? 'disabled' : ''}>Вперёд →</button>`;
+    <button type="button" class="btn btn-sec" data-fin-off="${off - finState.limit}" ${off <= 0 ? 'disabled' : ''}>← Назад</button>
+    <button type="button" class="btn btn-sec" data-fin-off="${off + finState.limit}" ${to >= total ? 'disabled' : ''}>Вперёд →</button>`;
 }
 function finRenderChips() {
   document.getElementById('finChips').innerHTML = finState.clientId

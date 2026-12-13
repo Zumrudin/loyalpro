@@ -1,8 +1,24 @@
 /* Страница «Финансы» (js/pages/finance.js). Цвета — через переменные темы (светлая/тёмная). */
-#page-finance .fin-filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
-#page-finance .fin-filters select{width:auto;min-width:130px;max-width:230px;padding:5px 10px;font-size:12.5px}
-#page-finance .fin-filters input[type=text]{width:210px;padding:5px 10px;font-size:12.5px}
-#page-finance .fin-range{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#page-finance .fin-head{align-items:center;gap:16px;flex-wrap:wrap}
+#page-finance .fin-head h1{margin:6px 0;font-size:28px}
+#page-finance .fin-breadcrumb{font-size:13px;color:var(--t3)}
+#page-finance .fin-head-actions{display:flex;gap:8px;flex-wrap:wrap}
+#page-finance .fin-filter-form{border-block:1px solid var(--bd);padding:20px 0;margin-bottom:12px}
+#page-finance .fin-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 24px}
+#page-finance .fin-filters select,#page-finance .fin-filters input{width:100%;min-width:0;max-width:none;min-height:35px;padding:6px 9px;font-size:13px;background:var(--card);color:var(--t1);border:1px solid var(--bd);border-radius:5px}
+#page-finance .fin-date{display:flex;align-items:center;border:1px solid var(--bd);border-radius:5px;overflow:hidden;background:var(--card)}
+#page-finance .fin-date span{padding:0 12px;font-size:13px;color:var(--t3)}
+#page-finance .fin-date input{border:none;border-left:1px solid var(--bd);border-radius:0}
+#page-finance .fin-filter-footer{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;align-items:center;border-top:1px solid var(--bd);margin-top:16px;padding-top:16px}
+#page-finance .fin-filter-footer select{width:auto;max-width:100%;min-height:32px;background:var(--card);color:var(--t1);border:1px solid var(--bd);border-radius:5px}
+#page-finance .fin-page-size{display:flex;gap:7px;align-items:center;font-size:12px;color:var(--t3)}
+#page-finance .fin-found{text-align:center;color:var(--t3);font-size:13px;margin:12px 0}
+#page-finance .fin-table{min-width:1250px}
+#page-finance .fin-table td{vertical-align:top}
+#page-finance .fin-operation-detail{margin-top:6px;font-size:11px;color:var(--t3)}
+#page-finance .fin-operation-detail summary{cursor:pointer;white-space:nowrap}
+#page-finance .fin-operation-detail p{margin:5px 0}
+@media(max-width:1100px){#page-finance .fin-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}
 #page-finance .fin-chip-row:empty{display:none}
 #page-finance .fin-chip-row{margin-bottom:10px}
 #page-finance .fin-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 10px;border-radius:14px;border:1px solid var(--bd);background:var(--card);font-size:12px;color:var(--t1)}
@@ -31,7 +47,11 @@
 #page-finance .fin-disc-btn{margin-bottom:8px}
 #page-finance .fin-disc-has{border-color:var(--warn);color:var(--warn)}
 @media(max-width:700px){
-  #page-finance .fin-filters select,#page-finance .fin-filters input[type=text]{flex:1 1 140px;max-width:none;font-size:16px}
+  #page-finance .fin-filters{grid-template-columns:minmax(0,1fr)}
+  #page-finance .fin-filters select,#page-finance .fin-filters input{font-size:16px}
+  #page-finance .fin-filter-footer{grid-template-columns:minmax(0,1fr)}
+  #page-finance .fin-table{min-width:0}
+  #page-finance .fin-head h1{font-size:24px}
   #page-finance .fin-tiles{grid-template-columns:repeat(2,1fr);gap:8px}
   #page-finance .tw{overflow:visible}
   #page-finance table,#page-finance thead,#page-finance tbody,#page-finance tbody tr,#page-finance tbody td{display:block;width:auto}
@@ -45,3 +65,12 @@
   #page-finance tbody td.empty::before{content:none}
   #page-finance .fin-badge{max-width:none}
 }
+
+#page-finance .fin-reference-search{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;font-size:12px;color:var(--t3)}
+#page-finance .fin-reference-search input{width:320px;max-width:100%;min-height:32px;background:var(--card);color:var(--t1);border:1px solid var(--bd);border-radius:5px;padding:6px 9px}
+@media(max-width:700px){#page-finance .fin-reference-search input{width:100%;font-size:16px}}
+
+/* This page supplies its own heading, including the payment view. */
+body[data-page="finance"] .pg-hero{display:none!important}
+
+html[data-theme="dark"]:not([data-skin="ivory"]) #page-finance{--t3:#9ba6b2;color-scheme:dark}

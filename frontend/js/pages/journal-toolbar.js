@@ -12,7 +12,77 @@ function jrToolbarSync() {
   const date = new Date(input.value + 'T12:00:00Z');
   const parts = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', weekday: 'long', timeZone: 'UTC' }).formatToParts(date);
   const value = key => parts.find(part => part.type === key)?.value || '';
-  label.textContent = `${value('day')} ${value('month')}, ${value('weekday')}`;
+  const mobile = typeof jrIsMobile === 'function' && jrIsMobile();
+  label.textContent = `${value('day')} ${value('month')}${mobile ? '' : `, ${value('weekday')}`}`;
+  const allStaff = document.getElementById('jrStaffFilter')?.querySelector?.('option[value=""]');
+  if (allStaff) allStaff.textContent = mobile ? 'Все' : 'Все сотрудники';
+  jrMobileWeekRender(input.value, mobile);
+  jrMobileStockSync(mobile);
+}
+function jrMobileStockAllowed() {
+  return typeof jrCanUseStock === 'function' && jrCanUseStock() &&
+    typeof _navAllowed === 'function' && _navAllowed('stock') && typeof stockSaleOpen === 'function';
+}
+function jrMobileStockSync(mobile) {
+  let button = document.getElementById('jrMobileStock');
+  const allowed = mobile && jrMobileStockAllowed();
+  if (!allowed) { if (button) button.hidden = true; return; }
+  if (!button) {
+    button = document.createElement('button');
+    button.id = 'jrMobileStock';
+    button.className = 'jr-mobile-stock';
+    button.type = 'button';
+    button.setAttribute('aria-label', 'Продажа товара');
+    button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 8 2-5m8 5-2-5M4 8h16l-2 12H6L4 8Z"/><circle cx="18" cy="18" r="4"/><path d="M18 16v4m-2-2h4"/></svg>';
+    button.onclick = async () => {
+      if (button.disabled || !jrMobileStockAllowed()) return;
+      jrToolbarPopupClose(false);
+      button.disabled = true;
+      try {
+        await stockSaleOpen();
+        if (!document.getElementById('stockSaleModal')?.open) notify('Не удалось открыть продажу. Попробуйте ещё раз.', 'err');
+      } catch (_) {
+        notify('Не удалось открыть продажу. Попробуйте ещё раз.', 'err');
+      } finally {
+        button.disabled = false;
+        button.hidden = !jrIsMobile() || !jrMobileStockAllowed();
+      }
+    };
+    document.getElementById('page-journal')?.appendChild(button);
+  }
+  button.hidden = false;
+}
+// Calendar dates stay in UTC; a device's local timezone must not move a day.
+function jrMobileWeekRender(selected, mobile) {
+  let strip = document.getElementById('jrMobileWeek');
+  if (!mobile) { if (strip) strip.hidden = true; return; }
+  if (!strip) {
+    strip = document.createElement('nav');
+    strip.id = 'jrMobileWeek';
+    strip.className = 'jr-mobile-week';
+    strip.setAttribute('aria-label', 'Дни недели');
+    document.getElementById('page-journal')?.appendChild(strip);
+  }
+  strip.hidden = false;
+  const monday = new Date(selected + 'T12:00:00Z');
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const labels = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
+  strip.innerHTML = labels.map((label, index) => {
+    const date = new Date(monday);
+    date.setUTCDate(monday.getUTCDate() + index);
+    const key = date.toISOString().slice(0, 10);
+    const current = key === selected;
+    const fullDate = date.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+    return `<button type="button" class="jr-mobile-day${current ? ' is-selected' : ''}${index > 4 ? ' is-weekend' : ''}" data-jr-date="${key}" aria-label="${fullDate}"${current ? ' aria-current="date"' : ''}><span>${label}</span><b>${date.getUTCDate()}</b></button>`;
+  }).join('');
+  strip.querySelectorAll('[data-jr-date]').forEach(button => {
+    button.onclick = () => {
+      if (button.dataset.jrDate === document.getElementById('jrDate').value) return;
+      jrToolbarPopupClose(false);
+      document.getElementById('jrDate').value = button.dataset.jrDate;
+      loadJournal();
+    };
+  });
 }
 function jrToolbarStep(value) {
   const step = Number(value);
@@ -37,6 +107,7 @@ function jrToolbarPopupClose(restoreFocus = false) {
   document.querySelectorAll('.jr-toolbar [aria-expanded="true"]').forEach(button => button.setAttribute('aria-expanded', 'false'));
   const button = journal.toolbarPopupButton;
   journal.toolbarPopupButton = null;
+  journal.toolbarPopupId = null;
   if (restoreFocus) button?.focus?.();
 }
 function jrToolbarPopupToggle(kind, button) {
@@ -57,6 +128,7 @@ function jrToolbarPopupToggle(kind, button) {
     if (box.left < 0) popup.style.left = '8px';
   }
   journal.toolbarPopupButton = button;
+  journal.toolbarPopupId = popup.id;
   button?.setAttribute('aria-expanded', 'true');
   popup.querySelector('input,button')?.focus();
 }
@@ -69,6 +141,37 @@ function jrToolbarStatusRender(popup) {
   if (!(journal.statusFilter instanceof Set)) journal.statusFilter = new Set([0, 1, -1, 2]);
   popup.innerHTML = `<strong>Статусы</strong>${JR_TOOLBAR_STATUS_OPTIONS.map(([value, label]) => `<label><input type="checkbox" data-jr-status value="${value}" ${journal.statusFilter.has(value) ? 'checked' : ''}>${label}</label>`).join('')}`;
   popup.querySelectorAll('[data-jr-status]').forEach(input => { input.onchange = jrToolbarStatuses; });
+  if (typeof jrIsMobile === 'function' && jrIsMobile()) jrToolbarMobileTools(popup);
+}
+function jrToolbarMobileTools(popup) {
+  const actions = [
+    ['jrScaleBtn', 'Масштаб'], ['jrMoreBtn', 'Поиск и другие действия'],
+    ['jrSummaryBtn', 'Сводка за день'], ['jrScheduleAdd', 'Добавить сотрудника'],
+    ['jrScheduleChanges', 'Изменения графика'], ['jrDispatch', 'Отправить в YClients'],
+    ['jrReview', 'Сверить незавершённые операции'],
+  ];
+  const visible = actions.filter(([id]) => {
+    const button = document.getElementById(id);
+    return button && !button.hidden && !button.disabled;
+  });
+  popup.insertAdjacentHTML('beforeend', `<div class="jr-mobile-tools">${visible.map(([id, title]) => `<button type="button" class="btn btn-sec" data-jr-tool="${id}">${title}</button>`).join('')}</div>`);
+  popup.querySelectorAll('[data-jr-tool]').forEach(proxy => {
+    proxy.onclick = event => {
+      event.stopPropagation();
+      const original = document.getElementById(proxy.dataset.jrTool);
+      if (!original || original.hidden || original.disabled) return;
+      jrToolbarPopupClose(false);
+      original.click();
+      if (journal.toolbarPopupButton === original) {
+        const sliders = document.getElementById('jrStatusBtn');
+        original.setAttribute('aria-expanded', 'false');
+        journal.toolbarPopupButton = sliders;
+        sliders?.setAttribute('aria-expanded', 'true');
+        const current = document.getElementById(journal.toolbarPopupId);
+        if (!current?.querySelector('input,button')) sliders?.focus?.();
+      }
+    };
+  });
 }
 function jrSummaryRender(data) {
   const popup = document.getElementById('jrSummaryPopup'), total = document.getElementById('jrSummaryTotal');
@@ -132,7 +235,7 @@ function jrToolbarInit() {
   if (typeof document.addEventListener !== 'function') return;
   document.addEventListener('click', event => {
     const button = journal.toolbarPopupButton;
-    const popup = button && document.getElementById(button.getAttribute('aria-controls'));
+    const popup = button && document.getElementById(journal.toolbarPopupId || button.getAttribute('aria-controls'));
     if (button && !button.contains(event.target) && !popup?.contains(event.target)) jrToolbarPopupClose(false);
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape') jrToolbarPopupClose(true); });

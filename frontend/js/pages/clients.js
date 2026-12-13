@@ -339,8 +339,8 @@ function cdPaperFolderHtml(id, folder) {
     ${f.archived && f.number ? '<button type="button" class="btn btn-sec btn-sm" id="cdPaperReturn">Убрать подготовленный пакет</button>' : ''}
     ${f.archived && f.archivedAt ? '<div class="wd-sub">В архиве с ' + esc(new Date(f.archivedAt).toLocaleDateString('ru', { timeZone: 'Europe/Moscow' })) + '</div>' : ''}
     ${!f.archived && !f.number ? `<details><summary>Зарегистрировать существующую бумажную папку</summary>
-      <label for="cdPaperNumber">Номер уже используемой папки (1–2000)</label>
-      <input type="number" min="1" max="2000" step="1" id="cdPaperNumber">
+      <label for="cdPaperNumber">Номер уже используемой папки (1–3000)</label>
+      <input type="number" min="1" max="3000" step="1" id="cdPaperNumber">
       <button type="button" class="btn btn-sec btn-sm" id="cdPaperNumberSave">Сохранить номер</button></details>` : ''}`;
 }
 
@@ -376,8 +376,8 @@ async function cdSetPaperArchive(id, checkbox) {
 async function cdRegisterPaperNumber(id, button) {
   const input = document.getElementById('cdPaperNumber');
   const number = Number(input && input.value);
-  if (!Number.isInteger(number) || number < 1 || number > 2000) {
-    notify('Укажите номер папки от 1 до 2000', 'err');
+  if (!Number.isInteger(number) || number < 1 || number > 3000) {
+    notify('Укажите номер папки от 1 до 3000', 'err');
     return;
   }
   button.disabled = true;

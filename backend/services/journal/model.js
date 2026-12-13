@@ -1,4 +1,5 @@
 'use strict';
+const { buildClientFio } = require('../../utils/client-name');
 const crypto = require('crypto');
 const pricing = require('./pricing');
 const config = require('../../config');
@@ -92,7 +93,7 @@ function normalizeRecord(r, opts = {}) {
     id: Number(r.id), staffId: Number(r.staff_id || r.staff?.id),
     staffName: String(r.staff?.name || 'Сотрудник'), date: at?.date, time: at?.time,
     duration: Number(r.seance_length) / 60 || 0,
-    clientName: String(r.client?.name || 'Без имени'),
+    clientName: r._clientDisplayName || buildClientFio(r.client, 'Без имени'),
     services: (Array.isArray(r.services) ? r.services : []).map(s => ({ id: Number(s.id), title: String(s.title || ''), cost: Number(s.cost) || 0, quantity: Number(s.amount) || 1, unitPrice: Number(s.cost_per_unit ?? (Number(s.first_cost ?? s.cost) / (Number(s.amount) || 1))) || 0 })),
     attendance: Number(r.attendance) || 0, deleted: !!r.deleted,
     paid: Number(r.paid_full) === 1 || Number(r.paid_amount) > 0,

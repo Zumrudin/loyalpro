@@ -4,6 +4,7 @@
 const { pool, db } = require('../db');
 const { ycGet, ycPost, ycGetClientCards, ycGetClientCardsStrict, ycAccrueCard } = require('./yclients');
 const { buildClientFio } = require('../utils/client-name');
+const { refreshNameFromRecord } = require('./yclients-client-identity');
 const { createLogger } = require('../logger');
 const logger = createLogger('Sync');
 const { recordRevenueOperation } = require('./revenue');
@@ -700,6 +701,11 @@ async function processRecordEvent(payload, salon, settings) {
     client = await db.oneOrNone('SELECT * FROM clients WHERE salon_id=$1 AND yclients_client_id=$2', [salon.id, clientYcId]);
   }
 
+  if (client && status !== 'delete' && !data.deleted) {
+    try { client = await refreshNameFromRecord(salon, client, data.client); }
+    catch (_) { logger.warn(`client identity refresh failed salon=${salon.id}`); }
+  }
+
   let record = await db.oneOrNone('SELECT * FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salon.id, ycRecordId]);
   const previousClientId = record?.client_id;
   if (!record) {
@@ -936,10 +942,10 @@ async function withRecordLock(ycRecordId, fn) {
   }
 }
 
-async function processFinancesOperation(payload, salon) {
+async function processFinancesOperation(payload, salon, { skipRevenueMirror = false } = {}) {
   // Revenue recording: runs for ALL events (including deposits that have no record_id).
   // Wrapped in catch so a revenue write failure never breaks cashback processing.
-  await recordRevenueOperation(payload, salon, 'webhook').catch(e =>
+  if (!skipRevenueMirror) await recordRevenueOperation(payload, salon, 'webhook').catch(e =>
     logger.warn(`recordRevenueOperation failed: ${e.message}`)
   );
 

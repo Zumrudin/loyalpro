@@ -95,6 +95,7 @@ const { evaluateRule, getServiceCategoryMap } = require('./rules');
 const { renderTemplate, buildRenderCtx } = require('./render');
 const salonNames = require('../../utils/salon-names');
 const journalPrefs = require('../journal/record-prefs');
+const { hasServiceOptOut, SERVICE_OPT_OUT_REASON } = require('./service-opt-out');
 
 const log = createLogger('NotifyEnroll');
 
@@ -378,6 +379,11 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
 
   if (!isActiveMode(cfg)) return;
 
+  // A late create must not erase a prohibition added by a more recent update.
+  const serviceOptOut = hasServiceOptOut(snap.services)
+    || (ev.isLateCreate(prev, snap) && hasServiceOptOut(prev.services));
+  if (serviceOptOut) await cancelPending(salonId, snap.recordId, SERVICE_OPT_OUT_REASON);
+
   // Журнал: «не уведомлять клиента» действует на все типы правил по этой записи; флаг могли поставить
   // уже после того, как напоминание встало в очередь — гасим и его. Проверка best-effort (сбой → уведомляем).
   const journalOptOut = await journalPrefs.optOutForEvent(salonId, snap.recordId, snap.apiId);
@@ -414,7 +420,7 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
   // ставим как раньше.
   const visitEnd = snap.visitAt != null ? snap.visitAt + snap.seanceLength * 1000 : null;
   const visitStale = visitEnd != null && now - visitEnd > AFTER_VISIT_MAX_AGE_MS;
-  const baseSkipReason = journalOptOut ? JOURNAL_OPT_OUT_REASON : !snap.phone ? 'нет телефона клиента'
+  const baseSkipReason = serviceOptOut ? SERVICE_OPT_OUT_REASON : journalOptOut ? JOURNAL_OPT_OUT_REASON : !snap.phone ? 'нет телефона клиента'
     : (client && client.is_blacklisted ? 'клиент в чёрном списке' : null);
 
   /**
@@ -508,7 +514,7 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
 async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = false } = {}) {
   const salonId = salon.id;
   const list = Array.isArray(records) ? records : [];
-  const skipped = { past: 0, cancelled: 0, confirmed: 0, noPhone: 0, blacklisted: 0, noRule: 0, tooSoon: 0 };
+  const skipped = { past: 0, cancelled: 0, confirmed: 0, noPhone: 0, blacklisted: 0, noRule: 0, tooSoon: 0, serviceOptOut: 0 };
   const out = { scanned: list.length, eligible: 0, queued: 0, rules: 0, skipped };
   const cfg = await settingsSvc.getSettings(salonId);
   const rules = await db.any(
@@ -536,6 +542,12 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
     // Состояние — для ВСЕХ будущих живых записей, и для тех, кому напоминание не положено: перенос такой записи
     // обязан распознаться вебхуком. Строка уже есть — не трогаем (см. шапку).
     if (!dryRun) await saveState(salonId, snap, { onlyIfAbsent: true });
+    // Existing state may be newer than the backfill snapshot. Respect either prohibition.
+    const current = await loadState(salonId, snap.recordId);
+    if (hasServiceOptOut(snap.services) || hasServiceOptOut(current?.services)) {
+      skipped.serviceOptOut += 1;
+      continue;
+    }
     if (snap.attendance === 2) { skipped.confirmed += 1; continue; }
     if (!snap.phone) { skipped.noPhone += 1; continue; }
 

@@ -40,6 +40,16 @@ const optInt = (v) => {
 };
 function parsePeriodDays(from, to) { return Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1; }
 
+function parseStaffIds(value) {
+  if (value === undefined || value === '') return { value: [] };
+  if (typeof value !== 'string' || value.length > 2000) return { error: 'staff_ids — список id через запятую (до 100)' };
+  const parts = value.split(',');
+  if (parts.length > 100 || parts.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+    return { error: 'staff_ids — до 100 целых положительных id через запятую' };
+  }
+  return { value: [...new Set(parts.map(Number))].sort((a, b) => a - b) };
+}
+
 // Период — общий помощник с дашбордом (utils/period.js): from/to или
 // period=today|day|week|month|quarter|N. Мусор бросает PeriodError → 400.
 function resolvePeriod(req) { return resolvePeriodShared((req && req.query) || {}); }
@@ -188,19 +198,22 @@ router.use(auth, requireRole('owner', 'admin'));
 // ── отчёт ──
 router.get('/services', async (req, res) => {
   const p = periodOr400(req, res); if (!p) return;
+  const staff = parseStaffIds(req.query.staff_ids); if (staff.error) return res.status(400).json({ error: staff.error });
   try {
     const salon = await salonOr404(req, res); if (!salon) return;
-    const r = await report.buildReport(salon, p.from, p.to);
-    res.json({ from: p.from, to: p.to, services: r.byService, byServiceStaff: r.byServiceStaff, summary: r.summary, settings: r.settings });
+    const r = await report.buildReport(salon, p.from, p.to, { staffIds: staff.value, includeStaffOptions: true });
+    res.json({ from: p.from, to: p.to, services: r.byService, byServiceStaff: r.byServiceStaff, summary: r.summary, settings: r.settings,
+      staffIds: staff.value, byStaff: r.byStaff, staffOptions: r.staffOptions, salonContext: r.salonContext });
   } catch (e) { fail(res, 'services')(e); }
 });
 router.get('/services/:serviceId(\\d+)', async (req, res) => {
   const p = periodOr400(req, res); if (!p) return;
+  const staff = parseStaffIds(req.query.staff_ids); if (staff.error) return res.status(400).json({ error: staff.error });
   try {
     const salon = await salonOr404(req, res); if (!salon) return;
-    const d = await report.serviceDetail(salon, idParam(req.params.serviceId), p.from, p.to);
+    const d = await report.serviceDetail(salon, idParam(req.params.serviceId), p.from, p.to, { staffIds: staff.value });
     if (!d) return res.status(404).json({ error: 'Услуга без визитов в периоде' });
-    res.json({ from: p.from, to: p.to, ...d });
+    res.json({ from: p.from, to: p.to, ...d, staffIds: staff.value });
   } catch (e) { fail(res, 'service detail')(e); }
 });
 router.get('/coverage', async (req, res) => {
@@ -499,6 +512,7 @@ module.exports.parseSettings = parseSettings;
 module.exports.parsePriceBody = parsePriceBody;
 module.exports.parseManualCard = parseManualCard;
 module.exports.parsePeriodDays = parsePeriodDays;
+module.exports.parseStaffIds = parseStaffIds;
 module.exports.resolvePeriod = resolvePeriod;
 module.exports.parseFixedCost = parseFixedCost;
 module.exports.parseEquipment = parseEquipment;

@@ -14,8 +14,17 @@ const logger = require('../../logger').createLogger('JournalSources');
 const OPEN_OUTBOX_SQL = `SELECT * FROM journal_outbox WHERE salon_id=$1
   AND (status IN ('queued','running','failed') OR (status='done' AND updated_at > NOW()-interval '5 minutes'))
   ORDER BY id`;
-const RECORDS_SQL = `SELECT raw_payload FROM records WHERE salon_id=$1
-  AND visit_date BETWEEN $2::date AND $3::date AND status<>'deleted'`;
+const RECORD_SELECT = `SELECT r.raw_payload, c.name AS client_display_name FROM records r
+  LEFT JOIN clients c ON c.salon_id=r.salon_id AND c.yclients_client_id=r.yclients_client_id
+  WHERE r.salon_id=$1`;
+const RECORDS_SQL = `${RECORD_SELECT}
+  AND r.visit_date BETWEEN $2::date AND $3::date AND r.status<>'deleted'`;
+
+// Display metadata only: preserve the upstream client and record revisions.
+function withClientDisplayName(row) {
+  if (!row?.raw_payload) return null;
+  return { ...row.raw_payload, _clientDisplayName: row.client_display_name || null };
+}
 
 function live(salon) {
   const cid = salon.yclients_company_id;
@@ -62,7 +71,7 @@ function local(salon) {
     },
     async records(from, to) {
       const [rows, pendingRows] = await Promise.all([db.any(RECORDS_SQL, [salon.id, from, to]), outbox()]);
-      const list = rows.map(r => r.raw_payload).filter(r => r && !r.deleted);
+      const list = rows.map(withClientDisplayName).filter(r => r && !r.deleted);
       return overlay.applyOverlay(list, pendingRows);
     },
   };
@@ -81,4 +90,4 @@ async function forSalon(salon) {
   return local(salon);
 }
 
-module.exports = { live, local, forSalon, openOutbox, OPEN_OUTBOX_SQL, RECORDS_SQL };
+module.exports = { live, local, forSalon, openOutbox, OPEN_OUTBOX_SQL, RECORDS_SQL, RECORD_SELECT, withClientDisplayName };

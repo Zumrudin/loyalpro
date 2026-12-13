@@ -22,17 +22,38 @@ const TXN_COLS = [
  * Защита от порядка: вебхук и ночная сверка приходят в произвольном порядке, и
  * старый снимок не должен перетирать новый. Колонки перезаписываются, только если
  * входящий last_change_date >= сохранённого (NULL с любой стороны — как раньше,
- * перезапись). delete ставит deleted_at ВСЕГДА. Признака удаления в строке API
+ * перезапись). delete сохраняет метку даже для ещё неизвестной строки; на конфликте
+ * меняет только даты удаления/изменения, сохраняя бизнес-поля;
+ * явно устаревшая дата изменения отклоняется. Признака удаления в строке API
  * /storages/transactions нет (проверено по raw на деве 19.10.2026: ключи
  * amount…unit, ни deleted, ни status), поэтому сверка удалений не видит —
  * только вебхук goods_operations_* status=delete.
  * @param {number} salonId
- * @param {object} row — результат goods-events.parseTransaction
+ * @param {object} row — результат goods-events.parseGoodsOperation/parseTransaction
  * @param {{status:'create'|'update'|'delete', source:'webhook'|'reconcile'|'backfill', deletedAt?:string}} opts
  */
 async function upsertGoodsTransaction(salonId, row, opts) {
   const { status, source } = opts;
-  const deletedAt = status === 'delete' ? (opts.deletedAt || null) : null;
+  if (status === 'delete') {
+    const result = await db.query(`INSERT INTO goods_transactions
+      (salon_id, yclients_txn_id, amount, deleted_at, last_change_date, source, raw)
+      VALUES ($1, $2, 0, COALESCE($4::timestamptz, $3::timestamptz, NOW()), $3::timestamptz, $5, '{"_tombstone":true}'::jsonb)
+      ON CONFLICT (salon_id, yclients_txn_id) DO UPDATE SET
+        deleted_at = COALESCE(goods_transactions.deleted_at, EXCLUDED.deleted_at),
+        last_change_date = COALESCE(EXCLUDED.last_change_date, goods_transactions.last_change_date), updated_at = NOW()
+      WHERE EXCLUDED.last_change_date IS NULL OR goods_transactions.last_change_date IS NULL
+        OR EXCLUDED.last_change_date >= goods_transactions.last_change_date
+      RETURNING yclients_txn_id, ${TXN_COLS.join(', ')}, deleted_at`,
+    [salonId, row.yclients_txn_id, row.last_change_date || null, opts.deletedAt || null, source]);
+    const stored = result.rows[0] || null;
+    // An older delete has no side effects. An unknown ID persists as a deleted marker
+    // so a delayed create cannot resurrect it without a newer change timestamp.
+    if (stored && config.STOCK_LEDGER !== 'false') await safely('stock ingest', () =>
+      require('../stock/ledger').ingestMirrored(salonId, stored, { status: 'delete', source, deletedAt: stored.deleted_at }),
+    'движение склада не записано');
+    return { deleted: !!stored, row: stored };
+  }
+  const deletedAt = null;
   const vals = TXN_COLS.map(c => (c === 'raw' ? JSON.stringify(row.raw || {}) : (row[c] === undefined ? null : row[c])));
   const params = [salonId, row.yclients_txn_id, ...vals, source, deletedAt];
   const colList = TXN_COLS.join(', ');
@@ -41,15 +62,13 @@ async function upsertGoodsTransaction(salonId, row, opts) {
   const nDel = TXN_COLS.length + 4;
   const T = 'goods_transactions';
   const fresh = `(EXCLUDED.last_change_date IS NULL OR ${T}.last_change_date IS NULL OR EXCLUDED.last_change_date >= ${T}.last_change_date)`;
-  const sets = [...TXN_COLS, 'source'].map(c => `${c} = CASE WHEN ${fresh} THEN EXCLUDED.${c} ELSE ${T}.${c} END`).join(',\n      ');
-  const delSet = status === 'delete'
-    ? `COALESCE($${nDel}::timestamptz, NOW())`
-    : `CASE WHEN ${T}.deleted_at IS NULL THEN NULL
+  const sets = [...TXN_COLS, 'source'].map(c => `${c} = CASE ${c === 'last_change_date' ? `WHEN ${T}.deleted_at IS NOT NULL AND EXCLUDED.last_change_date IS NULL THEN ${T}.last_change_date ` : ''}WHEN ${fresh} THEN EXCLUDED.${c} ELSE ${T}.${c} END`).join(',\n      ');
+  const delSet = `CASE WHEN ${T}.deleted_at IS NULL THEN NULL
         WHEN EXCLUDED.last_change_date > GREATEST(${T}.deleted_at, ${T}.last_change_date) THEN NULL
         ELSE ${T}.deleted_at END`;
   const sql = `
     INSERT INTO goods_transactions (salon_id, yclients_txn_id, ${colList}, source, deleted_at)
-    VALUES ($1, $2, ${placeholders}, $${nSrc}, ${status === 'delete' ? `COALESCE($${nDel}::timestamptz, NOW())` : `$${nDel}::timestamptz`})
+    VALUES ($1, $2, ${placeholders}, $${nSrc}, $${nDel}::timestamptz)
     ON CONFLICT (salon_id, yclients_txn_id) DO UPDATE SET
       ${sets},
       updated_at = NOW(),
@@ -63,7 +82,7 @@ async function upsertGoodsTransaction(salonId, row, opts) {
     if (!stored) return null;
     return require('../stock/ledger').ingestMirrored(salonId, stored, { status: stored.deleted_at ? 'delete' : 'update', source, deletedAt: stored.deleted_at });
   }, 'движение склада не записано');
-  return { deleted: status === 'delete' };
+  return { deleted: false };
 }
 
 /** Цена последнего поступления товара → yclients_goods_catalog.last_receipt_price/at. */

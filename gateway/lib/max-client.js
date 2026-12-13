@@ -33,6 +33,7 @@ const fs = require('fs');
 const path = require('path');
 const mapper = require('./max-mapper');
 const { normalizePhone } = require('./mapper');
+const contactDiagnostics = require('./max-contact-diagnostics');
 const { MAX_MEDIA_BYTES, publicFileName } = require('./media');
 const { sniffImageMime } = require('./max/media');
 const { FILE: SESSION_FILE } = require('./max/session');
@@ -117,6 +118,8 @@ class MaxClient {
     this.sms = null;                 // {token, phone} после AUTH_REQUEST
     this.passwordTrackId = null;     // trackId вызова пароля 2FA
     this.chats = new Map();          // chatId → снимок чата (type, title, participants)
+    this.contactLookups = new Map();
+    this.contactInflight = new Map();
     this.contacts = new Map();       // userId → {id, phone, name}
     this.ownSends = new Map();       // message.id → {deliveryId, ts}
     this.chatQueues = new Map();
@@ -327,7 +330,11 @@ class MaxClient {
 
   cacheContact(id, info) {
     const max = this.d.contactsCacheMax || CONTACTS_CACHE_MAX;
-    if (!this.contacts.has(id)) while (this.contacts.size >= max) this.contacts.delete(this.contacts.keys().next().value);
+    if (!this.contacts.has(id)) while (this.contacts.size >= max) {
+      const oldest = this.contacts.keys().next().value;
+      this.contacts.delete(oldest);
+      this.contactLookups.delete(oldest);
+    }
     this.contacts.set(id, info);
   }
 
@@ -488,12 +495,16 @@ class MaxClient {
     // Контакты LOGIN — одной пачкой: при первом входе их сотни, запрос на каждый
     // на каждом рестарте шлюза был бы лишней нагрузкой на БД.
     const pairs = [];
+    const contactCounts = { total: 0, withPhone: 0 };
     for (const c of (r && r.contacts) || []) {
+      contactCounts.total++;
+      if (contactDiagnostics.phoneState(c) === 'present') contactCounts.withPhone++;
       const prevPhone = c && c.id !== undefined && c.id !== null ? (this.contacts.get(Number(c.id)) || {}).phone : undefined;
       const info = this.rememberContactInfo(c, { persist: false });
       if (info && info.phone && info.phone !== prevPhone && info.id !== this.ownerId) pairs.push({ phone: info.phone, userId: String(info.id) });
     }
     if (pairs.length) this.repoWrite('rememberContacts', [this.id, pairs]);
+    this.log.info('max_contacts LOGIN ' + JSON.stringify(contactCounts));
     this.connected = true;
     this.lastLoginAckAt = this.d.now();
     this.setConnectionState('connected');
@@ -601,7 +612,10 @@ class MaxClient {
       }
       case Op.NOTIF_PROFILE: {
         const c = p.profile && p.profile.contact;
-        if (c) this.rememberContactInfo(c);
+        if (c) {
+          this.rememberContactInfo(c);
+          this.log.info(contactDiagnostics.event(this.id, c.id, 'NOTIF_PROFILE', 'contact_received', c));
+        }
         return;
       }
       default:
@@ -685,6 +699,13 @@ class MaxClient {
       if (peerId === this.ownerId) return;                 // чат с собой
     }
     const peer = peerId !== null ? await this.resolveContact(peerId) : null;
+    if (peerId !== null) {
+      // Correlate a webhook with its lookup using a process-local pseudonym;
+      // this describes resolved metadata, not raw MAX privacy settings.
+      this.log.info(contactDiagnostics.event(this.id, peerId,
+        outgoing ? 'outgoing_resolved' : 'incoming_resolved',
+        peer?.phone ? 'phone_available' : 'phone_unavailable', peer));
+    }
     const content = given || mapper.contentOf(message) || { type: 'unsupported', text: '', media: null };
     let fileUrl = null;
     if (content.media && !group) {
@@ -698,28 +719,43 @@ class MaxClient {
     await this.d.webhook.sendSafe(body);
   }
 
-  // Кэш → CONTACT_INFO (один раз на id) → gateway_contacts (номер, когда MAX его скрыл).
+  // Missing phone is retryable; failures and genuine empty responses have
+  // separate cooldowns. Coalesce concurrent calls for the same account/peer.
   async resolveContact(userId) {
     const id = Number(userId);
-    const hit = this.contacts.get(id);
-    if (hit && hit.phone) return hit;
-    let info = hit || null;
-    if (!info && this.transport && this.connected) {
+    if (this.contactInflight.has(id)) return this.contactInflight.get(id);
+    const pending = this.resolveContactOnce(id);
+    this.contactInflight.set(id, pending);
+    try { return await pending; }
+    finally { this.contactInflight.delete(id); }
+  }
+
+  async resolveContactOnce(id) {
+    let info = this.contacts.get(id) || { id, phone: null, name: null };
+    if (info.phone) return info;
+    // Read the persistent mapping even during a cooldown: an approved recovery
+    // must become visible without restarting the gateway.
+    let storedPhone = null;
+    try { storedPhone = await this.d.repo.phoneByUserId(this.id, String(id)); }
+    catch (_) { this.log.warn('max_contact mapping_read_failed'); }
+    const state = this.contactLookups.get(id);
+    if (this.transport && this.connected && (!state || this.d.now() >= state.nextAt)) {
+      let outcome = 'request_error';
       try {
         const r = await this.transport.request(Op.CONTACT_INFO, { contactIds: [id] });
         const c = r && Array.isArray(r.contacts) ? r.contacts.find(x => x && Number(x.id) === id) : null;
-        if (c) {
-          info = this.rememberContactInfo(c);
-          this.diagOnce('contact-info', `CONTACT_INFO: номер собеседника ${info.phone ? 'виден' : 'скрыт приватностью'} (первый ответ, id ${id})`);
-        }
-      } catch (e) { this.log.warn(`CONTACT_INFO(${id}): ${e.message}`); }
+        outcome = c ? 'contact_received' : Array.isArray(r?.contacts) ? 'contact_missing' : 'response_invalid';
+        if (c) info = this.rememberContactInfo(c) || info;
+        this.log.info(contactDiagnostics.event(this.id, id, 'CONTACT_INFO', outcome, c));
+      } catch (e) {
+        this.log.warn(contactDiagnostics.event(this.id, id, 'CONTACT_INFO', 'request_error', null, e));
+      }
+      this.contactLookups.set(id, { nextAt: this.d.now()
+        + (['request_error', 'response_invalid'].includes(outcome) ? 30000 : 300000) });
     }
-    if (!info) info = { id, phone: null, name: null };
-    if (!info.phone) {
-      try {
-        const p = await this.d.repo.phoneByUserId(this.id, String(id));
-        if (p) info = { ...info, phone: p };
-      } catch (e) { this.log.warn(`phoneByUserId(${id}): ${e.message}`); }
+    if (!info.phone && storedPhone) {
+      info = { ...info, phone: storedPhone };
+      this.log.info(contactDiagnostics.event(this.id, id, 'confirmed_mapping', 'resolved', null));
     }
     this.cacheContact(id, info);
     return info;
@@ -825,7 +861,7 @@ class MaxClient {
         // номер. Номер скрыт приватностью — доверяем id, как это делал Chatpush.
         const c = await this.resolveContact(n);
         if (c && c.phone && c.phone !== p) {
-          this.log.warn(`max_user_id ${n}: номер контакта ${c.phone} не совпадает с номером диалога ${p} — отправляем по номеру`);
+          this.log.warn(contactDiagnostics.event(this.id, n, 'send', 'phone_conflict', null));
           return this.resolveByPhone(p);
         }
         if (!c?.phone) {

@@ -43,6 +43,7 @@ const settingsSvc = require('./settings');
 const { lastConversation } = require('./rules');
 const { buildCascade, recipientFor } = require('./cascade');
 const { applyQuietHours } = require('./events');
+const { hasServiceOptOut, SERVICE_OPT_OUT_REASON } = require('./service-opt-out');
 const pendingReplies = require('../agent/pending-replies');
 const authorship = require('../outgoing-authorship');
 const { persistWhatsappOutgoing } = require('../chat-persist');
@@ -214,9 +215,10 @@ async function staleReason(job) {
   if (!rule.is_enabled) return 'правило выключено';
 
   const st = await db.oneOrNone(
-    'SELECT visit_datetime, attendance, deleted FROM notification_record_state WHERE salon_id=$1 AND yclients_record_id=$2',
+    'SELECT visit_datetime, attendance, deleted, services FROM notification_record_state WHERE salon_id=$1 AND yclients_record_id=$2',
     [job.salon_id, job.yclients_record_id]);
   if (st) {   // состояния нет (создано до выката) — по записи не мешаем
+    if (hasServiceOptOut(st.services)) return SERVICE_OPT_OUT_REASON;
     const cancelledNow = !!st.deleted || Number(st.attendance) === -1;
     if (t === 'record_cancelled') {
       if (!cancelledNow) return 'запись восстановлена до отправки';

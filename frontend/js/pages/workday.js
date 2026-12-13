@@ -252,7 +252,7 @@ async function wdLoadFolders() {
     const needsNumber = items.filter(item => item.needsNumber).length;
     const refreshed = data.updatedAt && Number.isFinite(Date.parse(data.updatedAt))
       ? ' · Обновлено: ' + new Date(data.updatedAt).toLocaleString('ru', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' }) + ' МСК' : '';
-    _wdBox('wdFolderCounts', `Пациентов: ${items.length} · Пакет создан: ${items.filter(item => item.prepared).length} · Без номера: ${needsNumber} · Занято: ${Number(data.occupied) || 0} из 2000 · Свободно: ${Number(data.free) || 0}${esc(refreshed)}`);
+    _wdBox('wdFolderCounts', `Пациентов: ${items.length} · Пакет создан: ${items.filter(item => item.prepared).length} · Без номера: ${needsNumber} · Занято: ${Number(data.occupied) || 0} из ${Number(data.capacity) || 3000} · Свободно: ${Number(data.free) || 0}${esc(refreshed)}`);
     _wdBox('wdFolderList', wdFolderListHtml(items));
   } catch (e) { if (req === _wdFolderReq) _wdBox('wdFolderList', _wdErr(e)); }
 }

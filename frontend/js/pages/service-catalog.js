@@ -1,5 +1,5 @@
 'use strict';
-const svcState={data:{categories:[],services:[],staffMembers:[]},category:null,query:'',staffFilter:'',request:0,busy:false,priceBusy:false,pricePhotoRequest:0,priceCategoryId:null,editing:null,reconcile:null,formDirty:false};
+const svcState={data:{categories:[],services:[],staffMembers:[]},category:null,expandedCategories:new Set(),query:'',staffFilter:'',request:0,busy:false,priceBusy:false,pricePhotoRequest:0,priceCategoryId:null,editing:null,reconcile:null,formDirty:false};
 const svcEl=id=>document.getElementById(id);
 const svcEscape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function svcApi(path='',body,method) {return api(body===undefined?(method||'GET'):(method||'POST'),'/api/service-catalog'+path,body);}
@@ -21,10 +21,13 @@ async function loadServiceCatalog() {
 function svcRender() {
  svcEnsureToolbar();
  const nodes=svcState.data.categories;
- const branch=(parent,depth=0)=>nodes.filter(c=>Number(c.parent_id||0)===Number(parent||0)).map(c=>`<div class="svc-category" style="padding-left:${Math.min(depth,12)*14}px"><button type="button" class="${Number(svcState.category)===Number(c.id)?'active':''}" data-category="${Number(c.id)}">${svcEscape(c.title)}</button><button type="button" data-edit-category="${Number(c.id)}" aria-label="Изменить категорию">✎</button></div>${depth<50?branch(c.id,depth+1):''}`).join('');
+ const branch=(parent,depth=0)=>nodes.filter(c=>Number(c.parent_id||0)===Number(parent||0)).map(c=>{
+  const id=Number(c.id),hasChildren=nodes.some(child=>Number(child.parent_id)===id),expanded=svcState.expandedCategories.has(id);
+  return `<div class="svc-category" style="padding-left:${Math.min(depth,12)*14}px"><button type="button" class="${Number(svcState.category)===id?'active':''}" data-category="${id}"${hasChildren?` aria-expanded="${expanded}"`:''}>${hasChildren?`<span aria-hidden="true">${expanded?'▾':'▸'}</span> `:''}${svcEscape(c.title)}</button><button type="button" data-edit-category="${id}" aria-label="Изменить категорию">✎</button></div>${hasChildren&&expanded&&depth<50?branch(id,depth+1):''}`;
+ }).join('');
  svcEl('svcTree').innerHTML=`<button class="btn btn-sec" type="button" id="svcAll">Все услуги</button>${branch(null)}`;
  svcEl('svcAll').onclick=()=>{svcState.category=null;svcRender();};
- svcEl('svcTree').querySelectorAll('[data-category]').forEach(b=>b.onclick=()=>{svcState.category=Number(b.dataset.category);svcRender();});
+ svcEl('svcTree').querySelectorAll('[data-category]').forEach(b=>b.onclick=()=>svcSelectCategory(Number(b.dataset.category)));
  svcEl('svcTree').querySelectorAll('[data-edit-category]').forEach(b=>b.onclick=()=>svcEditCategory(Number(b.dataset.editCategory)));
  const included=svcState.category?svcDescendants(svcState.category):null;
  const services=svcState.data.services.filter(s=>{const assignments=Array.isArray(s.assignments)?s.assignments:[];const staffIds=Array.isArray(s.assignments)?assignments.map(svcStaffId):[];return (!included||[s.category_id,...(s.secondary_category_ids||[])].some(id=>included.has(Number(id))))&&s.title.toLowerCase().includes(svcState.query.toLowerCase())&&(!svcState.staffFilter||staffIds.includes(Number(svcState.staffFilter)));});
@@ -35,6 +38,13 @@ function svcRender() {
  const preview=svcEl('svcReconcilePreview');if(preview)preview.onclick=svcReconcilePreview;
  const apply=svcEl('svcReconcileApply');if(apply)apply.onclick=svcReconcileApply;
  const filter=svcEl('svcStaffFilter');if(filter)filter.onchange=()=>{svcState.staffFilter=filter.value;svcRender();};
+}
+function svcSelectCategory(id) {
+ svcState.category=id;
+ if(svcState.expandedCategories.has(id)){
+  for(const childId of svcDescendants(id))svcState.expandedCategories.delete(childId);
+ }else svcState.expandedCategories.add(id);
+ svcRender();
 }
 function svcEnsureToolbar(){if(typeof document==='undefined'||typeof document.querySelector!=='function')return;const toolbar=document.querySelector('#page-service-catalog .svc-toolbar');if(!toolbar)return;if(!svcEl('svcStaffFilter')){const select=document.createElement('select');select.id='svcStaffFilter';select.className='svc-staff-filter';select.setAttribute('aria-label','Фильтр по специалисту');select.innerHTML='<option value="">Все специалисты</option>'+(svcState.data.staffMembers||[]).map(x=>`<option value="${Number(x.id)}">${svcEscape(x.name||`Специалист #${Number(x.id)}`)}</option>`).join('');toolbar.appendChild(select);}const filter=svcEl('svcStaffFilter');filter.innerHTML='<option value="">Все специалисты</option>'+(svcState.data.staffMembers||[]).map(x=>`<option value="${Number(x.id)}">${svcEscape(x.name||'Специалист')}</option>`).join('');filter.value=svcState.staffFilter;if(!svcEl('svcReconcileButton')){const button=document.createElement('button');button.id='svcReconcileButton';button.type='button';button.className='btn btn-sec';button.textContent='Сверка с YClients';button.onclick=()=>{if(!svcState.reconcile){svcReconcilePreview();return;}const panel=svcEl('svcReconcilePanel');if(panel)panel.hidden=!panel.hidden;};toolbar.appendChild(button);}}
 function svcReconcileValue(v){

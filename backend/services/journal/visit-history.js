@@ -35,8 +35,8 @@ const OPS_SQL = `SELECT f.id, f.occurred_at, f.kind, f.method, f.amount, f.statu
   FROM finance_operations f
   LEFT JOIN revenue_operations r ON r.id = f.revenue_operation_id AND r.salon_id = f.salon_id
   LEFT JOIN goods_transactions g ON g.salon_id = f.salon_id
-    AND g.yclients_txn_id = CASE WHEN r.raw_payload->'data'->>'sold_item_id' ~ '^[0-9]{1,18}$'
-      THEN (r.raw_payload->'data'->>'sold_item_id')::bigint END AND g.deleted_at IS NULL
+    AND g.yclients_txn_id = CASE WHEN COALESCE(r.raw_payload->'data'->>'sold_item_id', r.raw_payload->>'sold_item_id') ~ '^[0-9]{1,18}$'
+      THEN (COALESCE(r.raw_payload->'data'->>'sold_item_id', r.raw_payload->>'sold_item_id'))::bigint END AND g.deleted_at IS NULL
   WHERE f.salon_id=$1 AND f.status = ANY($2::text[]) AND f.stock_document_id IS NULL
     AND (f.yclients_record_id = ANY($3::bigint[]) OR f.outbox_id = ANY($4::bigint[])
       OR (f.kind = ANY($5::text[]) AND (($6::int IS NOT NULL AND f.client_id=$6) OR ($7::bigint IS NOT NULL AND f.yclients_client_id=$7))))

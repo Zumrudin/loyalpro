@@ -614,12 +614,10 @@ UIEvents.register({
   hcDelete(args[0]);
 },
 "home-care-9": function (event, args) {
-  hcPage--;
-  hcFetch();
+  hcChangePage(-1);
 },
 "home-care-10": function (event, args) {
-  hcPage++;
-  hcFetch();
+  hcChangePage(1);
 },
 "home-care-11": function (event, args) {
   hcAcSearch(this);

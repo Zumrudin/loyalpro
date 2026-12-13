@@ -4,7 +4,7 @@ const { db, withTransaction } = require('../db');
 const { applyOverlay } = require('./journal/overlay');
 const { isCalendarDate, todayMsk } = require('../utils/period');
 const logger = require('../logger').createLogger('PaperFolders');
-const CAPACITY = 2000;
+const CAPACITY = 3000;
 const phoneKey = value => String(value || '').replace(/\D/g, '').slice(-10);
 const dayKey = value => value instanceof Date || /[TZ+]/.test(String(value || ''))
   ? new Date(value).toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' }) : String(value || '').slice(0, 10);
@@ -29,7 +29,7 @@ async function event(q, f, action, userId = null, number = f.number) {
     VALUES($1,$2,$3,$4,$5,$6)`, [f.salon_id, f.id, f.client_id, number, action, userId]);
 }
 async function freeNumber(q, salonId) {
-  return (await one(q, `SELECT n FROM generate_series(1,2000) n WHERE NOT EXISTS
+  return (await one(q, `SELECT n FROM generate_series(1,${CAPACITY}) n WHERE NOT EXISTS
     (SELECT 1 FROM paper_folders f WHERE f.salon_id=$1 AND f.number=n) ORDER BY n LIMIT 1`, [salonId]))?.n ?? null;
 }
 async function client(q, salonId, clientId) {

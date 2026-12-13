@@ -4,6 +4,8 @@
 // сравнивает с ней и по равенству понимает, что hash изменили мы сами (тогда
 // повторный переход не нужен — иначе страница грузилась бы дважды на каждый клик).
 let _navPage = null;
+let _navRevision = 0;
+let _navLoadPromise = null;
 
 // Клик по пункту меню — всегда «в начало раздела»: hash перезаписывается РОВНО
 // ключом страницы, без хвоста (открытый диалог чата закрывается).
@@ -79,6 +81,7 @@ function _navAfterHighlight() {
       grp.querySelector('.nav-grp-t')?.setAttribute('aria-expanded', 'true');
     }
   });
+  _mobileNavSync();
   _navPageTitle();
   const crumb = document.getElementById('tbCrumb');
   if (!crumb) return;
@@ -123,6 +126,9 @@ function _navAllowed(p) {
 function navTo(p, opts) {
   if (p !== 'stock' && typeof stockResetLabels === 'function') stockResetLabels();
   opts = opts || {};
+  if (typeof finPaymentBeforeNavigate === 'function' && !finPaymentBeforeNavigate(p)) return false;
+  _navRevision++;
+  _navLoadPromise = null;
   if (typeof vdStop === 'function') vdStop();
   if (typeof bcStopMonitor === 'function') bcStopMonitor();   // монитор рассылки живёт только на своей странице
   closeMenu();                         // закрыть drawer, если переход был из него
@@ -156,7 +162,7 @@ function navTo(p, opts) {
   if (p === 'workday')         loadWorkday();
   if (p === 'clients')         loadClients();
   if (p === 'service-catalog') loadServiceCatalog();
-  if (p === 'journal') loadJournal();
+  if (p === 'journal') _navLoadPromise = Promise.resolve(loadJournal());
   if (p === 'records')         { setDefDates(); loadRecords(1); }
   if (p === 'staff-analytics') loadStaffAnalytics();
   if (p === 'segments')        loadSegments();
@@ -176,6 +182,7 @@ function navTo(p, opts) {
   if (p === 'economics')      loadEconomics();
   if (p === 'finance')        loadFinance();
   if (p === 'edocs')          loadEdocs();
+  return true;
 }
 
 // ── ROLE-BASED NAV ──
@@ -207,8 +214,51 @@ function applyRoleNav(role) {
     .find(n => n.style.display !== 'none');
   // подсветить стартовую страницу в обоих меню
   if (firstMain) document.querySelectorAll('.tn[data-p="' + firstMain.dataset.p + '"]:not([data-stg])').forEach(n => n.classList.add('active'));
+  _mobileNavSync();
   return firstMain?.dataset?.p || 'home-care';
 }
+
+// Quick links reuse the canonical menu permissions and existing surfaces.
+function _mobileNavAllowed(key) {
+  if (key === 'more') return true;
+  if (key === 'schedule') return _navAllowed('journal') && typeof ME !== 'undefined'
+    && ['owner', 'admin'].includes(ME?.role)
+    && !(typeof journal !== 'undefined' && journal.data?.date === document.getElementById('jrDate')?.value
+      && (journal.data?.capabilities?.canManageSchedule === false || journal.data?.capabilities?.canEdit === false));
+  return _navAllowed(key);
+}
+function _mobileNavSync() {
+  document.querySelectorAll('[data-mobile-nav]').forEach(button => {
+    const key = button.dataset.mobileNav;
+    if (!key) return;
+    button.disabled = !_mobileNavAllowed(key);
+    button.title = button.disabled ? 'Недоступно с текущими правами' : '';
+    const active = key === _navPage;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+}
+document.addEventListener('click', async event => {
+  const button = event.target.closest?.('[data-mobile-nav]');
+  if (!button || button.disabled || !_mobileNavAllowed(button.dataset.mobileNav)) return;
+  const key = button.dataset.mobileNav;
+  if (key === 'more') { openMenu(); return; }
+  const page = key === 'schedule' ? 'journal' : key;
+  // navTo can refuse navigation when an existing payment form has unsaved work.
+  if (navTo(page, { reset: true }) === false || _navPage !== page) return;
+  if (key === 'schedule') {
+    const revision = _navRevision, request = journal.request, date = jrEl('jrDate').value;
+    try { await _navLoadPromise; } catch (_) { return; }
+    _mobileNavSync();
+    // The day loader swallows read errors, so require its actual loaded result.
+    // A newer page/date request or a role/capability change cancels this action.
+    if (_navRevision !== revision || _navPage !== 'journal' || journal.request !== request
+      || !_mobileNavAllowed('schedule') || !journal.data || journal.data.date !== date
+      || jrEl('jrDate').value !== date || !jrCanManageSchedule()) return;
+    if (typeof jrScheduleChangesOpen === 'function') jrScheduleChangesOpen();
+  }
+});
 
 // ── SETTINGS SIDEBAR NAV ──
 function navStg(id, el) {
@@ -335,11 +385,15 @@ function showLogin() {
 // ── MOBILE DRAWER ──
 // Фокус уходит внутрь drawer и не выходит из него Tab'ом; при закрытии
 // возвращается на кнопку меню. Фон на время открытого меню — inert.
+let _mobileMenuReturnFocus = null;
 function openMenu() {
+  _mobileMenuReturnFocus = document.activeElement;
   const dr = document.getElementById('mnavDrawer');
   document.getElementById('mnavOv')?.classList.add('open');
   if (!dr) return;
   dr.classList.add('open');
+  document.getElementById('mobileNavMore')?.setAttribute('aria-expanded', 'true');
+  document.getElementById('mobileBottomNav')?.setAttribute('inert', '');
   document.querySelector('#app > .content')?.setAttribute('inert', '');
   const first = dr.querySelector('.tn.active') || dr.querySelector('.mnav-close');
   setTimeout(() => first?.focus(), 30);
@@ -349,8 +403,17 @@ function closeMenu() {
   const wasOpen = !!dr?.classList.contains('open');
   document.getElementById('mnavOv')?.classList.remove('open');
   dr?.classList.remove('open');
+  document.getElementById('mobileNavMore')?.setAttribute('aria-expanded', 'false');
+  document.getElementById('mobileBottomNav')?.removeAttribute('inert');
   document.querySelector('#app > .content')?.removeAttribute('inert');
-  if (wasOpen && dr.contains(document.activeElement)) document.getElementById('tbBurger')?.focus();
+  const returnFocus = _mobileMenuReturnFocus;
+  _mobileMenuReturnFocus = null;
+  if (wasOpen && dr.contains(document.activeElement)) {
+    const visible = el => el && el !== document.body && el.isConnected && !el.disabled && el.getClientRects().length > 0;
+    const fallbackIds = document.body.dataset.page === 'journal' ? ['mobileNavMore', 'tbBurger'] : ['tbBurger', 'mobileNavMore'];
+    const target = [returnFocus, ...fallbackIds.map(id => document.getElementById(id))].find(visible);
+    target?.focus();
+  }
 }
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { closeMenu(); return; }

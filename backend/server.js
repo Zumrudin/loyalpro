@@ -311,21 +311,19 @@ cron.schedule('17 3 * * *', async () => {
   } catch (e) { cronLogger.error(`s3 orphans cron: ${safeErrorCode(e)}`); }
 }, { timezone: 'Europe/Moscow' });
 
-// Сверка revenue_operations с YClients за последние 7 дней: удаляем операции,
-// которые в YClients удалены (переразбивка оплаты), а delete-webhook не дошёл —
-// иначе они завышают выручку на дашбордах; и добавляем те, чей create-webhook
-// потерялся (с 28.10.2026). Ночью, когда оплаты не проводятся.
+// Полный денежный снимок за 7 дней: доходы, расходы и точные товарные ссылки.
+// Отмена подтверждается delete-вебхуком или отдельной выгрузкой deleted=1.
 cron.schedule('40 4 * * *', async () => {
   try {
-    const { reconcileRecentAllSalons } = require('./services/revenue-reconcile');
+    const { reconcileRecentAllSalons } = require('./services/finance-reconcile');
     const r = await reconcileRecentAllSalons(7);
-    if (r.stale > 0 || r.missing > 0) cronLogger.info(`revenue reconcile ${r.from}..${r.to}: удалено зависших=${r.deleted}, добавлено потерянных=${r.added} из ${r.missing}`);
-  } catch (e) { cronLogger.error(`revenue reconcile cron: ${safeErrorCode(e)}`); }
+    cronLogger.info(`finance external reconcile: ${JSON.stringify(r)}`);
+  } catch (e) { cronLogger.error(`finance external reconcile cron: ${safeErrorCode(e)}`); }
 }, { timezone: 'Europe/Moscow' });
 
 // Журнал финансовых операций (finance_operations): ночной догон за 7 дней — пакеты журнала,
-// кассовые операции YClients и бонусные проводки. После сверки revenue_operations (04:40),
-// чтобы удалённые там операции уже не попали в журнал. Те же upsert, что и в хуках; повторный
+// кассовые операции YClients и бонусные проводки. После полного денежного снимка (04:40).
+// Канонические внешние операции защищены от старого импорта. Повторный
 // проход ничего не дублирует.
 cron.schedule('50 4 * * *', async () => {
   try {

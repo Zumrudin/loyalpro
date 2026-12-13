@@ -1,0 +1,79 @@
+'use strict';
+
+// One row per ledger operation. Related line items are aggregated, never joined
+// into the outer result, so filters and totals cannot multiply a payment.
+const DOCUMENT_SQL = `CASE WHEN d.id IS NOT NULL THEN 'LP-'||d.id::text
+  WHEN f.yclients_operation_id IS NOT NULL THEN f.yclients_operation_id::text
+  WHEN x.yclients_operation_id IS NOT NULL THEN x.yclients_operation_id::text
+  WHEN f.stock_document_id IS NOT NULL THEN 'ST-'||f.stock_document_id::text
+  ELSE 'OP-'||f.id::text END`;
+const VISIT_SERVICES_SQL = `CASE WHEN jsonb_typeof(rec.raw_payload->'services')='array' THEN rec.raw_payload->'services'
+  WHEN jsonb_typeof(rec.services)='array' THEN rec.services ELSE '[]'::jsonb END`;
+const SOLD_TYPE_SQL = `COALESCE(x.payload->>'sold_item_type',rev.raw_payload->'data'->>'sold_item_type',rev.raw_payload->>'sold_item_type')`;
+const SOLD_ID_SQL = `COALESCE(x.payload->>'sold_item_id',rev.raw_payload->'data'->>'sold_item_id',rev.raw_payload->>'sold_item_id')`;
+// The visit is context, not the sold item. External payments carry a precise
+// sold_item reference; only unitemized journal visit payments use the whole visit.
+// If a sold service has since left the visit, use its exact YClients identity in
+// the local catalogue (including archived services), never all visit services.
+const SERVICES_SQL = `CASE
+  WHEN f.kind NOT IN ('visit_payment','bonus_redemption','payment_reversal','other_expense') OR f.stock_document_id IS NOT NULL THEN '[]'::jsonb
+  WHEN x.id IS NOT NULL OR rev.id IS NOT NULL THEN CASE WHEN ${SOLD_TYPE_SQL}='service' THEN
+    COALESCE((SELECT jsonb_agg(item) FROM jsonb_array_elements(${VISIT_SERVICES_SQL}) item
+      WHERE item->>'id'=${SOLD_ID_SQL}),
+      (SELECT jsonb_build_array(jsonb_build_object('id',sc.yclients_id::text,'title',sc.title))
+       FROM service_catalog sc JOIN salons salon ON salon.id=sc.salon_id
+       WHERE sc.salon_id=f.salon_id AND sc.yclients_id::text=${SOLD_ID_SQL}
+         AND sc.yclients_company_id::text=salon.yclients_company_id::text
+       ORDER BY sc.id DESC LIMIT 1),'[]'::jsonb) ELSE '[]'::jsonb END
+  WHEN f.kind='other_expense' THEN '[]'::jsonb
+  ELSE ${VISIT_SERVICES_SQL} END`;
+const GOODS_SQL = `SELECT gc.id, gc.title FROM stock_movements sm
+  JOIN yclients_goods_catalog gc ON gc.id=sm.good_row_id AND gc.salon_id=sm.salon_id
+  WHERE f.kind IN ('goods_sale','certificate_sale','abonement_sale')
+    AND sm.salon_id=f.salon_id AND sm.document_id=f.stock_document_id AND sm.deleted_at IS NULL
+  UNION
+  SELECT gc.id, COALESCE(gt.good_title,gc.title) FROM goods_transactions gt
+  LEFT JOIN yclients_goods_catalog gc ON gc.salon_id=gt.salon_id AND gc.yclients_good_id=gt.good_id
+  WHERE f.kind IN ('goods_sale','certificate_sale','abonement_sale','other_expense')
+    AND gt.salon_id=f.salon_id AND gt.deleted_at IS NULL AND gt.yclients_txn_id::text=
+    ${SOLD_ID_SQL}
+    AND ${SOLD_TYPE_SQL}='goods_transaction'
+  UNION
+  SELECT NULL::bigint, btrim(x.payload->>'sold_item_title')
+  WHERE f.status='cancelled' AND f.kind IN ('goods_sale','certificate_sale','abonement_sale','other_expense')
+    AND ${SOLD_TYPE_SQL}='goods_transaction' AND ${SOLD_ID_SQL} ~ '^[1-9][0-9]{0,17}$'
+    AND NULLIF(btrim(x.payload->>'sold_item_title'),'') IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM goods_transactions historical_gt
+      WHERE historical_gt.salon_id=f.salon_id AND historical_gt.deleted_at IS NULL
+        AND historical_gt.yclients_txn_id::text=${SOLD_ID_SQL})`;
+const FROM_SQL = `FROM finance_operations f
+  LEFT JOIN clients c ON c.id=f.client_id AND c.salon_id=f.salon_id
+  LEFT JOIN users u ON u.id=f.user_id AND u.salon_id=f.salon_id
+  LEFT JOIN finance_manual_documents d ON d.id=f.manual_document_id AND d.salon_id=f.salon_id
+  LEFT JOIN finance_external_operations x ON x.id=f.external_operation_id AND x.salon_id=f.salon_id
+  LEFT JOIN revenue_operations rev ON rev.id=f.revenue_operation_id AND rev.salon_id=f.salon_id
+  LEFT JOIN stock_documents sd ON sd.id=f.stock_document_id AND sd.salon_id=f.salon_id
+  LEFT JOIN LATERAL (SELECT r.* FROM records r WHERE r.yclients_record_id=f.yclients_record_id AND r.salon_id=f.salon_id
+    ORDER BY r.id DESC LIMIT 1) rec ON TRUE
+  LEFT JOIN staff_members st ON st.salon_id=f.salon_id AND
+    CASE WHEN d.staff_member_id IS NOT NULL THEN st.id=d.staff_member_id
+    ELSE st.yclients_staff_id::text=COALESCE(x.payload->'master'->>'id',sd.master_staff_yc_id::text,rev.sold_by_yc_staff_id::text,
+      rec.raw_payload->>'staff_id',rec.raw_payload->'staff'->>'id',rec.staff->>'id') END`;
+const ARTICLE_SOURCE_SQL = `COALESCE(NULLIF(x.payload->'expense'->>'title',''),NULLIF(rev.expense_title,''))`;
+const SUPPLIER_NAME_SQL = `CASE WHEN f.amount<0 THEN COALESCE(NULLIF(x.payload->'supplier'->>'title',''),NULLIF(x.payload->'supplier'->>'name','')) END`;
+const STAFF_RECIPIENT_SQL = `f.client_id IS NULL AND x.payload->'client'->>'id' IS NULL AND x.payload->'master'->>'id' IS NOT NULL`;
+const EXTRA_SELECT = `${DOCUMENT_SQL} AS document_number, d.article_code,
+  COALESCE(${ARTICLE_SOURCE_SQL},f.title) AS article_title,
+  COALESCE(d.recipient_type,CASE WHEN c.id IS NOT NULL THEN 'client'
+    WHEN ${SUPPLIER_NAME_SQL} IS NOT NULL THEN 'counterparty'
+    WHEN ${STAFF_RECIPIENT_SQL} AND st.id IS NOT NULL THEN 'staff' END) AS recipient_type,
+  COALESCE(d.counterparty_id,d.client_id,d.staff_member_id,c.id,
+    CASE WHEN ${SUPPLIER_NAME_SQL} IS NULL AND ${STAFF_RECIPIENT_SQL} THEN st.id END) AS recipient_id,
+  COALESCE(d.recipient_name,c.name,${SUPPLIER_NAME_SQL},CASE WHEN ${STAFF_RECIPIENT_SQL} THEN st.name END) AS recipient_name,
+  st.id AS staff_id, st.name AS staff_name, rec.visit_datetime AS visit_at,
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('type','service','id',s->>'id','title',s->>'title'))
+    FROM jsonb_array_elements(${SERVICES_SQL}) s),'[]'::jsonb) ||
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('type','goods','id',g.id,'title',g.title))
+    FROM (${GOODS_SQL}) g),'[]'::jsonb) AS items`;
+
+module.exports = { DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };

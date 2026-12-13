@@ -5,7 +5,7 @@ const multer    = require('multer');
 const puppeteer = require('puppeteer');
 const axios     = require('axios');
 const { db, withTransaction } = require('../db');
-const { auth }  = require('../middleware/auth');
+const { auth, requireRole } = require('../middleware/auth');
 const { ycGet } = require('../services/yclients');
 const { getTreeCache, setTreeCache } = require('../services/yclients');
 const { syncGoodsCategories }        = require('../services/home-care');
@@ -18,6 +18,9 @@ const transport = require('../services/messaging/transport');
 const authorship = require('../services/outgoing-authorship');
 const { persistWhatsappOutgoing } = require('../services/chat-persist');
 const hcSend = require('../services/home-care-send');
+const { applyOverlay } = require('../services/journal/overlay');
+
+const journalRole = requireRole('owner', 'admin');
 
 async function sendPrescriptionPush(salonId, clientId, prescriptionId) {
   try {
@@ -253,13 +256,100 @@ router.get('/product-tree', auth, async (req, res) => {
 });
 
 // ── Prescriptions CRUD ────────────────────────────────────────
-router.get('/', auth, async (req, res) => {
+function parseOptionalId(value) {
+  if (value == null || value === '') return null;
+  if ((typeof value !== 'number' && typeof value !== 'string') || !/^\d+$/.test(String(value))) return undefined;
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined;
+}
+
+router.get('/journal-context', auth, journalRole, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const rawId = req.query.record_id;
+    const id = typeof rawId === 'string' && /^-?\d+$/.test(rawId) ? Number(rawId) : 0;
+    if (!Number.isSafeInteger(id) || id === 0) {
+      return res.status(400).json({ error: 'Некорректный идентификатор записи.' });
+    }
+    const { salonId } = req.user;
+    const queuedId = id < 0 ? -id : null;
+    let journalId = id;
+    const pending = 'Запись ещё не синхронизирована. Повторите после отправки в YClients.';
+    if (queuedId) {
+      const row = await db.oneOrNone(
+        `SELECT yclients_record_id FROM journal_outbox
+          WHERE salon_id=$1 AND id=$2 AND overlay->>'kind'='create'
+            AND (status<>'cancelled' OR yclients_record_id IS NOT NULL)`, [salonId, queuedId]);
+      if (!row) return res.status(404).json({ error: 'Запись не найдена.' });
+      if (row.yclients_record_id == null) return res.status(409).json({ error: pending });
+      journalId = row.yclients_record_id;
+    }
+
+    const record = await db.oneOrNone(
+      `SELECT r.id AS record_id, c.id AS client_id, c.name AS client_name,
+              c.yclients_client_id AS client_yclients_id,
+              CASE WHEN r.raw_payload IS NULL THEN r.yclients_client_id::text
+                   ELSE r.raw_payload#>>'{client,id}' END AS record_yclients_client_id,
+              r.raw_payload->>'last_change_date' AS last_change_date
+         FROM records r LEFT JOIN clients c ON c.id=r.client_id AND c.salon_id=r.salon_id
+        WHERE r.salon_id=$1 AND r.yclients_record_id=$2 AND r.status IS DISTINCT FROM 'deleted'`, [salonId, journalId]);
+    if (!record) return queuedId
+      ? res.status(409).json({ error: pending })
+      : res.status(404).json({ error: 'Запись не найдена в ЛоялПро.' });
+    if (!record.client_id || !Number(record.record_yclients_client_id)) {
+      return res.status(404).json({ error: 'У записи нет синхронизированного клиента.' });
+    }
+
+    // The mirror can retain an old local client_id while a client change is in flight.
+    // Use the same overlay as the journal card and check its identity before opening prescriptions.
+    const base = { id: journalId, client: { id: record.record_yclients_client_id }, last_change_date: record.last_change_date };
+    const changes = await db.any(
+      `SELECT id, status, yclients_record_id, overlay, created_at, updated_at FROM journal_outbox
+        WHERE salon_id=$1 AND yclients_record_id=$2 AND overlay->>'kind'='patch'
+          AND (overlay->'patch' ? 'client' OR overlay->'patch'->>'deleted'='true')
+          AND (status IN ('queued','running','failed') OR (status='done' AND updated_at>NOW()-interval '5 minutes'))`,
+      [salonId, journalId]);
+    const [current] = applyOverlay([base], changes);
+    if (current.deleted) return res.status(404).json({ error: 'Запись не найдена.' });
+    if (String(current.client?.id) !== String(record.client_yclients_id)
+        || String(base.client.id) !== String(record.client_yclients_id)) {
+      return res.status(409).json({ error: 'Клиент записи ещё не синхронизирован. Обновите карточку после синхронизации.' });
+    }
+    const { client_id, client_name, record_id } = record;
+    res.json({ client_id, client_name, record_id });
+  } catch {
+    res.status(500).json({ error: 'Не удалось загрузить данные записи.' });
+  }
+});
+
+function allowPrescriptionList(req, res, next) {
+  if (req.query.current_record_id !== undefined) return journalRole(req, res, next);
+  next();
+}
+
+router.get('/', auth, allowPrescriptionList, async (req, res) => {
   try {
     const { search = '', page = 1, limit = 20 } = req.query;
+    const clientId = parseOptionalId(req.query.client_id);
+    const recordId = parseOptionalId(req.query.current_record_id);
+    if ((req.query.client_id !== undefined && !clientId)
+        || (req.query.current_record_id !== undefined && (!recordId || !clientId))) {
+      return res.status(400).json({ error: 'Некорректный идентификатор клиента или записи.' });
+    }
+    const { salonId } = req.user;
+    if (recordId) {
+      res.set('Cache-Control', 'no-store');
+      const record = await db.oneOrNone(
+        `SELECT id FROM records WHERE salon_id=$1 AND id=$2 AND client_id=$3 AND status IS DISTINCT FROM 'deleted'`,
+        [salonId, recordId, clientId]);
+      if (!record) return res.status(404).json({ error: 'Запись клиента не найдена.' });
+    }
+    const where = `p.salon_id=$1 AND ($2='' OR c.name ILIKE '%'||$2||'%' OR c.phone ILIKE '%'||$2||'%')
+                   AND ($3::int IS NULL OR c.id=$3)`;
     const offset = (parseInt(page) - 1) * parseInt(limit);
     const rows = await db.any(
       `SELECT p.id, p.created_at, p.updated_at, p.notes,
-              p.start_date, p.end_date,
+              p.start_date, p.end_date, r.id AS record_id,
               c.id as client_id, c.name as client_name, c.phone as client_phone,
               u.name as specialist_name, u.position as specialist_position,
               (
@@ -297,15 +387,16 @@ router.get('/', auth, async (req, res) => {
               ) AS adherence_pct
        FROM home_care_prescriptions p
        LEFT JOIN clients c ON c.id=p.client_id AND c.salon_id=p.salon_id
+       LEFT JOIN records r ON r.id=p.record_id AND r.salon_id=p.salon_id
        LEFT JOIN users u ON u.id=p.specialist_id AND u.salon_id=p.salon_id
-       WHERE p.salon_id=$1 AND ($2='' OR c.name ILIKE '%'||$2||'%' OR c.phone ILIKE '%'||$2||'%')
-       ORDER BY p.created_at DESC LIMIT $3 OFFSET $4`,
-      [req.user.salonId, search, parseInt(limit), offset]
+       WHERE ${where}
+       ORDER BY CASE WHEN r.id=$4 THEN 0 ELSE 1 END, p.created_at DESC, p.id DESC LIMIT $5 OFFSET $6`,
+      [salonId, search, clientId, recordId, parseInt(limit), offset]
     );
     const total = await db.one(
       `SELECT COUNT(*) FROM home_care_prescriptions p LEFT JOIN clients c ON c.id=p.client_id AND c.salon_id=p.salon_id
-       WHERE p.salon_id=$1 AND ($2='' OR c.name ILIKE '%'||$2||'%' OR c.phone ILIKE '%'||$2||'%')`,
-      [req.user.salonId, search]
+       WHERE ${where}`,
+      [salonId, search, clientId]
     );
     res.json({ rows, total: parseInt(total.count) });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -464,12 +555,6 @@ router.get('/:id', auth, async (req, res) => {
 router.post('/', auth, async (req, res) => {
   try {
     const { client_id, face_procedures, body_procedures, hair_procedures, vitamins, notes, items = [], record_id, start_date, end_date } = req.body;
-    const parseOptionalId = (value) => {
-      if (value == null || value === '') return null;
-      if ((typeof value !== 'number' && typeof value !== 'string') || !/^\d+$/.test(String(value))) return undefined;
-      const id = Number(value);
-      return Number.isSafeInteger(id) && id > 0 ? id : undefined;
-    };
     const clientId = parseOptionalId(client_id);
     const recordId = parseOptionalId(record_id);
     if (clientId === undefined || recordId === undefined || !Array.isArray(items)) {
@@ -532,16 +617,10 @@ router.post('/', auth, async (req, res) => {
 router.put('/:id', auth, async (req, res) => {
   try {
     const { client_id, face_procedures, body_procedures, hair_procedures, vitamins, notes, items = [], record_id, start_date, end_date } = req.body;
-    const parseOptionalId = (value) => {
-      if (value == null || value === '') return null;
-      if ((typeof value !== 'number' && typeof value !== 'string') || !/^\d+$/.test(String(value))) return undefined;
-      const id = Number(value);
-      return Number.isSafeInteger(id) && id > 0 ? id : undefined;
-    };
     const clientId = parseOptionalId(client_id);
-    const recordId = parseOptionalId(record_id);
+    const requestedRecordId = parseOptionalId(record_id);
     const prescriptionId = parseOptionalId(req.params.id);
-    if (prescriptionId == null || clientId === undefined || recordId === undefined || !Array.isArray(items)) {
+    if (prescriptionId == null || clientId === undefined || requestedRecordId === undefined || !Array.isArray(items)) {
       return res.status(400).json({ error: 'Invalid client_id, record_id or items' });
     }
     const startDateValue = start_date || new Date().toISOString().slice(0, 10);
@@ -557,8 +636,9 @@ router.put('/:id', auth, async (req, res) => {
       return cleaned;
     }
     const updated = await withTransaction(async client => {
-      const existing = await client.query('SELECT id FROM home_care_prescriptions WHERE id=$1 AND salon_id=$2 FOR UPDATE', [prescriptionId, req.user.salonId]);
+      const existing = await client.query('SELECT id, record_id FROM home_care_prescriptions WHERE id=$1 AND salon_id=$2 FOR UPDATE', [prescriptionId, req.user.salonId]);
       if (!existing.rows[0]) return false;
+      const recordId = record_id === undefined ? existing.rows[0].record_id : requestedRecordId;
       if (clientId) {
         const check = await client.query('SELECT id FROM clients WHERE id=$1 AND salon_id=$2', [clientId, req.user.salonId]);
         if (!check.rows[0]) return false;

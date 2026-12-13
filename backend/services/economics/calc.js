@@ -71,7 +71,7 @@ function buildRows(record, ctx) {
   const minutes = splitMinutes(record.seance_length, services.map(s => durations.get(String(s.id)) || 0));
   const own = new Map();
   services.forEach((s, i) => {
-    if (!own.has(s.id)) own.set(s.id, { fact: 0, yc: 0, noPrice: [], idx: [] });
+    if (!own.has(s.id)) own.set(s.id, { fact: 0, yc: 0, noPrice: [], idx: [], hasConsumables: false });
     own.get(s.id).idx.push(i);
   });
 
@@ -113,14 +113,14 @@ function buildRows(record, ctx) {
   // стоящая в записи несколько раз, получает ОДНУ корзину: её списания делятся между
   // её строками по цене (иначе каждая строка получала бы весь факт).
   const cons = Array.isArray(record.consumables) ? record.consumables : [];
-  const hasCons = cons.length > 0;
-  const rec = { fact: 0, yc: 0, noPrice: [] };
+  const rec = { fact: 0, yc: 0, noPrice: [], hasConsumables: false };
   for (const t of cons) {
     // amount бывает в единицах продажи — writeoffQty приводит к единице списания (цене priceFn).
     const qty = writeoffQty(t, t.unit_equals);
     const goodId = Number(t.good_id);
     const p = priceFn(goodId, date) || { price: 0 };
     const target = own.get(Number(t.service_id)) || rec;
+    target.hasConsumables = true;
     target.fact += qty * n(p.price);
     target.yc += Math.abs(n(t.cost));
     if (!(n(p.price) > 0) && qty > 0) target.noPrice.push(goodId);
@@ -197,6 +197,9 @@ function buildRows(record, ctx) {
 
   return services.map((s, i) => {
     const o = own.get(s.id);
+    // Списания другой услуги не отменяют норму этой строки. Общие списания
+    // сохраняют прежнее распределение; отсутствие цены не подменяем нормой.
+    const hasCons = o.hasConsumables || rec.hasConsumables;
     const materials_fact = ownFact[i] + recFact[i];
     const card = techCardFor(s.id, staffId);
     const norm1 = card ? normCost(card, priceFn, date) : null;

@@ -106,8 +106,8 @@ async function week(salonId, date, staffId, src) {
   return { ...base, staff: { id, name: String(chosen.name || 'Сотрудник') }, days };
 }
 async function mirroredRecord(salon, id) {
-  const row = await db.oneOrNone('SELECT raw_payload FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salon.id, id]);
-  return row?.raw_payload ? row.raw_payload : yc.getRecord(salon, id);
+  const row = await db.oneOrNone(`${sources.RECORD_SELECT} AND r.yclients_record_id=$2`, [salon.id, id]);
+  return sources.withClientDisplayName(row) || yc.getRecord(salon, id);
 }
 async function detail(salonId, id) {
   if (id < 0) {
