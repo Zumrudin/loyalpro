@@ -1109,3 +1109,44 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
   html[data-theme="dark"] #page-journal{--jr-bg:#161b22;--jr-frame:#364152;--jr-line:#283341;--jr-line-major:#465366}
   html[data-theme="dark"] body[data-page="journal"] .jr-toolbar-main>#jrStaffFilter{background-color:#2d3542}
 }
+
+.jr-comment-history .jr-section-content-body {
+  font: 400 16px/1.55 JournalRoboto, Roboto, Arial, sans-serif;
+  color: var(--t1);
+}
+.jr-card-comments { display: grid; gap: 12px; }
+.jr-comment-card {
+  min-width: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--bd);
+  border-radius: 12px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.jr-comment-card header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 16px;
+}
+.jr-comment-card strong { font-weight: 650; }
+.jr-comment-card time { font-size: 14px; color: var(--t2); font-variant-numeric: tabular-nums; }
+.jr-comment-card p { margin: 8px 0 0; max-width: 76ch; white-space: pre-wrap; }
+.jr-comment-history form { display: grid; gap: 10px; margin-top: 20px; }
+.jr-comment-history form label { font-weight: 600; }
+.jr-comment-history form textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+  padding: 10px 12px;
+  font: 400 16px/1.55 JournalRoboto, Roboto, Arial, sans-serif;
+  color: var(--t1);
+  background: var(--card);
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  resize: vertical;
+}
+.jr-comment-history form button { justify-self: start; }
+.jr-comment-history form [role=status] { margin: 0; }

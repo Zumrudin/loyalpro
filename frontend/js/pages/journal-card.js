@@ -721,7 +721,7 @@ async function jrOpenClientCard(r) {
 }
 
 async function jrOpenCardComments(record) {
-  const section = jrSectionOpen('История комментариев');
+  const section = jrSectionOpen('История комментариев', 'jr-comment-history');
   if (!section) return;
   const request = section.request;
   const active = () => journal.section === section && journal.sectionRequest === request;
@@ -734,12 +734,16 @@ async function jrOpenCardComments(record) {
     const path = 'clients/' + encodeURIComponent(clientId) + '/comments';
     const { entries } = await jrApi(path);
     if (!active()) return;
-    page.innerHTML = '<div class="jr-card-comments"></div><form><label>Новый комментарий<textarea required maxlength="10000" rows="4" style="display:block;width:100%"></textarea></label><button class="btn btn-primary" type="submit">Добавить комментарий</button><p role="status"></p></form>';
+    page.innerHTML = '<div class="jr-card-comments"></div><form><label>Новый комментарий<textarea required maxlength="10000" rows="4"></textarea></label><button class="btn btn-primary" type="submit">Добавить комментарий</button><p role="status"></p></form>';
     const list = page.querySelector('.jr-card-comments');
     const render = items => {
-      list.innerHTML = items.map(item => '<article><strong>' + jrEscape(item.author) + '</strong> · ' +
-        jrEscape(new Date(item.createdAt).toLocaleString('ru-RU', { timeZone:'Europe/Moscow' })) +
-        '<p style="white-space:pre-wrap;overflow-wrap:anywhere">' + jrEscape(item.body) + '</p></article>').join('') || '<p>Комментариев пока нет.</p>';
+      list.innerHTML = items.map(item => {
+        const date = new Date(item.createdAt).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });
+        return `<article class="jr-comment-card">
+          <header><strong>${jrEscape(item.author)}</strong><time datetime="${jrEscape(item.createdAt)}">${jrEscape(date)}</time></header>
+          <p>${jrEscape(item.body)}</p>
+        </article>`;
+      }).join('') || '<p>Комментариев пока нет.</p>';
     };
     render(entries);
     const form = page.querySelector('form'), field = form.querySelector('textarea'), button = form.querySelector('button');
