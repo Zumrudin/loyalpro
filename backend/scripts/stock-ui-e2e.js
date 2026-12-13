@@ -7,6 +7,151 @@ const fs = require('fs'),
 const { withEnvironment } = require('./stock-e2e');
 const { pool } = require('../db');
 const root = path.join(__dirname, '../../frontend');
+async function receiptBrowserCheck({ page, request, q }) {
+  const preview = '/tmp/stock-receipt-preview';
+  fs.mkdirSync(preview, { recursive: true });
+  const field = (row, name) => `#stockReceiptLines [data-receipt-line="${row}"] [data-field="${name}"]`;
+  const set = (selector, value) => page.$eval(selector, (el, v) => {
+    el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  const capture = async stage => {
+    for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
+      await page.setViewport({ width, height: 1100 });
+      await page.evaluate(t => {
+        document.documentElement.dataset.theme = t;
+        document.documentElement.dataset.skin = t === 'light' ? 'ivory' : '';
+        document.getElementById('stockDocModal').scrollTop = 0;
+      }, theme);
+      assert.equal(await page.$eval('#stockDocBody', el => el.scrollWidth <= el.clientWidth + 1), true, `${stage} body overflow ${theme}/${width}`);
+      assert.equal(await page.$eval('#stockReceiptLines', el => el.scrollWidth <= el.clientWidth + 1), true, `${stage} lines overflow ${theme}/${width}`);
+      for (const selector of ['[data-stock-receipt-action="add"]', '#stockDocSave']) {
+        const contrast = await page.$eval(selector, el => {
+          const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(Number)
+            .map(v => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; })
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+          const style = getComputedStyle(el), a = luminance(style.color), b = luminance(style.backgroundColor);
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        });
+        assert.ok(contrast >= 4.5, `${stage} button contrast ${theme}/${width}: ${contrast.toFixed(2)}`);
+      }
+      await page.screenshot({ path: `${preview}/${stage}-${theme}-${width}.png` });
+      if (width === 390) {
+        await page.$eval('#stockDocSave', el => el.scrollIntoView({ block: 'end' }));
+        await page.screenshot({ path: `${preview}/${stage}-${theme}-${width}-bottom.png` });
+      }
+    }
+    await page.setViewport({ width: 1280, height: 1100 });
+  };
+  const save = async method => {
+    const response = page.waitForResponse(r => r.url().includes('/api/stock/documents') && r.request().method() === method);
+    await page.click('#stockDocSave');
+    const result = await response;
+    assert.equal(result.ok(), true, `receipt ${method} HTTP ${result.status()}`);
+    const data = await result.json();
+    await page.waitForFunction(() => !document.getElementById('stockDocModal').open);
+    return data;
+  };
+  await page.evaluate(() => stockDocumentOpen('receipt'));
+  await page.waitForSelector('#stockReceiptDate');
+  await page.select('#stockReceiptStorage', '1');
+  assert.equal(await page.$('#stockReceiptStorage option[value="3"]'), null, 'foreign warehouse absent');
+  await set('#stockReceiptDate', '2026-12-12');
+  await page.select('#stockReceiptHour', '0');
+  await page.select('#stockReceiptMinute', '5');
+  await page.type('#stockReceiptSupplier', 'Browser supplier');
+  await page.click('[data-stock-receipt-action="supplier"]');
+  await page.waitForFunction(() => STOCK_RECEIPT.supplierId != null);
+  assert.equal((await q("SELECT count(*)::int AS n FROM stock_suppliers WHERE salon_id=1 AND title='Browser supplier'")).rows[0].n, 1);
+  await set('#stockReceiptSupplier', 'Synthetic');
+  await page.click('[data-stock-receipt-supplier="1"]');
+  await page.type(field(0, 'good'), 'Synthetic receipt A');
+  await page.waitForSelector('[data-stock-receipt-pick="3"]');
+  await page.click('[data-stock-receipt-pick="3"]');
+  await set(field(0, 'qty'), 2);
+  await set(field(0, 'costPerUnit'), 10);
+  await set(field(0, 'discount'), 10);
+  await set(field(0, 'amount'), 27);
+  assert.equal(await page.$eval('#stockReceiptLines [data-field="costPerUnit"]', el => Number(el.value)), 15);
+  await set(field(0, 'costPerUnit'), 10);
+  await page.click('[data-stock-receipt-action="list"]');
+  await page.waitForSelector('[data-stock-receipt-select="4"]');
+  await set('#stockReceiptPickerSearch', 'receipt B');
+  await page.waitForFunction(() => document.querySelectorAll('[data-stock-receipt-select]').length === 1);
+  await page.click('[data-stock-receipt-select="4"]');
+  await page.click('[data-stock-receipt-action="selected"]');
+  await set(field(1, 'qty'), 3);
+  await set(field(1, 'costPerUnit'), 4);
+  assert.equal(await page.$$eval('[data-receipt-empty]', rows => rows.length), 1);
+  assert.equal(await page.$eval('[data-receipt-empty] [data-field="qty"]', el => el.disabled), true);
+  // Import through the actual multipart API; it must not write a document.
+  const countBefore = (await q('SELECT count(*)::int AS n FROM stock_documents')).rows[0].n;
+  const csv = path.join(preview, 'synthetic-import.csv');
+  fs.writeFileSync(csv, 'Наименование;Цена;Количество;Единица;Скидка\nSynthetic receipt A;5;2;ml;0\nUnknown synthetic item;1;1;pc;0\n');
+  await (await page.$('#stockReceiptFile')).uploadFile(csv);
+  await page.waitForFunction(() => document.getElementById('stockReceiptImportResult').textContent.includes('Добавлено строк: 1'));
+  assert.match(await page.$eval('#stockReceiptImportResult', el => el.textContent), /Unknown synthetic item/);
+  assert.equal((await q('SELECT count(*)::int AS n FROM stock_documents')).rows[0].n, countBefore);
+  assert.equal(await page.$eval('#stockReceiptLines [data-receipt-line="2"] [data-field="unitType"]', el => el.value), '2');
+  await page.click('[data-stock-receipt-remove="2"]');
+  await set('#stockReceiptComment', 'Synthetic browser receipt');
+  await capture('create');
+  const created = await save('POST');
+  let detail = await request('GET', '/documents/' + created.id);
+  assert.equal(detail.lines.length, 2);
+  assert.equal(Number(detail.total_cost), 30);
+  assert.equal(new Date(detail.doc_date).toISOString(), '2026-12-11T21:05:00.000Z');
+  assert.equal(detail.is_paid, false);
+  await page.evaluate(id => stockOpenDocument(id), created.id);
+  await page.click(`[data-stock-receipt-edit="${created.id}"]`);
+  await page.waitForSelector('#stockReceiptDate');
+  assert.equal(await page.$eval('#stockReceiptDate', el => el.value), '2026-12-12');
+  assert.equal(await page.$eval('#stockReceiptHour', el => el.value), '0');
+  assert.equal(await page.$eval('#stockReceiptMinute', el => el.value), '5');
+  assert.equal(await page.$eval('#stockReceiptType', el => el.disabled), true);
+  await page.select('#stockReceiptStorage', '2');
+  await set(field(0, 'qty'), 3);
+  await set(field(0, 'costPerUnit'), 20);
+  await page.click('#stockReceiptPaid');
+  await capture('edit');
+  await save('PUT');
+  detail = await request('GET', '/documents/' + created.id);
+  assert.equal(Number(detail.storage_id), 2);
+  assert.equal(Number(detail.supplier_id), 1);
+  assert.equal(detail.is_paid, true);
+  assert.ok(detail.paid_at);
+  assert.equal(Number(detail.total_cost), 66);
+  assert.equal(detail.lines.length, 2);
+  assert.equal(Number(detail.lines.find(l => Number(l.good_row_id) === 3).qty), 3);
+  assert.equal(Number(detail.lines.find(l => Number(l.good_row_id) === 3).cost_per_unit), 20);
+  const movements = (await q('SELECT salon_id,storage_id,deleted_at FROM stock_movements WHERE document_id=$1', [created.id])).rows;
+  assert.equal(movements.length, 4);
+  assert.equal(movements.filter(m => !m.deleted_at).length, 2);
+  assert.ok(movements.every(m => Number(m.salon_id) === 1));
+  assert.ok(movements.filter(m => !m.deleted_at).every(m => Number(m.storage_id) === 2));
+  const balances = await request('GET', '/balances?storage=2');
+  assert.equal(Number(balances.find(b => Number(b.good_row_id) === 3).qty_base), 15);
+  assert.equal(Number(balances.find(b => Number(b.good_row_id) === 4).qty_base), 3);
+  assert.equal((await q('SELECT count(*)::int AS n FROM finance_operations')).rows[0].n, 0, 'paid checkbox creates no cash operation');
+  await page.evaluate(id => stockReceiptOpen(id), created.id);
+  await request('PUT', `/documents/${created.id}`, { kind: 'receipt', storageId: 2, supplierId: 1,
+    docDate: detail.doc_date, updatedAt: detail.updated_at, isPaid: true, comment: 'Synthetic concurrent edit',
+    lines: detail.lines.map(l => ({ goodRowId: l.good_row_id, qty: l.qty, unitType: l.unit_type, costPerUnit: l.cost_per_unit, discount: l.discount })) });
+  await set(field(0, 'qty'), 9);
+  const staleResponse = page.waitForResponse(r => r.url().endsWith(`/api/stock/documents/${created.id}`) && r.request().method() === 'PUT');
+  await page.click('#stockDocSave');
+  assert.equal((await staleResponse).status(), 409);
+  await page.waitForFunction(() => document.getElementById('stockDocSave').disabled && document.getElementById('stockDocError').textContent.includes('откройте документ заново'));
+  assert.equal(await page.$eval('#stockReceiptLines [data-field="qty"]', el => Number(el.value)), 9, 'stale draft preserved');
+  assert.equal(Number((await request('GET', '/documents/' + created.id)).lines.find(l => Number(l.good_row_id) === 3).qty), 3, 'stale draft not persisted');
+  await page.evaluate(() => stockDocumentClose());
+  const history = await request('GET', `/documents/${created.id}/history`);
+  assert.ok(history.events.some(e => e.action === 'document_changed'), 'history includes edit');
+  await page.evaluate(id => stockOpenOperationHistory(id), created.id);
+  assert.match(await page.$eval('#stockDocBody', el => el.textContent), /История изменений/);
+  await page.evaluate(() => stockDocumentClose());
+  await request('POST', `/documents/${created.id}/cancel`, { reason: 'Synthetic browser receipt complete' });
+  console.log('PASS browser receipt: two lines, supplier create/select, search/list, CSV matched/unmatched, amount recalculation, Moscow date, edit/storage/paid, balances/movements/tenant/history, stale draft protection, 12 screenshots.');
+}
 async function browserCheck({ app, base, token, request, q }) {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const section = html.slice(
@@ -33,6 +178,7 @@ async function browserCheck({ app, base, token, request, q }) {
       'stock',
       'stock-balances',
       'stock-docs',
+      'stock-receipt',
       'stock-sale',
       'stock-inventory',
       'stock-refs',
@@ -68,6 +214,7 @@ async function browserCheck({ app, base, token, request, q }) {
       errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('dialog', (d) => d.accept());
+    await page.emulateTimezone('America/Los_Angeles');
     await page.evaluateOnNewDocument((t) => localStorage.setItem('lp_tk', t), token());
     await page.goto(base + '/__stock-test#stock', { waitUntil: 'networkidle0' });
     await page.evaluate(() => loadStock());
@@ -85,24 +232,12 @@ async function browserCheck({ app, base, token, request, q }) {
         );
         await page.screenshot({ path: `/tmp/stock-${theme}-${width}.png`, fullPage: true });
       }
-    await page.evaluate(() => stockDocumentOpen('receipt'));
-    assert.equal(
-      await page.$eval('#stockDocModal', (el) => el.open),
-      true,
-      'Receipt dialog: ' + (await page.$eval('#stockStatus', (el) => el.textContent)) + ' errors=' + errors.join(';'),
-    );
-    await page.select('#stockDocStorage', '1');
-    await page.evaluate(() => stockLineGood('stockDoc', 0, '1 — Synthetic <cream>'));
-    await page.$eval('#stockDocLines [data-field="qty"]', (el) => (el.value = '10'));
-    await page.$eval('#stockDocLines [data-field="costPerUnit"]', (el) => (el.value = '2'));
-    await page.click('#stockDocSave');
-    await page
-      .waitForFunction(() => !document.getElementById('stockDocModal').open, { timeout: 5000 })
-      .catch(async () => {
-        throw new Error('Receipt save: ' + (await page.$eval('#stockDocError', (el) => el.textContent)));
-      });
-    console.log('browser receipt passed');
-    assert.equal(Number((await request('GET', '/balances'))[0].qty_base), 10);
+    await receiptBrowserCheck({ page, request, q });
+    // Retain the established sale/inventory fixture after cancelling the new receipt scenario.
+    await request('POST', '/documents', { kind: 'receipt', storageId: 1,
+      docDate: '2026-12-12T12:00:00+03:00',
+      lines: [{ goodRowId: 1, qty: 10, costPerUnit: 2, unitType: 1 }] }, { status: 201 });
+    assert.equal(Number((await request('GET', '/balances')).find(b => Number(b.good_row_id) === 1).qty_base), 10);
     await page.evaluate(() => stockSaleOpen({ clientId: 1, recordId: 90, staffYcId: 30 }));
     await page.waitForSelector('#stockSaleModal[open]');
     await page.evaluate(() => stockLineGood('stockSale', 0, '1 — Synthetic <cream>'));
@@ -192,7 +327,8 @@ async function browserCheck({ app, base, token, request, q }) {
       document.getElementById('jrModal').showModal();
     });
     await page.evaluate(() => jrStockTab('goods'));
-    await page.evaluate(() => jrStockSell());
+    // The appointment now edits goods inline; verify modal stacking through the stock sale entry point.
+    await page.evaluate(() => stockSaleOpen({ clientId: 1, recordId: 90, staffYcId: 30 }));
     await page.waitForSelector('#stockSaleModal[open]');
     assert.equal(await page.$eval('#jrModal', (el) => el.open), true);
     await page.screenshot({ path: '/tmp/stock-stacked-dialogs.png', fullPage: true });

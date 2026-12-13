@@ -18,6 +18,7 @@ const TABLES = [
   'stock_suppliers',
   'stock_documents',
   'stock_movements',
+  'stock_document_events',
   'stock_openings',
   'stock_inventory_lines',
   'stock_ingest_pending',
@@ -61,6 +62,13 @@ async function withEnvironment(fn) {
       }
     }
     await q('SET LOCAL search_path TO pg_temp');
+    const { STOCK_RECEIPT_DDL, STOCK_TENANT_INTEGRITY_DDL, STOCK_HISTORY_DDL } = require('../migrations');
+    await q(STOCK_RECEIPT_DDL);
+    await q(STOCK_TENANT_INTEGRITY_DDL);
+    for (const ddl of STOCK_HISTORY_DDL) {
+      await q(ddl.replace('CREATE TABLE IF NOT EXISTS', 'CREATE TEMP TABLE IF NOT EXISTS')
+        .replace(/FUNCTION stock_audit_/g, 'FUNCTION pg_temp.stock_audit_'));
+    }
     // New sale fields are exercised only in isolated TEMP tables, never public schema.
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_id UUID');
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_hash TEXT');
@@ -104,6 +112,8 @@ async function withEnvironment(fn) {
     await q(
       "INSERT INTO yclients_goods_catalog(id,salon_id,yclients_good_id,title,source,unit,service_unit,unit_equals,unit_id,service_unit_id,local_sale_price,unit_actual_cost) VALUES(1,1,101,'Synthetic <cream>','loyalpro','pc','pc',1,1,1,10,2),(2,2,202,'Other tenant','loyalpro','pc','pc',1,1,1,10,2)",
     );
+    await q("INSERT INTO stock_suppliers(id,salon_id,title) VALUES(1,1,'Synthetic supplier'),(2,2,'Foreign supplier')");
+    await q("INSERT INTO yclients_goods_catalog(id,salon_id,yclients_good_id,title,source,unit,service_unit,unit_equals,stock_active) VALUES(3,1,NULL,'Synthetic receipt A','loyalpro','pc','ml',5,true),(4,1,NULL,'Synthetic receipt B','loyalpro','pc','pc',1,true)");
     await q(
       'INSERT INTO stock_settings(salon_id,enabled,default_sale_storage_id,default_service_storage_id) VALUES(1,true,1,1),(2,true,3,3)',
     );
@@ -179,6 +189,28 @@ async function acceptance({ request, q }) {
     { status: 400 },
   );
   await post('/sales', { storageId: 1, clientId: 1, gift: true, lines: [line], payments: [] }, { status: 400 });
+  // Receipt API acceptance uses dedicated synthetic goods so existing sale checks stay independent.
+  const receiptBody = { ...doc, supplierId: 1, lines: [
+    {goodRowId:3,qty:2,unitType:1,costPerUnit:100}, {goodRowId:4,qty:3,unitType:1,costPerUnit:20}] };
+  const editable = await post('/documents', receiptBody);
+  const revised = await request('PUT', `/documents/${editable.id}`, { ...receiptBody,
+    storageId:2,isPaid:true,updatedAt:editable.updated_at,lines:[
+      {goodRowId:3,qty:3,unitType:1,costPerUnit:110}, {goodRowId:4,qty:4,unitType:1,costPerUnit:25}] });
+  assert.equal(revised.is_paid,true); assert.ok(revised.paid_at);
+  assert.equal(Number(revised.total_cost),430); assert.equal(revised.lines.length,2);
+  assert.equal(revised.supplier_title,'Synthetic supplier');
+  const revisedBalances=(await request('GET','/balances')).filter(r=>[3,4].includes(Number(r.good_row_id)));
+  assert.deepEqual(revisedBalances.map(r=>[Number(r.good_row_id),Number(r.storage_id),Number(r.qty_base)]).sort(),[[3,2,15],[4,2,4]]);
+  const receiptMovements=(await q('SELECT salon_id,deleted_at FROM stock_movements WHERE document_id=$1',[editable.id])).rows;
+  assert.equal(receiptMovements.length,4); assert.equal(receiptMovements.filter(r=>r.deleted_at).length,2);
+  assert.ok(receiptMovements.every(r=>r.salon_id===1));
+  const receiptHistory=await request('GET',`/documents/${editable.id}/history`);
+  assert.ok(receiptHistory.events.some(e=>e.action==='document_changed'));
+  assert.ok(receiptHistory.events.some(e=>e.action==='movement_deleted'));
+  const stale=await request('PUT',`/documents/${editable.id}`,{...receiptBody,updatedAt:editable.updated_at},{status:409});
+  assert.equal(stale.code,'stale');
+  await request('PUT',`/documents/${editable.id}`,{...receiptBody,supplierId:2,updatedAt:revised.updated_at},{status:400});
+  await request('POST',`/documents/${editable.id}/cancel`,{reason:'Synthetic receipt acceptance complete'});
   const receipt = await post('/documents', doc);
   assert.equal(Number((await request('GET', '/balances'))[0].qty_base), 10);
   const docsBefore = (await q('SELECT count(*) AS n FROM stock_documents')).rows[0].n;

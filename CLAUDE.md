@@ -566,6 +566,7 @@ agent-orchestrator, agent-followup-worker. Read-only проверка реаль
 
 
 ### Склад и товары («Управление → Товары», ветка feat/stock-goods, 14.11.2026)
+- Локально 13.12.2026 — форма прихода (создание/правка, сумма/скидка, поставщик, CSV/XLSX, отметка оплаты без кассовой операции), tenant-FK и аудит; 90 suites/1937 tests +42 UI tests + PostgreSQL/API/Puppeteer PASS, 12 снимков двух тем/ширин. Dev/production не менялись. Отчёт: `docs/2026-12-12-stock-receipt-form.md`.
 - Реализация и приёмка: `docs/superpowers/plans/2026-11-13-stock-goods.md`,
   `docs/2026-11-13-stock-acceptance.md`, `docs/2026-11-13-stock-review.md`. Ветка ещё не развёрнута.
 - API `/api/stock`, роли owner/admin; изменение настроек складов — только owner.
