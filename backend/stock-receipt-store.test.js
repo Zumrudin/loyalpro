@@ -25,7 +25,7 @@ test('updateDocumentHeader uses transaction and tenant, replaces only editable h
     comment: 'Тест', totalCost: 125, isPaid: true, paidAt: date })).toEqual({ id: 30 });
   const [sql, params] = q.mock.calls[0];
   expect(sql).toMatch(/WHERE salon_id = \$1 AND id = \$2/);
-  expect(sql).toMatch(/updated_at = NOW\(\)/);
+  expect(sql).toContain("updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')");
   expect(sql).toMatch(/kind = 'receipt'/);
   expect(sql).not.toMatch(/SET kind|origin =|status =|finance_operations/);
   expect(params).toEqual([1, 30, date, 10, 20, 'Тест', 125, true, date]);

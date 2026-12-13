@@ -4,7 +4,10 @@ const { db } = require('../../db');
 
 // ── Склады ──
 const STORAGE_COLS = 'id, yclients_storage_id, title, for_service, for_sale, comment, weight, is_active, synced_at';
-const listStorages = (salonId) => db.any(`SELECT ${STORAGE_COLS} FROM stock_storages WHERE salon_id = $1 ORDER BY is_active DESC, weight NULLS LAST, title`, [salonId]);
+async function listStorages(salonId, q) {
+  const sql = `SELECT ${STORAGE_COLS} FROM stock_storages WHERE salon_id = $1 ORDER BY is_active DESC, weight NULLS LAST, title`;
+  return q ? (await q(sql, [salonId])).rows : db.any(sql, [salonId]);
+}
 const storageById = (salonId, id) => db.oneOrNone(`SELECT ${STORAGE_COLS} FROM stock_storages WHERE salon_id = $1 AND id = $2`, [salonId, id]);
 async function upsertStorage(salonId, s) {
   return db.oneOrNone(`
@@ -84,12 +87,13 @@ const touchCategoriesSynced = (salonId) => db.query(`
 const GOOD_COLS = `id, yclients_good_id, title, unit, service_unit, unit_equals, stock_active, source, local_sale_price, sale_price,
   category_path, local_category, category_title, unit_id, service_unit_id, critical_amount, barcode, article, comment, local_note,
   actual_cost, unit_actual_cost, loyalty_abonement_type_id, loyalty_certificate_type_id`;
-async function listGoods(salonId, { search = '', source = null, active = null } = {}) {
+async function listGoods(salonId, { search = '', source = null, active = null } = {}, q) {
   const params = [salonId]; let where = 'salon_id = $1';
   if (search) { params.push(`%${String(search).replace(/[\\%_]/g, '\\$&')}%`); where += ` AND (title ILIKE $${params.length} OR article ILIKE $${params.length} OR barcode ILIKE $${params.length})`; }
   if (source === 'yclients' || source === 'loyalpro') { params.push(source); where += ` AND source = $${params.length}`; }
   if (active === true || active === false) { params.push(active); where += ` AND stock_active = $${params.length}`; }
-  return db.any(`SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE ${where} ORDER BY title LIMIT 2000`, params);
+  const sql = `SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE ${where} ORDER BY title${q ? '' : ' LIMIT 2000'}`;
+  return q ? (await q(sql, params)).rows : db.any(sql, params);
 }
 const goodById = (salonId, id) => db.oneOrNone(`SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE salon_id = $1 AND id = $2`, [salonId, id]);
 const setGoodActiveByYcId = (salonId, ycGoodId, active) => db.query(
@@ -232,7 +236,7 @@ async function updateDocumentHeader(q, salonId, id, h) {
   const result = await q(`UPDATE stock_documents SET doc_date = $3, storage_id = $4, supplier_id = $5,
     comment = $6, total_cost = $7, is_paid = (kind = 'receipt' AND $8),
     paid_at = CASE WHEN kind = 'receipt' AND $8 THEN COALESCE($9::timestamptz, paid_at, NOW()) END,
-    updated_at = NOW() WHERE salon_id = $1 AND id = $2 RETURNING *`,
+    updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond') WHERE salon_id = $1 AND id = $2 RETURNING *`,
   [salonId, id, h.docDate, h.storageId, h.supplierId ?? null, h.comment ?? null,
     h.totalCost ?? null, isPaid, isPaid ? h.paidAt ?? null : null]);
   return result.rows[0] || null;
@@ -267,12 +271,15 @@ async function documentByRequestId(salonId, requestId, q) {
   const sql = 'SELECT * FROM stock_documents WHERE salon_id = $1 AND request_id = $2';
   return q ? (await q(`${sql} FOR UPDATE`, [salonId, requestId])).rows[0] || null : db.oneOrNone(sql, [salonId, requestId]);
 }
-const listMovementsByDocument = (salonId, docId) => db.any(`
-  SELECT m.*, g.title, g.unit, g.service_unit, g.unit_equals, s.title AS storage_title
+async function listMovementsByDocument(salonId, docId, q) {
+  const sql = `
+  SELECT m.*, g.title, g.article, g.unit, g.service_unit, g.unit_equals, s.title AS storage_title
   FROM stock_movements m
   JOIN yclients_goods_catalog g ON g.id = m.good_row_id AND g.salon_id = m.salon_id
   JOIN stock_storages s ON s.id = m.storage_id AND s.salon_id = m.salon_id
-  WHERE m.salon_id = $1 AND m.document_id = $2 ORDER BY m.id`, [salonId, docId]);
+  WHERE m.salon_id = $1 AND m.document_id = $2 ORDER BY m.id`;
+  return q ? (await q(sql, [salonId, docId])).rows : db.any(sql, [salonId, docId]);
+}
 const cancelDocument = (q, salonId, id, reason) => q(`
   UPDATE stock_documents SET status = 'cancelled', cancelled_at = NOW(), cancel_reason = $3, updated_at = NOW()
   WHERE salon_id = $1 AND id = $2`, [salonId, id, reason]);

@@ -33,36 +33,67 @@ async function document(salonId, id, q, inventory = false) {
   if (!d || (inventory && d.kind !== 'inventory')) m.fail('Документ не найден.', 404, 'not_found');
   return d;
 }
-async function detail(salonId, id, inventory = false) {
-  const d = await document(salonId, id, undefined, inventory);
+async function detail(salonId, id, inventory = false, q) {
+  const d = await document(salonId, id, q, inventory);
   let sale = {};
   if (d.kind === 'sale') sale = { payments: await store.listDocumentPayments(salonId, id),
     ...(await store.salePaymentSummary(null, salonId, id, d.total_cost, d.status)) };
-  return { ...d, ...sale, lines: await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id)) };
+  const supplier = d.supplier_id == null ? null : await store.supplierById(salonId, d.supplier_id, q);
+  const lines = await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id, q));
+  return { ...d, ...sale, supplier_title: supplier?.title || null,
+    lines: d.kind === 'receipt' ? lines.filter(l => !l.deleted_at || (d.status === 'cancelled' && d.cancelled_at && new Date(l.deleted_at).getTime() === new Date(d.cancelled_at).getTime())) : lines };
 }
 async function activeStorage(salonId, id) {
   const s = await store.storageById(salonId, checkId(id));
   if (!s || !s.is_active) validation(['Склад не найден или неактивен.']);
   return s;
 }
-async function create(salonId, userId, body) {
-  const b = body || {};
-  const [storages, goods] = await Promise.all([store.listStorages(salonId), store.listGoods(salonId)]);
+async function validatedInput(salonId, userId, b, q) {
+  const storages = await store.listStorages(salonId, q);
+  const goods = await store.listGoods(salonId, {}, q);
   const result = m.validateDocument({ ...b, lines: Array.isArray(b.lines) ? b.lines.map(l => l || {}) : b.lines }, {
     storages: storages.filter(s => s.is_active).map(s => ({ id: s.id, forService: s.for_service, forSale: s.for_sale })),
     goods: new Map(goods.map(g => [Number(g.id), { stockActive: g.stock_active, unitEquals: g.unit_equals }])) });
   if (!['receipt', 'writeoff', 'move'].includes(b.kind)) result.errors.push('Вид документа: приход, списание или перемещение.');
   if (!validId(b.storageId) || (b.kind === 'move' && !validId(b.toStorageId))) result.errors.push('Некорректный id склада.');
+  if (b.isPaid !== undefined && typeof b.isPaid !== 'boolean') result.errors.push('isPaid: true или false.');
+  if (b.isPaid === true && b.kind !== 'receipt') result.errors.push('Отметка оплаты доступна только для прихода.');
   if (b.supplierId != null) {
-    if (!validId(b.supplierId) || !(await store.listSuppliers(salonId)).some(s => Number(s.id) === Number(b.supplierId))) result.errors.push('Поставщик не найден.');
+    const supplier = validId(b.supplierId) ? await store.supplierById(salonId, Number(b.supplierId), q) : null;
+    if (!supplier || !supplier.is_active) result.errors.push('Поставщик не найден.');
   }
   if (result.errors.length) validation(result.errors);
   const { lines, ...normalized } = result.normalized;
+  return { lines, warnings: result.warnings, input: { ...normalized,
+    supplierId: b.supplierId == null ? null : Number(b.supplierId), isPaid: b.isPaid === true,
+    origin: 'loyalpro', status: 'posted', createdBy: userId } };
+}
+async function create(salonId, userId, body) {
   return transaction(salonId, async q => {
-    const input = { ...normalized, supplierId: b.supplierId == null ? null : Number(b.supplierId), origin: 'loyalpro', status: 'posted', createdBy: userId };
+    const { input, lines, warnings } = await validatedInput(salonId, userId, body || {}, q);
     const d = await store.insertDocument(q, salonId, input);
     await ledger.postDocument(q, salonId, { ...input, ...d }, lines);
-    return { ...d, lines, warnings: result.warnings };
+    return { ...d, lines, warnings };
+  });
+}
+async function update(salonId, userId, id, body) {
+  const b = body || {};
+  return transaction(salonId, async q => {
+    const d = await document(salonId, id, q);
+    if (d.origin !== 'loyalpro') m.fail('Зеркальный документ нельзя изменить.', 409, 'mirror');
+    if (d.status !== 'posted') m.fail('Документ не проведён или отменён.', 409, 'not_posted');
+    if (d.kind !== 'receipt' || (b.kind !== undefined && b.kind !== 'receipt')) m.fail('Можно изменить только приход.', 409, 'kind');
+    if (typeof b.updatedAt !== 'string' || !Number.isFinite(Date.parse(b.updatedAt))) validation(['Укажите updatedAt документа.']);
+    if (new Date(d.updated_at).getTime() !== Date.parse(b.updatedAt)) m.fail('Документ уже изменён. Обновите форму.', 409, 'stale');
+    const { input, lines, warnings } = await validatedInput(salonId, userId, { ...b, kind: 'receipt' }, q);
+    const oldLines = await q('SELECT good_row_id, storage_id FROM stock_movements WHERE salon_id = $1 AND document_id = $2 AND deleted_at IS NULL', [salonId, Number(id)]);
+    await store.softDeleteDocumentMovements(q, salonId, Number(id));
+    await store.updateDocumentHeader(q, salonId, Number(id), input);
+    await ledger.postDocument(q, salonId, { ...input, id: Number(id) }, lines);
+    const affected = new Set([...oldLines.rows.map(l => `${l.good_row_id}:${l.storage_id}`), ...lines.map(l => `${l.goodRowId}:${input.storageId}`)]);
+    const balances = await store.balances(salonId, {}, q);
+    if (balances.some(r => affected.has(`${r.good_row_id}:${r.storage_id}`) && Number(r.qty_base) < 0)) warnings.push('После правки остаток товара отрицательный.');
+    return { ...(await detail(salonId, id, false, q)), warnings };
   });
 }
 async function cancel(salonId, userId, id, reason) {
@@ -165,4 +196,4 @@ async function openingReset(salon, userId, body) {
     return { ...d, lines: [line] };
   });
 }
-module.exports = { transaction, create, cancel, inventoryCreate, inventorySetLines, inventoryPost, openingReset, detail, categoryMatches };
+module.exports = { transaction, create, update, cancel, inventoryCreate, inventorySetLines, inventoryPost, openingReset, detail, categoryMatches };

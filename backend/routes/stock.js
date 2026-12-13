@@ -207,6 +207,21 @@ router.get('/reports/turnover', wrap('turnover', async (req, res) => {
 router.post('/documents', wrap('document-create', async (req, res) => {
   res.status(201).json(await documents.create(req.user.salonId, req.user.userId, bodyOf(req)));
 }));
+const receiptImport = require('../services/stock/import-lines');
+const receiptUpload = require('multer')({ storage: require('multer').memoryStorage(),
+  limits: { fileSize: receiptImport.MAX_BYTES, files: 1, fields: 0 } }).single('file');
+router.post('/documents/import-lines', (req, res, next) => {
+  receiptUpload(req, res, err => err ? bad(res, ['Нужен один файл до 2 МБ в поле file.']) : next());
+}, wrap('document-import', async (req, res) => {
+  const rows = await receiptImport.parseFile(req.file?.buffer);
+  // Read only; use the transaction-aware catalog path without the UI's 2000-item cap.
+  const goods = await store.listGoods(req.user.salonId, {}, async (sql, params) => ({ rows: await db.any(sql, params) }));
+  res.json(receiptImport.matchRows(rows, goods));
+}));
+router.put('/documents/:id', wrap('document-update', async (req, res) => {
+  const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
+  res.json(await documents.update(req.user.salonId, req.user.userId, did, bodyOf(req)));
+}));
 router.get('/documents/:id/history', wrap('document-history', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
   res.json(await stockHistory.load(req.user.salonId, did));
