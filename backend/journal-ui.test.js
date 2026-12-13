@@ -1993,3 +1993,11 @@ test('card add-service picker excludes unassigned and other-specialist services'
  expect(h.get('jrCardQuick').innerHTML).not.toContain('Other specialist');
  expect(h.get('jrCardAll').innerHTML).not.toContain('No assignment');
 });
+
+test('desktop appointment card caps its size and type on wide screens', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../frontend/css/journal.css'), 'utf8');
+  const rule = css.match(/@media \(min-width:1200px\)\s*\{\s*#jrModal\.jr-dialog-card\s*\{([^}]+)\}/)[1];
+  expect(rule).toContain('width:min(94vw,1204px)');
+  expect(rule).toContain('height:min(96dvh,832px)');
+  expect(rule).toContain('font-size:15px');
+});

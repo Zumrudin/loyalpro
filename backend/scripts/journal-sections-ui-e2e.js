@@ -1,5 +1,5 @@
 'use strict';
-// Offline browser acceptance for the five client sections in the appointment
+// Offline browser acceptance for the six client sections in the appointment
 // window. The page is assembled from the real journal stylesheet and the
 // journal classic scripts in index.html order. All API reads are mocked in the
 // browser; this script never starts a server, touches a database, or sends a
@@ -54,14 +54,19 @@ const VISITS = {
 };
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const scripts = journalScripts.map(file => `<script>${read(file)}\n</script>`).join('\n');
+const homeCareStart = index.indexOf('<!-- HOME CARE FORM OVERLAY -->');
+const homeCareForms = index.slice(homeCareStart, index.indexOf('<!-- MODALS -->', homeCareStart));
+const scripts = ['js/core/ui-events.js', 'js/core/dynamic-events.js', 'js/core/static-events.js',
+  'js/core/utils.js', 'js/pages/home-care.js', ...journalScripts]
+  .map(file => `<script>${read(file).replace(/<\/script/gi, '<\\/script')}\n</script>`).join('\n');
 const styles = journalStyles.map(file => `<style data-source="${file}">${read(file)}</style>`).join('\n');
 const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="https://journal-sections.test/">${styles}</head><body data-page="journal">
   <dialog id="jrModal" class="jr-dialog" aria-labelledby="jrModalTitle">
     <div class="jr-dialog-head"><h2 id="jrModalTitle">Запись</h2><button class="btn btn-sec" aria-label="Закрыть карточку" onclick="jrClose()">✕</button></div>
     <div id="jrModalBody"></div><div id="jrModalError" class="jr-error" role="alert"></div><div id="jrCloseAsk" class="jr-close-ask" role="alertdialog" aria-live="assertive" hidden></div>
   </dialog>
-  <script>const TOKEN='synthetic-token'; const ME={role:'owner'}; function notify(){};</script>
+  ${homeCareForms}
+  <script>const TOKEN='synthetic-token'; const ME={role:'owner'};</script>
   ${scripts}
 </body></html>`;
 
@@ -121,7 +126,15 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     const unexpectedRequests = [];
     await page.setRequestInterception(true);
-    page.on('request', request => { unexpectedRequests.push(`${request.method()} ${request.url()}`); request.abort(); });
+    page.on('request', request => {
+      if (request.url().startsWith('data:')) { request.continue(); return; }
+      if (request.url() === 'https://journal-sections.test/fonts/Roboto.ttf') {
+        request.respond({ contentType: 'font/ttf', body: fs.readFileSync(path.join(frontend, 'fonts/Roboto.ttf')) });
+        return;
+      }
+      unexpectedRequests.push(`${request.method()} ${request.url()}`);
+      request.abort();
+    });
     await page.setContent(html, { waitUntil: 'load' });
     await page.evaluate((record, summary, loyalty, visits) => {
       window.__jrCalls = [];
@@ -133,6 +146,12 @@ async function main() {
         Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: () => `synthetic-${++sequence}` });
       }
       jrStockBind = () => {};
+      window.api = async (method, url) => {
+        if (url.startsWith('/api/home-care/journal-context?')) return { client_id: 15, client_name: record.clientName, record_id: 25 };
+        if (url.startsWith('/api/home-care?')) return { total: 1, rows: [{ id: 1, record_id: 25, created_at: record.date }] };
+        if (url === '/api/template-settings') return {};
+        throw new Error('Unexpected synthetic API request');
+      };
       jrApi = async request => {
         window.__jrCalls.push(String(request));
         if (String(request).startsWith('records/')) return structuredClone(record);
@@ -153,28 +172,66 @@ async function main() {
     const initial = await page.evaluate(() => ({
       comment: document.getElementById('jrCommentEdit'),
       x: document.getElementById('jrModalBody').getBoundingClientRect().x,
-      ids: ['jrTreatmentPlansOpen', 'jrMedicalCardOpen', 'jrVisitsOpen', 'jrLoyaltyOpen', 'jrClientAccountsOpen'].map(id => document.getElementById(id)?.id || null),
+      ids: ['jrPrescriptionsOpen', 'jrMedicalCardOpen', 'jrVisitsOpen', 'jrLoyaltyOpen', 'jrClientAccountsOpen'].map(id => document.getElementById(id)?.id || null),
     }));
-    assert.deepEqual(initial.ids, ['jrTreatmentPlansOpen', 'jrMedicalCardOpen', 'jrVisitsOpen', 'jrLoyaltyOpen', 'jrClientAccountsOpen']);
+    assert.deepEqual(initial.ids, ['jrPrescriptionsOpen', 'jrMedicalCardOpen', 'jrVisitsOpen', 'jrLoyaltyOpen', 'jrClientAccountsOpen']);
     const commentHandle = await page.$('#jrCommentEdit');
     assert(commentHandle, 'record comment control is missing');
     const initialSession = await page.evaluate(() => journal.session?.sessionId);
     assert(initialSession, 'record card did not create an edit session');
 
     const tiles = [
-      ['jrTreatmentPlansOpen', 'Планы лечения'],
+      ['jrPrescriptionsOpen', 'Лист назначения'],
       ['jrMedicalCardOpen', 'Медкарта'],
       ['jrVisitsOpen', 'История посещений'],
       ['jrLoyaltyOpen', 'Лояльность'],
       ['jrClientAccountsOpen', 'Счета клиента'],
+      ['jrCommentsOpen', 'История комментариев'],
     ];
+    const frame = () => page.$eval('#jrModal', el => ({ bounds: el.getBoundingClientRect().toJSON(), font: getComputedStyle(el).font, background: getComputedStyle(el).backgroundColor }));
+    const cardFrame = await frame();
     for (const [id, title] of tiles) {
       await page.click('#' + id);
       await waitForSection(page, title);
+      assert.deepEqual(await frame(), cardFrame, title + ' changed the card frame');
       const open = await assertOpenMotion(page, initial.x);
       assert(await page.$eval('#jrCommentEdit', el => el.isConnected), `${title}: record form disappeared while opening`);
       assert.equal(await page.evaluate(() => journal.session?.sessionId), initialSession, `${title}: session changed while opening`);
       if (id === 'jrLoyaltyOpen') assert.match(await page.$eval('.jr-section-content-body', el => el.textContent), /Кэшбэк|samotsale/);
+      if (id === 'jrPrescriptionsOpen') {
+        await page.waitForSelector('.jr-prescription-current', {timeout: 3000}).catch(async error => { throw new Error(await page.$eval('.jr-prescriptions', el => el.textContent)); });
+        assert.match(await page.$eval('.jr-prescription-current', el => el.textContent), /Текущий визит/);
+        await sleep(350);
+        await page.click('#jrPrescriptionNew');
+        assert(await page.$eval('.jr-prescriptions > #hcFormOv', el => el.classList.contains('open')));
+        assert(await page.$eval('#hcClientSearch', el => el.readOnly));
+        assert(await page.$eval('#hcFormOv', el => getComputedStyle(el).position === 'static' && el.getAttribute('role') === 'region' && !el.closest('[inert]')));
+        assert(await page.$eval('.jr-prescription-head', el => el.parentElement.hidden));
+        assert.equal(await page.$('#jrModal > #hcFormOv'), null);
+        await page.screenshot({ path: '/tmp/journal-prescription-inline.png', fullPage: true });
+        await page.keyboard.press('Escape');
+        assert.equal(await page.$('.jr-prescriptions > #hcFormOv'), null);
+        assert(await page.$eval('#jrModal', el => el.open));
+        if (process.argv.includes('--prescriptions-only')) {
+          await page.setViewport({ width: 390, height: 844 });
+          await page.click('#jrPrescriptionNew');
+          assert(await page.$eval('#hcFormOv', el => !el.closest('[inert]')));
+          const geometry = await page.$eval('#hcFormBox', el => ({ right: el.getBoundingClientRect().right, width: innerWidth }));
+          assert(geometry.right <= geometry.width, 'embedded editor overflows narrow viewport');
+          await page.$eval('#hcNotes', el => { el.value = 'Synthetic draft'; });
+          page.once('dialog', dialog => dialog.dismiss());
+          await page.evaluate(() => hcCloseForm());
+          assert(await page.$('.jr-prescriptions > #hcFormOv'), 'dismissed discard lost editor');
+          page.once('dialog', dialog => dialog.accept());
+          await page.evaluate(() => hcCloseForm());
+          assert.equal(await page.$('.jr-prescriptions > #hcFormOv'), null);
+          assert(await page.$eval('.jr-prescription-head', el => !el.parentElement.hidden));
+          assert.deepEqual(errors, []);
+          assert.deepEqual(unexpectedRequests, []);
+          console.log('PASS: embedded prescription editor, locked client, Escape return, 390px layout, discard guard, list restoration; synthetic API only.');
+          return;
+        }
+      }
       if (id === 'jrVisitsOpen') assert.match(await page.$eval('.jr-section-content-body', el => el.textContent), /Тестовая услуга|Визитов/);
       await sleep(350);
       const layout = await page.evaluate(() => {
@@ -207,6 +264,10 @@ async function main() {
     await page.evaluate(() => { window.__delayLoyalty = true; });
     await page.click('#jrLoyaltyOpen');
     await waitForSection(page, 'Лояльность');
+    // Coordinate-based clicks must wait until the sliding pane stops moving.
+    await page.evaluate(async () => {
+      await Promise.all(document.querySelector('.jr-section-track').getAnimations().map(animation => animation.finished));
+    });
     await page.click('#jrVisitsOpen');
     await waitForSection(page, 'История посещений');
     await page.evaluate(() => { window.__resolveLoyalty?.(); window.__resolveLoyalty = null; window.__delayLoyalty = false; });
@@ -272,10 +333,14 @@ async function main() {
     // Width alone keeps the setContent fixture and its in-page API mock alive;
     // the responsive CSS uses the viewport width and does not need touch mode.
     await page.setViewport({ width: 390, height: 844 });
+    const mobileFrame = await frame();
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    if (await page.$('#jrMobileClientTools')) await page.click('#jrMobileClientTools');
+    await page.$eval('#jrLoyaltyOpen', el => el.scrollIntoView({ block: 'center' }));
     await page.waitForSelector('#jrLoyaltyOpen', { timeout: 3000 });
     await page.click('#jrLoyaltyOpen');
     await waitForSection(page, 'Лояльность');
+    assert.deepEqual(await frame(), mobileFrame, 'mobile section changed the card frame');
     const mobile = await page.evaluate(() => {
       const track = document.querySelector('.jr-section-track');
       return { width: document.documentElement.scrollWidth, viewport: innerWidth, duration: getComputedStyle(track).transitionDuration };
@@ -287,7 +352,7 @@ async function main() {
     assert(calls.some(call => call.startsWith('clients/loyalty')) && calls.some(call => call.startsWith('clients/visits')));
     assert.deepEqual(unexpectedRequests, [], `unexpected browser requests: ${unexpectedRequests.join('; ')}`);
     assert.deepEqual(errors, [], `browser errors: ${errors.join('; ')}`);
-    console.log('PASS: five client tiles, desktop open/reverse motion, dark theme, preserved comment/session, stale response guard, Escape close guard, 390px overflow, reduced motion; offline mocked API only.');
+    console.log('PASS: six client tiles, desktop open/reverse motion, dark theme, preserved comment/session, stale response guard, Escape close guard, 390px overflow, reduced motion; offline mocked API only.');
   } finally {
     await browser.close();
   }
