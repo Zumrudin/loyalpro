@@ -6,6 +6,7 @@ const files = [
   'stock.js',
   'stock-balances.js',
   'stock-docs.js',
+  'stock-receipt.js',
   'stock-sale.js',
   'stock-inventory.js',
   'stock-refs.js',
@@ -351,4 +352,63 @@ test('known rejected late payment allows amount correction', async () => {
   h.get('stockSalePaymentAmount').value = '5';
   await h.ctx.stockPaySale(10);
   expect(h.ctx.stockApi.mock.calls[1][1].amount).toBe(5);
+});
+
+test('receipt amount and reverse price preserve discounted fractional quantities', () => {
+  const { ctx } = harness();
+  expect(ctx.stockReceiptAmount({ qty: 1.5, costPerUnit: 123.45, discount: 10 })).toBe(166.66);
+  const price = ctx.stockReceiptPrice(17.23, 3, 15);
+  expect(ctx.stockReceiptAmount({ qty: 3, costPerUnit: price, discount: 15 })).toBe(17.23);
+  expect(ctx.stockReceiptPrice(10, 0, 0)).toBeNull();
+  expect(ctx.stockReceiptPrice(10, 1, 100)).toBeNull();
+});
+test('receipt date splits in Moscow across UTC day and year boundary', () => {
+  const { ctx } = harness();
+  expect(ctx.stockReceiptDate('2026-12-31T22:04:00Z')).toEqual({ date: '2027-01-01', hour: '01', minute: '04' });
+  expect(ctx.stockReceiptDate('2026-12-12T21:00:00Z')).toEqual({ date: '2026-12-13', hour: '00', minute: '00' });
+});
+test('receipt body drops only the empty trailing row and carries immutable edit version', () => {
+  const { ctx } = harness();
+  const line = { goodRowId: 7, qty: 2, costPerUnit: 0, unitType: 2, discount: 100 };
+  const rows = ctx.stockReceiptRows([line, {}]);
+  expect(rows).toHaveLength(2);
+  expect(rows[1].goodRowId).toBeNull();
+  expect(ctx.stockReceiptRows(rows)).toHaveLength(2);
+  expect(ctx.stockReceiptBody({ storageId: '4', supplierId: '8', date: '2026-12-12', hour: 9, minute: 5, isPaid: true, updatedAt: '2026-12-12T00:00:00Z' }, rows)).toEqual({ kind: 'receipt', storageId: 4, supplierId: 8, docDate: '2026-12-12T09:05:00+03:00', isPaid: true, comment: '', updatedAt: '2026-12-12T00:00:00Z', lines: [line] });
+});
+test('receipt edit action is limited to local posted receipts and blank row cannot submit values', () => {
+  const { ctx } = harness();
+  const doc = { id: 8, kind: 'receipt', origin: 'loyalpro', status: 'posted' };
+  expect(ctx.stockReceiptEditHtml(doc)).toContain('data-stock-receipt-edit="8"');
+  for (const change of [{ kind: 'sale' }, { origin: 'yclients' }, { status: 'cancelled' }]) expect(ctx.stockReceiptEditHtml({ ...doc, ...change })).toBe('');
+  const html = ctx.stockReceiptLineHtml(ctx.stockReceiptRows([])[0], 0);
+  expect(html).toContain('data-receipt-empty');
+  expect(html).toContain('Введите название или артикул товара');
+  expect(html.match(/disabled/g)).toHaveLength(6);
+});
+test('receipt amount is read-only at 100 percent discount and product titles are escaped', () => {
+  const { ctx } = harness();
+  const html = ctx.stockReceiptLineHtml({ goodRowId: 7, title: '<script>', qty: 2, costPerUnit: 100, discount: 100, unitType: 1 }, 0);
+  expect(html).toContain('readonly');
+  expect(html).toContain('&lt;script&gt;');
+  expect(html).not.toContain('<script>');
+});
+
+test('receipt import metadata renders units even outside the initial catalog', () => {
+  const { ctx } = harness();
+  const html = ctx.stockReceiptLineHtml({ goodRowId: 9001, title: 'Imported', unit: 'флакон', service_unit: 'мл', qty: 25, costPerUnit: 3, discount: 0, unitType: 2 }, 0);
+  expect(html).toContain('>флакон</option>');
+  expect(html).toContain('value="2" selected>мл</option>');
+});
+test.each([409, 503])('receipt failed save blocks unsafe retry for status %s', async (status) => {
+  const h = harness();
+  h.run("STOCK_RECEIPT.id = 12; STOCK_RECEIPT.updatedAt = '2026-12-12T00:00:00Z';");
+  h.ctx.stockReceiptDraft = jest.fn(() => ({ kind: 'receipt', updatedAt: '2026-12-12T00:00:00Z', lines: [] }));
+  h.ctx.stockApi = jest.fn().mockRejectedValue(Object.assign(new Error('Synthetic failure'), { status, uncertain: status === 503 }));
+  await h.ctx.stockReceiptSave();
+  await h.ctx.stockReceiptSave();
+  expect(h.ctx.stockApi).toHaveBeenCalledTimes(1);
+  expect(h.ctx.stockApi).toHaveBeenCalledWith('/documents/12', expect.objectContaining({ updatedAt: '2026-12-12T00:00:00Z' }), 'PUT');
+  expect(h.get('stockDocSave').disabled).toBe(true);
+  expect(h.get('stockDocError').textContent).toContain('Synthetic failure');
 });
