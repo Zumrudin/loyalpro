@@ -574,11 +574,17 @@ async function recordStockSalePayment(q, p) {
     title: `${label} #${p.stockDocumentId}` }, { q });
   return result.row;
 }
+async function recordStockPurchase(q, salonId, doc, account, userId) {
+  return q(`INSERT INTO finance_operations
+    (salon_id,stock_document_id,occurred_at,op_date,kind,method,amount,status,origin,account_id,account_title,user_id,title,comment)
+    VALUES ($1,$2,$3,($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date,'manual_expense',$4,$5,'confirmed','loyalpro',$6,$7,$8,'Закупка товаров',$9)`,
+  [salonId,doc.id,doc.doc_date,account.method,-Number(doc.total_cost),account.id,account.title,userId,doc.comment]);
+}
 async function cancelByStockDocument(q, salonId, docId) {
   return q(`UPDATE finance_operations SET status='cancelled', updated_at=NOW()
-    WHERE salon_id=$1 AND stock_document_id=$2`, [salonId, docId]);
+    WHERE salon_id=$1 AND stock_document_id=$2 AND status<>'cancelled'`, [salonId, docId]);
 }
-Object.assign(module.exports, { recordStockSalePayment, cancelByStockDocument });
+Object.assign(module.exports, { recordStockSalePayment, recordStockPurchase, cancelByStockDocument });
 
 // Caller owns the transaction. Never swallow errors of the primary money write.
 async function recordManualPayment(q, d, title) {

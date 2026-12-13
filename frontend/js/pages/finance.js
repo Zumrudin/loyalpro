@@ -79,23 +79,35 @@ function finBuild() {
         <select id="finGoods" aria-label="Товары"><option value="">Выберите товары…</option></select>
         <select id="finService" aria-label="Услуги"><option value="">Выберите услуги…</option></select>
       </div>
-      <div class="fin-reference-search"><label for="finReferenceSearch">Поиск в справочниках</label><input type="search" id="finReferenceSearch" maxlength="100" placeholder="Сотрудники, товары, услуги, контрагенты"><span id="finReferenceNote" role="status"></span></div>
       <div class="fin-filter-footer">
         <label class="fin-page-size"><select id="finPageSize" aria-label="Платежей на странице">${FIN_PAGE_SIZES.map(n => `<option value="${n}">${n}</option>`).join('')}</select> платежей на странице</label>
-        <select id="finKind" aria-label="Тип операции">${opt(FIN_KIND, 'Все типы операций, включая бонусы')}</select>
+        <details class="fin-more"><summary>Дополнительные фильтры</summary><div><div class="fin-reference-search"><label for="finReferenceSearch">Поиск в справочниках</label><input type="search" id="finReferenceSearch" maxlength="100" placeholder="Сотрудники, товары, услуги, контрагенты"><span id="finReferenceNote" role="status"></span></div><select id="finKind" aria-label="Тип операции">${opt(FIN_KIND, 'Все типы операций, включая бонусы')}</select></div></details>
         <button type="submit" class="btn btn-sec" id="finApply">Показать</button>
       </div>
     </form>
     <div id="finFound" class="fin-found" aria-live="polite"></div>
     <div class="fin-chip-row" id="finChips"></div>
-    <div class="fin-tiles" id="finTiles"></div>
-    <div class="fin-disc" id="finDisc" style="display:none"></div>
     <div class="card" style="padding:0"><div class="tw"><table class="fin-table">
       <thead><tr><th>Дата</th><th>№ док-та</th><th>Получатель/Плательщик</th><th>Назначение</th><th>Касса</th><th>Комментарий</th><th>Автор</th><th style="text-align:right">Сумма</th><th>Остаток в кассе</th><th>Услуга/Товар</th><th>Визит</th></tr></thead>
       <tbody id="finBody"><tr><td colspan="11" class="empty">Загрузка…</td></tr></tbody>
     </table></div></div>
-    <div class="fin-pager" id="finPager"></div>`;
+    <div class="fin-pager" id="finPager"></div>
+    <div class="fin-tiles" id="finTiles"></div>
+    <form id="finOpening" hidden><label>Дата начального остатка (00:00 МСК) <input name="date" type="date" required></label>
+      <label>Общий остаток филиала, ₽ <input name="amount" type="number" step="0.01" required></label>
+      <button class="btn btn-sec">Сохранить начальный остаток</button></form>
+    <div class="fin-disc" id="finDisc" style="display:none"></div>`;
 
+  el.querySelector('#finOpening').addEventListener('submit', async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const { date, amount } = form.elements;
+    if (!confirm(`Зафиксировать остаток филиала ${amount.value} ₽ на начало ${date.value} по Москве?`)) return;
+    try {
+      await api('POST', '/api/finance/branch-opening', { date: date.value, amount: amount.value });
+      await finFetch();
+    } catch (error) { notify(error.message, 'err'); }
+  });
   el.querySelector('#finFilterForm').addEventListener('submit', e => { e.preventDefault(); finReadFilters(true); });
   el.querySelector('#finNewPayment').addEventListener('click', () => {
     if (typeof window.finPaymentOpen === 'function') window.finPaymentOpen();
@@ -211,7 +223,9 @@ async function finFetch() {
 
 function finRenderTiles(s) {
   const t = (label, val, unit, cls, hint) => `<div class="sc fin-tile" title="${finEsc(hint)}"><div class="sl">${finEsc(label)}</div><div class="sv ${cls}">${finNum(val)}<span class="fin-unit"> ${unit}</span></div></div>`;
+  document.getElementById('finOpening').hidden = s.branchBalance != null || typeof ME === 'undefined' || ME?.role !== 'owner';
   document.getElementById('finTiles').innerHTML =
+    `<div class="sc fin-tile"><div class="sl">Общий остаток филиала</div><div class="sv">${s.branchBalance == null ? 'Нет данных' : (s.branchBalance < 0 ? '−' : '') + finNum(s.branchBalance) + ' ₽'}</div></div>` +
     t('Приход', s.income, '₽', 'fin-pos', 'Подтверждённые поступления денег') +
     t('Расход / возврат', s.expense, '₽', 'fin-neg', 'Подтверждённые расходы и возвраты денег') +
     t('Бонусов списано', s.bonusRedeemed, 'Б', '', 'Списание бонусов за вычетом возвратов, включая ещё не отправленное') +

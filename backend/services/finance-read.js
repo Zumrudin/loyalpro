@@ -29,7 +29,7 @@ const SERVICES_SQL = `CASE
   ELSE ${VISIT_SERVICES_SQL} END`;
 const GOODS_SQL = `SELECT gc.id, gc.title FROM stock_movements sm
   JOIN yclients_goods_catalog gc ON gc.id=sm.good_row_id AND gc.salon_id=sm.salon_id
-  WHERE f.kind IN ('goods_sale','certificate_sale','abonement_sale')
+  WHERE f.kind IN ('goods_sale','certificate_sale','abonement_sale','manual_expense')
     AND sm.salon_id=f.salon_id AND sm.document_id=f.stock_document_id AND sm.deleted_at IS NULL
   UNION
   SELECT gc.id, COALESCE(gt.good_title,gc.title) FROM goods_transactions gt
@@ -76,4 +76,20 @@ const EXTRA_SELECT = `${DOCUMENT_SQL} AS document_number, d.article_code,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('type','goods','id',g.id,'title',g.title))
     FROM (${GOODS_SQL}) g),'[]'::jsonb) AS items`;
 
-module.exports = { DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };
+// Opening is the verified branch total immediately before starts_at.
+// Receipt cancellations take effect when cancelled, including payments predating the opening.
+function branchBalanceSql(salon, until, lastId) {
+  const purchase = "m.stock_document_id IS NOT NULL AND m.kind='manual_expense' AND m.origin='loyalpro' AND m.status='cancelled'";
+  return `(SELECT o.amount + COALESCE((
+    SELECT SUM(m.amount) FROM finance_operations m
+    WHERE m.salon_id=o.salon_id AND m.method IN ('cash','card','other')
+      AND (m.status='confirmed' OR (${purchase}))
+      AND m.occurred_at>=o.starts_at AND (m.occurred_at,m.id)<=(${until},${lastId})
+  ),0) - COALESCE((
+    SELECT SUM(m.amount) FROM finance_operations m
+    WHERE m.salon_id=o.salon_id AND ${purchase}
+      AND GREATEST(m.updated_at,m.occurred_at)>=o.starts_at
+      AND (GREATEST(m.updated_at,m.occurred_at),m.id)<=(${until},${lastId})
+  ),0) FROM finance_branch_openings o WHERE o.salon_id=${salon} AND o.starts_at<=${until})`;
+}
+module.exports = { branchBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };

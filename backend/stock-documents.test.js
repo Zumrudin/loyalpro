@@ -1,6 +1,6 @@
 'use strict';
 jest.mock('./services/stock/store');
-jest.mock('./services/finance-ops', () => ({ cancelByStockDocument: jest.fn() }));
+jest.mock('./services/finance-ops', () => ({ recordStockPurchase: jest.fn(), cancelByStockDocument: jest.fn() }));
 jest.mock('./services/stock/ledger', () => ({ postDocument: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycGet: jest.fn() }));
 jest.mock('./db', () => ({ pool: { connect: jest.fn() }, db: { oneOrNone: jest.fn() } }));
@@ -15,6 +15,7 @@ const query = jest.fn(), release = jest.fn();
 const body = () => ({ kind: 'receipt', storageId: 1, docDate: now, lines: [{ goodRowId: 10, qty: 2, unitType: 1, costPerUnit: 1.23 }] });
 beforeEach(() => {
   jest.resetAllMocks();
+  store.listDocumentPayments.mockResolvedValue([]);
   query.mockResolvedValue({ rows: [{ now }] });
   pool.connect.mockResolvedValue({ query, release });
   store.listStorages.mockResolvedValue([{ id: 1, is_active: true, for_service: true, for_sale: false }, { id: 2, is_active: false }]);

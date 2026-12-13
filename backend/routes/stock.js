@@ -53,13 +53,13 @@ router.put('/settings', requireRole('owner'), wrap('settings-save', async (req, 
 // ── Справочники одним запросом (без походов в YClients) ──
 router.get('/dictionaries', wrap('dictionaries', async (req, res) => {
   const salonId = req.user.salonId;
-  const [storages, units, suppliers, staffRaw, paths] = await Promise.all([
+  const [storages, units, suppliers, staffRaw, paths, accounts] = await Promise.all([
     store.listStorages(salonId), store.listUnits(salonId), store.listSuppliers(salonId),
-    getReference(salonId, 'staff').catch(() => null), store.distinctCategoryPaths(salonId)]);
+    getReference(salonId, 'staff').catch(() => null), store.distinctCategoryPaths(salonId), require('../services/finance-manual').accounts(salonId)]);
   const staff = (Array.isArray(staffRaw) ? staffRaw : []).filter(s => s && !s.fired).map(s => ({ id: s.id, name: s.name, specialization: s.specialization || null }));
   const seen = new Set(); const categories = [];
   for (const r of paths) { const k = JSON.stringify(r.category_path); if (!seen.has(k)) { seen.add(k); categories.push(r.category_path); } }
-  res.json({ storages, units, suppliers, staff, categories });
+  res.json({ storages, units, suppliers, staff, categories, accounts });
 }));
 
 // ── Склады ──
@@ -229,6 +229,9 @@ router.get('/documents/:id/history', wrap('document-history', async (req, res) =
 router.get('/documents/:id', wrap('document', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
   res.json(await documents.detail(req.user.salonId, did));
+}));
+router.post('/documents/:id/payments/:paymentId/cancel', wrap('receipt-payment-cancel', async (req, res) => {
+  res.json(await documents.cancelReceiptPayment(req.user.salonId, req.params.id, req.params.paymentId));
 }));
 router.post('/documents/:id/cancel', wrap('document-cancel', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);

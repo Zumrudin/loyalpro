@@ -471,7 +471,7 @@ Object.assign(module.exports, { listGoodsWithBalances, goodCard, listMovementsBy
   MOVEMENTS_BY_GOOD_SQL, RECEIPTS_BY_GOOD_SQL, DOCS_LIST_SQL, listDocuments, TURNOVER_SQL, turnover });
 
 const listDocumentPayments = async (salonId, docId, q) => {
-  const sql = `SELECT id, step_op_id, method, amount, status, occurred_at
+  const sql = `SELECT id, step_op_id, account_id, method, amount, status, occurred_at
     FROM finance_operations WHERE salon_id=$1 AND stock_document_id=$2 ORDER BY id`;
   return q ? (await q(sql, [salonId, docId])).rows : db.any(sql, [salonId, docId]);
 };

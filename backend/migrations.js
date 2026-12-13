@@ -3613,6 +3613,13 @@ const FINANCE_MANUAL_DDL = `
 CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_salon_id_id ON clients(salon_id,id);
 CREATE UNIQUE INDEX IF NOT EXISTS staff_members_salon_id_id ON staff_members(salon_id,id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_users_salon_id_id ON users(salon_id,id);
+CREATE TABLE IF NOT EXISTS finance_branch_openings (
+ salon_id INTEGER PRIMARY KEY REFERENCES salons(id),
+ starts_at TIMESTAMPTZ NOT NULL,
+ amount NUMERIC(16,2) NOT NULL,
+ created_by INTEGER NOT NULL,
+ FOREIGN KEY(salon_id,created_by) REFERENCES users(salon_id,id)
+);
 CREATE TABLE IF NOT EXISTS finance_counterparties (
  id BIGSERIAL PRIMARY KEY,
  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,

@@ -131,7 +131,7 @@ async function receiptBrowserCheck({ page, request, q }) {
   const balances = await request('GET', '/balances?storage=2');
   assert.equal(Number(balances.find(b => Number(b.good_row_id) === 3).qty_base), 15);
   assert.equal(Number(balances.find(b => Number(b.good_row_id) === 4).qty_base), 3);
-  assert.equal((await q('SELECT count(*)::int AS n FROM finance_operations')).rows[0].n, 0, 'paid checkbox creates no cash operation');
+  assert.deepEqual(detail.payments.map(p => [Number(p.amount),p.status]), [[-66,'confirmed']]);
   await page.evaluate(id => stockReceiptOpen(id), created.id);
   await request('PUT', `/documents/${created.id}`, { kind: 'receipt', storageId: 2, supplierId: 1,
     docDate: detail.doc_date, updatedAt: detail.updated_at, isPaid: true, comment: 'Synthetic concurrent edit',
@@ -149,6 +149,15 @@ async function receiptBrowserCheck({ page, request, q }) {
   await page.evaluate(id => stockOpenOperationHistory(id), created.id);
   assert.match(await page.$eval('#stockDocBody', el => el.textContent), /История изменений/);
   await page.evaluate(() => stockDocumentClose());
+  await page.evaluate(id => stockOpenDocument(id), created.id);
+  const cancelPayment = page.waitForResponse(r => r.url().endsWith('/payments/' + detail.payments[0].id + '/cancel'));
+  await page.click('[data-stock-receipt-cancel]');
+  assert.equal((await cancelPayment).status(),200);
+  const cancelled = await request('GET','/documents/' + created.id);
+  assert.equal(cancelled.is_paid,false);
+  assert.equal(cancelled.status,'posted');
+  assert.equal(cancelled.lines.length,2);
+  assert.equal(cancelled.payments[0].status,'cancelled');
   await request('POST', `/documents/${created.id}/cancel`, { reason: 'Synthetic browser receipt complete' });
   console.log('PASS browser receipt: two lines, supplier create/select, search/list, CSV matched/unmatched, amount recalculation, Moscow date, edit/storage/paid, balances/movements/tenant/history, stale draft protection, 12 screenshots.');
 }

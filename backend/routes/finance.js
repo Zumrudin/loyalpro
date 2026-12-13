@@ -148,6 +148,7 @@ function buildWhere(salonId, f) {
 const FROM_SQL = read.FROM_SQL;
 const LIVE = `'queued','sending','confirmed'`;
 const SUMMARY_SQL = `SELECT
+  ${read.branchBalanceSql('$1', 'NOW()', '9223372036854775807::bigint')} AS branch_balance,
   COALESCE(SUM(CASE WHEN f.method<>'bonus' AND f.status='confirmed' AND f.amount>0 THEN f.amount END),0) AS income,
   COALESCE(-SUM(CASE WHEN f.method<>'bonus' AND f.status='confirmed' AND f.amount<0 THEN f.amount END),0) AS expense,
   COALESCE(-SUM(CASE WHEN f.method='bonus' AND f.kind IN ('bonus_redemption','payment_reversal') AND f.status IN (${LIVE}) THEN f.amount END),0) AS bonus_redeemed,
@@ -155,7 +156,7 @@ const SUMMARY_SQL = `SELECT
   COUNT(*) FILTER (WHERE f.status IN ('queued','sending'))::int AS queued,
   COUNT(*)::int AS total
   ${FROM_SQL}`;
-const ROW_SQL = `SELECT f.id, f.occurred_at, f.op_date, f.kind, f.method, f.amount, f.status, f.origin,
+const ROW_SQL = `SELECT ${read.branchBalanceSql('f.salon_id', 'f.occurred_at', 'f.id')} AS branch_balance, f.id, f.occurred_at, f.op_date, f.kind, f.method, f.amount, f.status, f.origin,
   f.account_id, f.account_title, f.client_id, c.name AS client_name, c.phone AS client_phone,
   f.yclients_record_id, f.outbox_id, f.user_id, u.name AS user_name, f.title, f.comment, ${read.EXTRA_SELECT}
   ${FROM_SQL}`;
@@ -180,11 +181,11 @@ function mapRow(r) {
     recipientName: r.recipient_name || r.client_name || null,
     staffId: r.staff_id != null ? Number(r.staff_id) : null, staffName: r.staff_name || null,
     items: Array.isArray(r.items) ? r.items.map(i => ({ type: i.type, id: i.id != null && /^\d+$/.test(String(i.id)) ? Number(i.id) : null, title: String(i.title || '') })) : [],
-    balance: null, balanceComplete: false, visitAt: r.visit_at || null,
+    balance: r.branch_balance == null ? null : money(r.branch_balance), balanceComplete: r.branch_balance != null, visitAt: r.visit_at || null,
   };
 }
 function mapSummary(s) {
-  return { income: money(s.income), expense: money(s.expense), bonusRedeemed: money(s.bonus_redeemed),
+  return { branchBalance: s.branch_balance == null ? null : money(s.branch_balance), income: money(s.income), expense: money(s.expense), bonusRedeemed: money(s.bonus_redeemed),
     bonusAccrued: money(s.bonus_accrued), queued: Number(s.queued) || 0 };
 }
 
@@ -246,6 +247,18 @@ const handle = fn => async (req, res) => {
     res.status(500).json({ error: 'Не удалось загрузить финансовые операции.' });
   }
 };
+
+router.post('/branch-opening', requireRole('owner'), handle(async (req, res) => {
+  const { date, amount } = req.body || {};
+  if (typeof date !== 'string' || !isCalendarDate(date) || date > todayMsk() ||
+      typeof amount !== 'string' || !/^-?\d{1,12}(?:\.\d{1,2})?$/.test(amount))
+    bad('Укажите подтверждённый остаток и дату начала учёта.');
+  const saved = await db.oneOrNone(`INSERT INTO finance_branch_openings(salon_id,starts_at,amount,created_by)
+    VALUES($1,$2::date::timestamp AT TIME ZONE 'Europe/Moscow',$3,$4)
+    ON CONFLICT(salon_id) DO NOTHING RETURNING salon_id`, [req.user.salonId,date,amount,req.user.userId]);
+  if (!saved) return res.status(409).json({ error: 'Начальный остаток уже задан.' });
+  res.status(201).json({ ok: true });
+}));
 
 router.get('/operations', handle(async (req, res) => {
   res.json(await list(req.user.salonId, parseFilters(req.query)));

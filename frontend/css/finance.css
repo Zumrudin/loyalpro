@@ -74,3 +74,26 @@
 body[data-page="finance"] .pg-hero{display:none!important}
 
 html[data-theme="dark"]:not([data-skin="ivory"]) #page-finance{--t3:#9ba6b2;color-scheme:dark}
+
+#page-finance .fin-more{font-size:13px;color:var(--t3)}
+#page-finance .fin-more summary{cursor:pointer}
+@media(min-width:1101px){
+  #page-finance:has(.fin-filter-form){font:14px/1.35 JournalRoboto,Arial,sans-serif;background:#f5f5f5;color:#182538;--bd:#dde2eb;--card:white;--t1:#182538;--t3:#687589}
+  #page-finance .fin-head{background:white;margin:0;padding:8px 15px 12px;min-height:91px;box-sizing:border-box}
+  #page-finance .fin-head h1{font:700 32px/1.2 JournalRoboto,Arial,sans-serif;margin:12px 0 0;color:#20242a}
+  #page-finance #finRangeLbl{display:none}
+  #page-finance .fin-head-actions .btn{font:13px JournalRoboto,Arial,sans-serif;height:36px;border-radius:8px;padding:0 14px}
+  #page-finance #finNewPayment{background:#ffca00;color:#171717;border-color:#ffca00}
+  #page-finance #finExport{background:white;color:#182538;border:2px solid var(--bd)}
+  #page-finance .fin-filter-form{padding:0;margin:0;background:white}
+  #page-finance .fin-filters{gap:15px 30px;padding:20px 15px 15px}
+  #page-finance .fin-filters :is(input,select),#page-finance .fin-date{height:34px;min-height:0;box-sizing:border-box;border:2px solid var(--bd);font:14px JournalRoboto,Arial,sans-serif}
+  #page-finance .fin-date input{border:0;border-left:1px solid var(--bd);height:30px}
+  #page-finance .fin-filter-footer{margin:0;padding:20px 15px;grid-template-columns:repeat(4,minmax(0,1fr));gap:30px;background:#fcfcfc}
+  #page-finance #finApply{grid-column:4;height:30px;min-height:0;background:white;color:#182538;border:1px solid #ffca00;border-radius:5px;padding:0}
+  #page-finance .fin-found{width:fit-content;margin:0 auto 9px;padding:7px 20px;background:white;border:1px solid var(--bd)}
+  #page-finance .card:has(.fin-table){margin:0 20px;border:1px solid var(--bd);border-radius:8px;background:white;box-shadow:none}
+  #page-finance .fin-table :is(td,th){padding:9px 16px;font:14px/18px JournalRoboto,Arial,sans-serif;color:#182538;border-bottom:1px solid var(--bd);text-transform:none;letter-spacing:normal}
+  #page-finance .fin-table th{height:52px;color:#687589;background:white}
+  #page-finance .fin-table tbody tr:nth-child(even){background:#f7f9fc}
+}

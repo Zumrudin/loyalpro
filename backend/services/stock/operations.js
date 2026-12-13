@@ -6,10 +6,11 @@ const { db } = require('../../db');
 const { enrichOperations } = require('./operation-values');
 
 const PAYMENT_STATUS_SQL = `CASE
-  WHEN d.kind <> 'sale' THEN 'not_applicable'
+  WHEN d.kind <> 'sale' AND NOT (d.kind='receipt' AND d.origin='loyalpro') THEN 'not_applicable'
   WHEN d.total_cost IS NULL THEN 'unknown'
   WHEN d.total_cost = 0 THEN 'not_applicable'
   WHEN pay.document_id IS NULL AND d.origin = 'yclients' THEN 'unknown'
+  WHEN pay.document_id IS NULL AND d.kind='receipt' AND d.is_paid THEN 'paid'
   WHEN pay.document_id IS NULL THEN 'unpaid'
   WHEN pay.confirmed_amount >= d.total_cost THEN 'paid'
   WHEN pay.confirmed_amount > 0 THEN 'partial'
@@ -21,7 +22,7 @@ END`;
 
 const PAYMENT_CTE = `payments AS (
   SELECT stock_document_id AS document_id,
-    COALESCE(SUM(amount) FILTER (WHERE status = 'confirmed'), 0) AS confirmed_amount,
+    COALESCE(SUM(CASE WHEN kind='manual_expense' THEN -amount ELSE amount END) FILTER (WHERE status = 'confirmed'), 0) AS confirmed_amount,
     COUNT(*) FILTER (WHERE status IN ('queued', 'sending')) AS pending_count,
     COUNT(*) FILTER (WHERE status = 'failed') AS failed_count,
     COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled_count

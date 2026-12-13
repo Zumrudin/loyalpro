@@ -77,7 +77,7 @@ describe('response shape', () => {
   test('rows, total and summary', async () => {
     const res = await call('GET', '/operations', { query: { from: '2026-11-01', to: '2026-11-12' } });
     expect(res.body.total).toBe(2);
-    expect(res.body.summary).toEqual({ income: 27000, expense: 300, bonusRedeemed: 6500, bonusAccrued: 120.5, queued: 2 });
+    expect(res.body.summary).toEqual({ branchBalance: null, income: 27000, expense: 300, bonusRedeemed: 6500, bonusAccrued: 120.5, queued: 2 });
     expect(res.body.rows[0]).toMatchObject({ id: 9, kind: 'bonus_redemption', amount: -6500, status: 'queued', origin: 'journal', clientId: 3,
       clientName: 'Иванова <b>А.</b>', yclientsRecordId: 2100, outboxId: 39, date: '2026-11-12', userName: 'Админ' });
   });
@@ -161,7 +161,7 @@ describe('csv export', () => {
     expect(res.headers['Content-Disposition']).toBe('attachment; filename="finance-2026-11-01_2026-11-12.csv"');
     expect(res.text.charCodeAt(0)).toBe(0xFEFF);
     const lines = res.text.split('\r\n');
-    expect(lines[0]).toBe('﻿Дата;Время;Тип;Способ;Касса;Клиент;Телефон;Визит YClients;Сумма;Статус;Источник;Кто;Описание');
+    expect(lines[0]).toBe('﻿Дата;Время;Тип;Способ;Касса;Клиент;Телефон;Визит YClients;Сумма;Статус;Источник;Кто;Описание;№ документа;Получатель/Плательщик;Статья платежа;Комментарий;Сотрудник;Услуга/Товар;Остаток в кассе');
     expect(lines[1]).toContain('Списание бонусов');
     expect(lines[1]).toContain('-6500');
     expect(lines[1]).toContain('В очереди');

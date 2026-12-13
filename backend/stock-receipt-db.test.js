@@ -16,7 +16,7 @@ beforeAll(async () => {
   await client.connect(); q = client.query.bind(client);
   expect((await q('SELECT current_database() AS name')).rows[0].name).toBe('loyalpro_test');
   await q('BEGIN'); await q('SET LOCAL search_path TO pg_temp');
-  for (const table of ['stock_storages','stock_suppliers','yclients_goods_catalog','stock_documents','stock_movements','stock_openings']) {
+  for (const table of ['stock_storages','stock_suppliers','yclients_goods_catalog','stock_documents','stock_movements','stock_openings','finance_operations']) {
     await q(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS)`);
     // Never use a copied public sequence, even though table writes are temporary.
     await q(`ALTER TABLE ${table} ALTER COLUMN id DROP DEFAULT`);
@@ -40,6 +40,8 @@ test('receipt edit replaces ledger, advances version, stays in salon and records
   const created = await docs.create(1,9,body);
   const updated = await docs.update(1,9,created.id,{...body,storageId:11,isPaid:true,updatedAt:created.updated_at.toISOString(),lines:[
     {goodRowId:10,qty:3,unitType:1,costPerUnit:110},{goodRowId:11,qty:4,unitType:1,costPerUnit:25}]});
+  expect(updated.payments).toHaveLength(1);
+  expect(Number(updated.payments[0].amount)).toBe(-430);
   expect(updated.is_paid).toBe(true); expect(updated.paid_at).toBeInstanceOf(Date);
   expect(updated.updated_at.getTime()).toBeGreaterThan(created.updated_at.getTime());
   expect(updated.lines).toHaveLength(2); expect(Number(updated.total_cost)).toBe(430);
@@ -50,5 +52,12 @@ test('receipt edit replaces ledger, advances version, stays in salon and records
   expect(movements.every(r=>r.salon_id===1)).toBe(true);
   const result=await history.load(1,created.id,{oneOrNone:async(sql,p)=>(await q(sql,p)).rows[0],any:async(sql,p)=>(await q(sql,p)).rows});
   expect(result.events.map(e=>e.action)).toEqual(expect.arrayContaining(['document_changed','movement_deleted','movement_created']));
+  await docs.cancelReceiptPayment(1,created.id,updated.payments[0].id);
+  await docs.cancelReceiptPayment(1,created.id,updated.payments[0].id);
+  const afterCancel = (await q('SELECT * FROM stock_documents WHERE salon_id=1 AND id=$1',[created.id])).rows[0];
+  expect(afterCancel.is_paid).toBe(false);
+  expect((await q('SELECT count(*)::int AS n FROM stock_movements')).rows[0].n).toBe(4);
+  const unpaid = await docs.update(1,9,created.id,{ ...body,updatedAt:afterCancel.updated_at.toISOString(),isPaid:false });
+  expect(unpaid.payments.map(p=>p.status)).toEqual(['cancelled']);
   await expect(docs.update(1,9,created.id,{...body,updatedAt:created.updated_at.toISOString()})).rejects.toMatchObject({code:'stale'});
 });

@@ -23,7 +23,8 @@ function stockReceiptBody(header, lines) {
 }
 function stockReceiptEditable(d) { return d.kind === 'receipt' && d.origin === 'loyalpro' && d.status === 'posted'; }
 function stockReceiptEditHtml(d) {
-  return stockReceiptEditable(d) ? `<button type="button" data-stock-receipt-edit="${Number(d.id)}">Редактировать</button>` : '';
+  const active = d.payments?.find(p => p.status === 'confirmed');
+  return stockReceiptEditable(d) ? `<button type="button" data-stock-receipt-edit="${Number(d.id)}">Редактировать</button>${active ? `<button type="button" data-stock-receipt-cancel="${Number(d.id)}" data-payment="${Number(active.id)}">Отменить оплату</button>` : ''}` : '';
 }
 function stockReceiptTimeOptions(count, selected, suffix) {
   return Array.from({ length: count }, (_, n) => `<option value="${n}" ${n === Number(selected) ? 'selected' : ''}>${String(n).padStart(2, '0')} ${suffix}</option>`).join('');
@@ -35,7 +36,7 @@ async function stockReceiptOpen(id) {
     const [dict, data, d] = await Promise.all([stockEnsureDictionaries(), stockApi('/goods?active=1'), id ? stockApi('/documents/' + Number(id)) : null]);
     if (request !== _stockDoc.request) return;
     if (d && !stockReceiptEditable(d)) throw new Error('Можно изменить только проведённый приход LoyalPro.');
-    Object.assign(STOCK_RECEIPT, { id: d?.id || null, updatedAt: d?.updated_at || null, supplierId: d?.supplier_id || null, goods: data.goods || [], request, selected: new Set(), supplierUncertain: false,
+    Object.assign(STOCK_RECEIPT, { id: d?.id || null, paymentKey: stockPaymentUuid(), updatedAt: d?.updated_at || null, supplierId: d?.supplier_id || null, goods: data.goods || [], request, selected: new Set(), supplierUncertain: false,
       lines: (d?.lines || []).map(l => ({ goodRowId: Number(l.good_row_id), title: l.title || l.good_title, unit: l.unit, service_unit: l.service_unit, qty: Number(l.qty), unitType: Number(l.unit_type), costPerUnit: Number(l.cost_per_unit), discount: Number(l.discount || 0) })) });
     Object.assign(_stockDoc, { kind: 'receipt', uncertain: false });
     const dt = stockReceiptDate(d?.doc_date || new Date());
@@ -50,6 +51,7 @@ async function stockReceiptOpen(id) {
       <div class="stock-receipt-actions"><button type="button" class="stock-receipt-primary" data-stock-receipt-action="add">+ Добавить товар</button><button type="button" data-stock-receipt-action="list">Добавить из списка</button><button type="button" data-stock-receipt-action="import">Загрузить из Excel</button><input id="stockReceiptFile" type="file" accept=".xlsx,.csv" hidden></div>
       <div id="stockReceiptImportResult" role="status"></div><p id="stockReceiptTotal" class="stock-receipt-total"></p>
       <div class="stock-receipt-field"><span>Оплата</span><label class="stock-receipt-paid"><input id="stockReceiptPaid" type="checkbox" ${d?.is_paid ? 'checked' : ''}>Оплачено</label></div>
+      <div class="stock-receipt-field"><label for="stockReceiptAccount">Касса оплаты</label><select id="stockReceiptAccount" ${d?.is_paid ? '' : 'disabled'}>${stockOptions(dict.accounts || [],d?.payments?.find(p => p.status === 'confirmed')?.account_id,'Касса филиала')}</select></div>
       <div class="stock-receipt-field"><label for="stockReceiptComment">Комментарий</label><textarea id="stockReceiptComment" maxlength="1000">${stockEsc(d?.comment || '')}</textarea></div></section>`;
     stockEl('stockDocSave').hidden = false;
     stockEl('stockDocSave').disabled = false;
@@ -164,7 +166,12 @@ function stockReceiptDraft() {
     const good = STOCK_RECEIPT.goods.find(g => Number(g.id) === Number(line.goodRowId)) || line;
     if (row.querySelector('[data-field="good"]').value !== (good.title || line.title || '')) throw new Error('Выберите товар из подсказок.');
   }
-  return stockReceiptBody({ storageId: stockEl('stockReceiptStorage').value, supplierId: STOCK_RECEIPT.supplierId, date: stockEl('stockReceiptDate').value, hour: stockEl('stockReceiptHour').value, minute: stockEl('stockReceiptMinute').value, isPaid: stockEl('stockReceiptPaid').checked, comment: stockEl('stockReceiptComment').value, updatedAt: STOCK_RECEIPT.updatedAt }, STOCK_RECEIPT.lines);
+  const body = stockReceiptBody({ storageId: stockEl('stockReceiptStorage').value, supplierId: STOCK_RECEIPT.supplierId, date: stockEl('stockReceiptDate').value, hour: stockEl('stockReceiptHour').value, minute: stockEl('stockReceiptMinute').value, isPaid: stockEl('stockReceiptPaid').checked, comment: stockEl('stockReceiptComment').value, updatedAt: STOCK_RECEIPT.updatedAt }, STOCK_RECEIPT.lines);
+  if (body.isPaid) {
+    body.accountId = Number(stockEl('stockReceiptAccount').value) || null;
+    if (!STOCK_RECEIPT.id) body.requestId = STOCK_RECEIPT.paymentKey;
+  }
+  return body;
 }
 async function stockReceiptSave() {
   if (_stockDoc.busy || _stockDoc.uncertain) return;
@@ -200,6 +207,7 @@ stockEl('stockDocModal').addEventListener('input', e => {
   stockReceiptTotal();
 });
 stockEl('stockDocModal').addEventListener('change', e => {
+  if (e.target.id === 'stockReceiptPaid') stockEl('stockReceiptAccount').disabled = !e.target.checked;
   if (e.target.id === 'stockReceiptFile') stockReceiptImport(e.target.files[0]);
   if (e.target.id === 'stockReceiptPickerCategory') stockReceiptPickerLoad();
   if (e.target.dataset.stockReceiptSelect) {
@@ -207,9 +215,20 @@ stockEl('stockDocModal').addEventListener('change', e => {
     if (e.target.checked) STOCK_RECEIPT.selected.add(id); else STOCK_RECEIPT.selected.delete(id);
   }
 });
-stockEl('stockDocModal').addEventListener('click', e => {
+stockEl('stockDocModal').addEventListener('click', async e => {
   const button = e.target.closest('button'); if (!button || _stockDoc.busy) return;
   const data = button.dataset;
+  if (data.stockReceiptCancel) {
+    if (!confirm('Отменить оплату закупки? Товар останется на складе.')) return;
+    _stockDoc.busy = true;
+    try {
+      await stockApi('/documents/' + Number(data.stockReceiptCancel) + '/payments/' + Number(data.payment) + '/cancel', {});
+      stockEl('stockDocModal').close();
+      await stockRefreshAfterWrite();
+    } catch (error) { stockEl('stockDocError').textContent = error.message; }
+    finally { _stockDoc.busy = false; }
+    return;
+  }
   if (data.stockReceiptEdit) return stockReceiptOpen(Number(data.stockReceiptEdit));
   if (data.stockReceiptGood) return stockOpenGood(Number(data.stockReceiptGood));
   if (data.stockReceiptRemove != null) { STOCK_RECEIPT.lines.splice(Number(data.stockReceiptRemove), 1); return stockReceiptRenderLines(); }
