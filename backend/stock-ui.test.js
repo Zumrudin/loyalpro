@@ -190,7 +190,7 @@ test('stock scripts share global scope with all application scripts and are vers
       names.set(m[1], file);
     }
   }
-  expect(html.match(/data-p="stock"/g) || []).toHaveLength(2);
+  expect(html.match(/data-p="stock"/g) || []).toHaveLength(16);
 });
 test('document totals round each line to kopeks and badges escape nothing untrusted', () => {
   const { ctx } = harness();

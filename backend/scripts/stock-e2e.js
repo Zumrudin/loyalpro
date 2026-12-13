@@ -31,6 +31,10 @@ const TABLES = [
   'service_catalog',
   'journal_reference_cache',
   'journal_outbox',
+  'appointment_goods_sets',
+  'appointment_goods_codes',
+  'appointment_goods_lines',
+  'appointment_goods_requests',
 ];
 async function withEnvironment(fn) {
   const client = await pool.connect(),
