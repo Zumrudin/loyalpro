@@ -947,3 +947,9 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
   html[data-theme="dark"] #page-journal{--jr-bg:#161b22;--jr-frame:#364152;--jr-line:#283341;--jr-line-major:#465366}
   html[data-theme="dark"] body[data-page="journal"] .jr-toolbar-main>#jrStaffFilter{background-color:#2d3542}
 }
+
+@media (min-width:1200px){
+  #jrModal.jr-dialog-card:not(.jr-dialog-section){
+    box-sizing:border-box;width:min(94vw,1204px);height:min(96dvh,832px);font-size:15px;
+  }
+}
