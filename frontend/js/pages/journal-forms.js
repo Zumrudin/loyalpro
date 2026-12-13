@@ -330,6 +330,6 @@ async function jrCreateWithPayment(draft, preferred) {
   session.create = draft; session.payments = []; session.removePayments = [];
   journal.modalRequest++; journal.slotRequest++;
   jrShowModal('Оплата визита', true);
-  jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-payment';
+  jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-card jr-dialog-payment';
   jrPaymentShow(options, { preferred, keepScroll: false });
 }

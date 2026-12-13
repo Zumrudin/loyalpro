@@ -1173,16 +1173,16 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
   font: 500 1.15em/1.35 JournalRoboto, Roboto, Arial, sans-serif;
 }
 
-#jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head{position:static;margin:0 0 .75em}
-#jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head h2{position:static;width:auto;height:auto;clip:auto}
-#jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head .btn{width:32px;height:32px}
+#jrModal.jr-dialog-card:is(.jr-dialog-form,.jr-dialog-payment) .jr-dialog-head{position:static;margin:0 0 .75em}
+#jrModal.jr-dialog-card:is(.jr-dialog-form,.jr-dialog-payment) .jr-dialog-head h2{position:static;width:auto;height:auto;clip:auto}
+#jrModal.jr-dialog-card:is(.jr-dialog-form,.jr-dialog-payment) .jr-dialog-head .btn{width:32px;height:32px}
 #jrModal.jr-dialog-form .jr-fields label{font-size:.875em}
 #jrModal.jr-dialog-form .jr-service-choice.is-selected{border-color:var(--a);background:var(--as)}
 @media(min-width:1200px){
   #jrForm{display:flex;flex-direction:column;flex:1;min-height:0}
 }
 @media(max-width:700px){
-  #jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head{margin:0;padding:8px 15px;background:var(--card)}
+  #jrModal.jr-dialog-card:is(.jr-dialog-form,.jr-dialog-payment) .jr-dialog-head{margin:0;padding:8px 15px;background:var(--card)}
   #jrModal.jr-dialog-card.jr-dialog-form .jr-booking-layout{gap:9px}
   #jrModal.jr-dialog-card.jr-dialog-form .jr-booking-layout> :is(aside,section){background:var(--card);border:0;border-radius:22px;padding:17px 15px}
   #jrModal.jr-dialog-card.jr-dialog-form .jr-booking-footer{padding-inline:15px}
@@ -1193,4 +1193,15 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
     transition:transform var(--jr-section-motion),content-visibility .32s allow-discrete;
   }
   #jrModal.jr-dialog-card :is(.jr-all-services,.jr-service-category)[open]::details-content{transform:translateX(0)}
+}
+
+#jrModal.jr-dialog-card.jr-dialog-payment #jrModalBody{display:block;overflow:auto}
+#jrModal.jr-dialog-payment .jr-payment-layout{min-height:100%;gap:.58em;grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
+#jrModal.jr-dialog-payment :is(.jr-payment-bill,.jr-payment-content){padding:1.08em;border-radius:1.08em;overflow-wrap:anywhere}
+#jrModal.jr-dialog-payment h3{font-family:inherit;font-size:1.13em;font-weight:600;line-height:1.35}
+#jrModal.jr-dialog-payment .jr-pay-method{font:inherit}
+#jrModal.jr-dialog-payment #jrPayDone{background:#ffcb00;border-color:#ffcb00;color:var(--t1)}
+@media(max-width:700px){
+  #jrModal.jr-dialog-payment .jr-payment-layout{grid-template-columns:minmax(0,1fr);gap:9px}
+  #jrModal.jr-dialog-payment :is(.jr-payment-bill,.jr-payment-content){border:0;border-radius:22px;padding:17px 15px}
 }
