@@ -5,7 +5,7 @@ const goods = [{ id: 10, title: 'Test Product', article: 'A01', barcode: '00123'
 const csv = text => parseFile(Buffer.from(text));
 test('UTF8 BOM, semicolon, comma decimals, service units and optional discount', async () => {
   const rows = await csv('\uFEFFАРТИКУЛ;Цена;Количество;Единица;Скидка\nA01;12,5;2;мл;10');
-  expect(matchRows(rows, goods)).toEqual({ lines: [{ goodRowId:10,title:'Test Product',costPerUnit:12.5,qty:2,unitType:2,discount:10 }], unmatched:[] });
+  expect(matchRows(rows, goods)).toEqual({ lines: [{ goodRowId:10,title:'Test Product',unit:'шт',service_unit:'мл',costPerUnit:12.5,qty:2,unitType:2,discount:10 }], unmatched:[] });
 });
 test('comma CSV preserves quoted names and uses normalized title fallback', async () => {
   const rows = await csv('Товар,Цена,Количество\n" test   PRODUCT ",3,2');

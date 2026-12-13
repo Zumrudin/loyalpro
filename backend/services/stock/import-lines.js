@@ -67,7 +67,7 @@ function matchRows(rows, goods) {
     const reject = reason => unmatched.push({ row: i + 2, value, reason });
     if (matches.length !== 1) return reject(matches.length ? 'Найдено несколько товаров.' : 'Товар не найден.');
     const g = matches[0];
-    const line = { goodRowId: Number(g.id), title: g.title, costPerUnit: numeric(row[cols.price]), qty: numeric(row[cols.qty]),
+    const line = { goodRowId: Number(g.id), title: g.title, unit: g.unit, service_unit: g.service_unit, costPerUnit: numeric(row[cols.price]), qty: numeric(row[cols.qty]),
       unitType: norm(row[cols.unit]) && norm(row[cols.unit]) === norm(g.service_unit) ? 2 : 1,
       discount: cols.discount < 0 ? 0 : numeric(row[cols.discount]) };
     const check = validateDocument({ kind: 'receipt', storageId: 1, docDate: '2000-01-01', lines: [line] }, {
