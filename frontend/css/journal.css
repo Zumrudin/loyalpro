@@ -741,7 +741,8 @@ body[data-page="journal"] .jr-toolbar-secondary .btn{height:auto;min-height:28px
 .jr-dialog.jr-dialog-section>.jr-dialog-head{display:none}
 .jr-dialog-section #jrModalBody{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .jr-section-shell{flex:1;min-height:0;overflow:hidden;overscroll-behavior:contain}
-.jr-section-track{display:grid;grid-template-columns:50% 50%;width:200%;height:100%;min-height:0;transform:translateX(0);transition:transform .32s cubic-bezier(.22,.61,.36,1)}
+#jrModal{--jr-section-motion:.32s cubic-bezier(.22,.61,.36,1)}
+.jr-section-track{display:grid;grid-template-columns:50% 50%;width:200%;height:100%;min-height:0;transform:translateX(0);transition:transform var(--jr-section-motion)}
 .jr-section-shell.is-section-open .jr-section-track{transform:translateX(-50%)}
 .jr-section-record,.jr-section-split{grid-row:1;min-width:0;min-height:0}
 .jr-section-record{grid-column:1;overflow:auto}
@@ -1006,8 +1007,8 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 #jrModal.jr-dialog-card .jr-info-row>small{font-size:.83em}
 #jrModal.jr-dialog-card .jr-info-row>span{font-size:1em}
 #jrModal.jr-dialog-card .jr-booking-footer{flex:none;gap:.55em;padding:1.08em 0;margin:0;background:var(--bg)}
-#jrModal.jr-dialog-card #jrSaveChanges{background:#ffcb00;color:#292929;border:1px solid #ffcb00;opacity:1}
-#jrModal.jr-dialog-card #jrSaveChanges:not(:disabled):hover{background:#f0c000;border-color:#f0c000}
+#jrModal.jr-dialog-card :is(#jrSaveChanges,#jrApply:enabled){background:#ffcb00;color:#292929;border:1px solid #ffcb00;opacity:1}
+#jrModal.jr-dialog-card :is(#jrSaveChanges,#jrApply):enabled:hover{background:#f0c000;border-color:#f0c000}
 #jrModal.jr-dialog-card :is(button,input,textarea,select):focus-visible{outline:2px solid #7551ff;outline-offset:2px}
 #jrModal.jr-dialog-card .jr-booking-main>.jr-hint{margin:0;font-size:.75em}
 #jrModal.jr-dialog-card .jr-payment-panel{margin:0;padding:1em;border-radius:.8em}
@@ -1170,4 +1171,26 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 }
 #jrModal.jr-dialog-section .jr-section-head h2 {
   font: 500 1.15em/1.35 JournalRoboto, Roboto, Arial, sans-serif;
+}
+
+#jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head{position:static;margin:0 0 .75em}
+#jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head h2{position:static;width:auto;height:auto;clip:auto}
+#jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head .btn{width:32px;height:32px}
+#jrModal.jr-dialog-form .jr-fields label{font-size:.875em}
+#jrModal.jr-dialog-form .jr-service-choice.is-selected{border-color:var(--a);background:var(--as)}
+@media(min-width:1200px){
+  #jrForm{display:flex;flex-direction:column;flex:1;min-height:0}
+}
+@media(max-width:700px){
+  #jrModal.jr-dialog-card.jr-dialog-form .jr-dialog-head{margin:0;padding:8px 15px;background:var(--card)}
+  #jrModal.jr-dialog-card.jr-dialog-form .jr-booking-layout{gap:9px}
+  #jrModal.jr-dialog-card.jr-dialog-form .jr-booking-layout> :is(aside,section){background:var(--card);border:0;border-radius:22px;padding:17px 15px}
+  #jrModal.jr-dialog-card.jr-dialog-form .jr-booking-footer{padding-inline:15px}
+}
+@media(prefers-reduced-motion:no-preference){
+  #jrModal.jr-dialog-card :is(.jr-all-services,.jr-service-category)::details-content{
+    overflow:clip;transform:translateX(100%);
+    transition:transform var(--jr-section-motion),content-visibility .32s allow-discrete;
+  }
+  #jrModal.jr-dialog-card :is(.jr-all-services,.jr-service-category)[open]::details-content{transform:translateX(0)}
 }
