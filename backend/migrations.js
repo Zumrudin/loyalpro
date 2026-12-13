@@ -3,6 +3,14 @@
 // ============================================================
 
 async function runMigrations(client) {
+  await client.query(`CREATE TABLE IF NOT EXISTS patient_card_comments (
+    id BIGSERIAL PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id),
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    source_key TEXT NOT NULL, author TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    body TEXT NOT NULL, UNIQUE(salon_id, client_id, source_key)
+  );
+  CREATE INDEX IF NOT EXISTS patient_card_comments_history
+    ON patient_card_comments(salon_id, client_id, created_at, id)`);
   await client.query(PAPER_FOLDERS_DDL);
   await client.query(MAX_LOYALTY_DDL);
   // Journal writes fail closed until this additive table is available.

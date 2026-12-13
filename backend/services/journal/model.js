@@ -107,7 +107,7 @@ function normalizeRecord(r, opts = {}) {
     technicalBreak: nonNegSeconds(r.technical_break_duration),
     visitCounts: { success: countOf(r.client?.success_visits_count), fail: countOf(r.client?.fail_visits_count) },
     // The phone is for the card only (owner/admin router); the day grid never carries it.
-    ...(opts.withPhone ? { clientPhone: String(r.client?.phone || '') } : {}),
+    ...(opts.withPhone ? { clientPhone: String(r.client?.phone || ''), ycClientId: Number(r.client?.id) || null } : {}),
     version: revision(r), editVersion: editRevision(r), servicesVersion: servicesRevision(r),
     sync: r._sync || null,
   };

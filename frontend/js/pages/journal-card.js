@@ -111,8 +111,8 @@ function jrClientPanel(record, creating = false, editable = false) {
     : `<div class="jr-client-head"><div class="jr-client-identity">${editable && record && jrCanOpenClientCard()
       ? `<button type="button" class="jr-client-link" id="jrClientLink" title="Открыть карточку клиента"><span id="jrClientName">${name}</span></button>`
       : `<h3 id="jrClientName">${name}</h3>`}</div><div class="jr-client-acts">${editable && record && jrCanOpenClientCard() ? `<button type="button" class="jr-icon-btn" id="jrClientIcon" title="Карточка клиента" aria-label="Карточка клиента">${jrIcon('user')}</button>` : ''}<button type="button" class="jr-icon-btn jr-placeholder" disabled title="Другие действия — скоро появятся в журнале" aria-label="Другие действия">${jrIcon('dots')}</button></div></div>${editable ? jrPhoneHtml(record) : ''}`}
-    <div class="jr-client-tools">${[['Лист назначения','file'],['Медкарта','medcard'],['История посещений','clock'],['Лояльность','loyalty'],['Счета клиента','wallet']].map(([title, icon]) => {
-      const live = !creating && editable && record && { 'Лист назначения': 'jrPrescriptionsOpen', 'Медкарта': 'jrMedicalCardOpen', 'История посещений': 'jrVisitsOpen', 'Лояльность': 'jrLoyaltyOpen', 'Счета клиента': 'jrClientAccountsOpen' }[title];
+    <div class="jr-client-tools">${[['Лист назначения','file'],['Медкарта','medcard'],['История посещений','clock'],['Лояльность','loyalty'],['Счета клиента','wallet'],['История комментариев','file']].map(([title, icon]) => {
+      const live = !creating && editable && record && { 'Лист назначения': 'jrPrescriptionsOpen', 'Медкарта': 'jrMedicalCardOpen', 'История посещений': 'jrVisitsOpen', 'Лояльность': 'jrLoyaltyOpen', 'Счета клиента': 'jrClientAccountsOpen', 'История комментариев': 'jrCommentsOpen' }[title];
       return jrTile(title, icon, live || null);
     }).join('')}</div>
     <label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя</label>
@@ -323,6 +323,7 @@ function jrRenderRecord(r) {
     };
     if ((jrCanReshape(r) || jrCanDeleteUnsent(r)) && jrEl('jrDelete')) jrEl('jrDelete').onclick = () => jrDeleteRecord(r);
     if (!r.deleted && jrEl('jrRebook')) jrEl('jrRebook').onclick = () => jrRebook(r);
+    if (jrEl('jrCommentsOpen')) jrEl('jrCommentsOpen').onclick = () => jrOpenCardComments(r);
     if (jrEl('jrVisitsOpen')) jrEl('jrVisitsOpen').onclick = () => jrOpenVisits(r);
     if (jrEl('jrLoyaltyOpen')) jrEl('jrLoyaltyOpen').onclick = () => jrOpenLoyalty(r);
     if (jrEl('jrPrescriptionsOpen')) jrEl('jrPrescriptionsOpen').onclick = () => jrOpenPrescriptions(r);
@@ -717,4 +718,49 @@ async function jrOpenClientCard(r) {
   if (typeof openCD !== 'function') return jrMessage('Карточка клиента недоступна.');
   jrClose(true);
   openCD(id);
+}
+
+async function jrOpenCardComments(record) {
+  const section = jrSectionOpen('История комментариев');
+  if (!section) return;
+  const request = section.request;
+  const active = () => journal.section === section && journal.sectionRequest === request;
+  const page = section.page;
+  try {
+    const query = record.ycClientId ? { ycClientId: record.ycClientId } : { phone: record.clientPhone || '' };
+    const { clientId } = await jrApi('clients/summary?' + new URLSearchParams(query));
+    if (!active()) return;
+    if (!clientId) { page.textContent = 'Карточка клиента не найдена.'; return; }
+    const path = 'clients/' + encodeURIComponent(clientId) + '/comments';
+    const { entries } = await jrApi(path);
+    if (!active()) return;
+    page.innerHTML = '<div class="jr-card-comments"></div><form><label>Новый комментарий<textarea required maxlength="10000" rows="4" style="display:block;width:100%"></textarea></label><button class="btn btn-primary" type="submit">Добавить комментарий</button><p role="status"></p></form>';
+    const list = page.querySelector('.jr-card-comments');
+    const render = items => {
+      list.innerHTML = items.map(item => '<article><strong>' + jrEscape(item.author) + '</strong> · ' +
+        jrEscape(new Date(item.createdAt).toLocaleString('ru-RU', { timeZone:'Europe/Moscow' })) +
+        '<p style="white-space:pre-wrap;overflow-wrap:anywhere">' + jrEscape(item.body) + '</p></article>').join('') || '<p>Комментариев пока нет.</p>';
+    };
+    render(entries);
+    const form = page.querySelector('form'), field = form.querySelector('textarea'), button = form.querySelector('button');
+    let key = crypto.randomUUID();
+    field.oninput = () => { key = crypto.randomUUID(); };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (button.disabled || !field.value.trim()) return;
+      button.disabled = true;
+      field.readOnly = true;
+      const status = form.querySelector('[role=status]');
+      try {
+        await jrApi(path, { body:field.value, requestId:key });
+        if (!active()) return;
+        field.value = '';
+        key = crypto.randomUUID();
+        status.textContent = 'Комментарий добавлен.';
+        const fresh = await jrApi(path);
+        if (active()) render(fresh.entries);
+      } catch (e) { if (active()) status.textContent = e.message; }
+      finally { field.readOnly = false; button.disabled = false; }
+    };
+  } catch (e) { if (active()) page.textContent = e.message; }
 }

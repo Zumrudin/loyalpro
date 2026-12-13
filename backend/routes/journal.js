@@ -71,6 +71,10 @@ router.get('/month', handle(req => month.month(req.user.salonId, req.query.month
 router.get('/records/:id', handle(req => service.detail(req.user.salonId, m.nonZeroId(req.params.id))));
 router.get('/records/:id/history', handle(req => history.load(req.user.salonId, m.nonZeroId(req.params.id))));
 router.get('/clients/summary', handle(req => clientSummary.summary(req.user.salonId, req.query)));
+const cardComments = require('../services/journal/card-comments');
+router.get('/clients/:id/comments', handle(req => cardComments.list(req.user.salonId, m.positiveId(req.params.id))));
+router.post('/clients/:id/comments', handle(req => cardComments.add(req.user.salonId, m.positiveId(req.params.id),
+  req.user.userId || req.user.id, req.body)));
 router.get('/clients/visits', handle(req => visitHistory.load(req.user.salonId, req.query)));
 router.get('/clients/loyalty', handle(req => clientLoyalty.load(req.user.salonId, req.query)));
 router.get('/slots', handle(req => {
