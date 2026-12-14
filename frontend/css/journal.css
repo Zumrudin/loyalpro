@@ -851,6 +851,7 @@ body[data-page="journal"] .jr-summary-wrap>.btn:hover{background:var(--jr-frame)
 .jr-cell-off{background:repeating-linear-gradient(135deg,var(--jr-bg,var(--bg)) 0,var(--jr-bg,var(--bg)) 4px,var(--jr-surface,var(--card)) 4px,var(--jr-surface,var(--card)) 8px)}
 .jr-grid-line{position:absolute;left:3px;right:3px;height:0;border-top:1px solid var(--jr-line);pointer-events:none}
 .jr-grid-line-hour,.jr-grid-line-half{border-top-color:var(--jr-line-major)}
+.jr-visit.jr-status--1 .jr-visit-time{--jr-time:#c62828}
 .jr-visit .jr-visit-time{flex:0 0 auto;margin:0;padding:0 4px;background:var(--jr-time,#1bb394);color:#fff;font-size:10px;font-weight:600;line-height:14px}
 .jr-visit .jr-visit-body{flex:1 1 auto;min-height:0;padding:0 4px;white-space:normal}
 .jr-visit .jr-visit-services,.jr-visit .jr-visit-client{line-height:14px;font-weight:600}
