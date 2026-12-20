@@ -380,7 +380,18 @@ async function resolveRecipient(salonId, key, channel) {
   const exact = await q('AND channel = $3', [salonId, key, channel]);
   if (exact) return { phone: exact.phone, chat_id: exact.chat_id, reply_to: exact.reply_to || null };
   const any = await q('', [salonId, key]);
-  return any ? { phone: any.phone, chat_id: null, reply_to: null } : null;
+  if (any && any.phone) return { phone: any.phone, chat_id: null, reply_to: null };
+  if (!['whatsapp', 'max'].includes(channel) || !/^\d{11,15}$/.test(key)) return null;
+
+  const variants = /^7\d{10}$/.test(key) ? [key, '8' + key.slice(1), key.slice(1)] : [key];
+  const knownRecipient = await db.oneOrNone(`
+    SELECT 1 FROM chatpush_messages WHERE salon_id = $1
+      AND ${DIALOG_KEY_SQL} = $3 AND phone = $3 AND direction = 'outgoing'
+    UNION ALL
+    SELECT 1 FROM clients WHERE salon_id = $1
+      AND regexp_replace(phone, '[^0-9]', '', 'g') = ANY($2::text[])
+    LIMIT 1`, [salonId, variants, key]);
+  return knownRecipient ? { phone: key, chat_id: null, reply_to: null } : null;
 }
 
 // Судьба ручной отправки: `delivery.status_description = Принято` — это очередь,

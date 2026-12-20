@@ -40,6 +40,26 @@ describe('resolveRecipient', () => {
     expect(r).toEqual({ phone: '79001112233', chat_id: null, reply_to: null });
   });
 
+  test.each(['whatsapp', 'max'])('первое сообщение через %s по карточке своего салона', async channel => {
+    const key = '7' + '0'.repeat(10);
+    mockDb.oneOrNone.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce({ phone: key });
+    expect(await resolveRecipient(42, key, channel)).toEqual({ phone: key, chat_id: null, reply_to: null });
+    expect(mockDb.oneOrNone.mock.calls[2][0]).toMatch(/FROM clients WHERE salon_id = \$1/);
+    expect(mockDb.oneOrNone.mock.calls[2][1][0]).toBe(42);
+  });
+
+  test('личный диалог с исходящим без карточки и без входящих', async () => {
+    const key = '7' + '0'.repeat(10);
+    mockDb.oneOrNone.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ phone: key });
+    expect(await resolveRecipient(42, key, 'whatsapp')).toEqual({ phone: key, chat_id: null, reply_to: null });
+    const [sql, args] = mockDb.oneOrNone.mock.calls[2];
+    expect(sql).toMatch(/FROM chatpush_messages WHERE salon_id = \$1/);
+    expect(sql).toContain("direction = 'outgoing'");
+    expect(sql).toContain('phone = $3');
+    expect(args[2]).toBe(key);
+  });
+
   test('входящих нет вовсе → null', async () => {
     mockDb.oneOrNone.mockResolvedValue(null);
     expect(await resolveRecipient(1, 'x', 'tdlib')).toBeNull();
