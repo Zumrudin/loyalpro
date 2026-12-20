@@ -36,13 +36,13 @@ isolated('finance read SQL on isolated PostgreSQL', () => {
         recipient_type text,counterparty_id bigint,client_id int,staff_member_id int,recipient_name text);
       CREATE TABLE finance_external_operations(id bigint PRIMARY KEY,salon_id int,yclients_operation_id bigint,payload jsonb);
       CREATE TABLE revenue_operations(id bigint PRIMARY KEY,salon_id int,expense_title text,sold_by_yc_staff_id bigint,raw_payload jsonb);
-      CREATE TABLE stock_documents(id bigint PRIMARY KEY,salon_id int,master_staff_yc_id bigint);
+      CREATE TABLE stock_documents(id bigint PRIMARY KEY,salon_id int,master_staff_yc_id bigint,kind text);
       CREATE TABLE records(id bigint PRIMARY KEY,salon_id int,yclients_record_id bigint,visit_datetime timestamptz,
         raw_payload jsonb,services jsonb,staff jsonb);
       CREATE TABLE staff_members(id int PRIMARY KEY,salon_id int,yclients_staff_id bigint,name text,UNIQUE(salon_id,yclients_staff_id));
-      CREATE TABLE stock_movements(id bigint PRIMARY KEY,salon_id int,document_id bigint,good_row_id bigint,deleted_at timestamptz);
+      CREATE TABLE stock_movements(id bigint PRIMARY KEY,salon_id int,document_id bigint,good_row_id bigint,deleted_at timestamptz,qty numeric,cost numeric);
       CREATE TABLE yclients_goods_catalog(id bigint PRIMARY KEY,salon_id int,yclients_good_id bigint,title text,UNIQUE(salon_id,yclients_good_id));
-      CREATE TABLE goods_transactions(id bigint PRIMARY KEY,salon_id int,yclients_txn_id bigint,good_id bigint,good_title text,deleted_at timestamptz);
+      CREATE TABLE goods_transactions(id bigint PRIMARY KEY,salon_id int,yclients_txn_id bigint,good_id bigint,good_title text,deleted_at timestamptz,document_id bigint,amount numeric,cost numeric);
     `);
   });
   beforeEach(async () => {
@@ -67,6 +67,20 @@ isolated('finance read SQL on isolated PostgreSQL', () => {
         VALUES(1,1,'2026-11-20T10:00:00+03','2026-11-20','visit_payment','cash',100,'confirmed','journal',1,1,100,null),
         (2,2,'2026-11-20T10:00:00+03','2026-11-20','visit_payment','cash',999,'confirmed','journal',2,2,100,32);
     `);
+  });
+  test('sale viewer returns sibling lines for local and external sales within the operation scope', async () => {
+    const {saleLinesSql} = require('./services/finance-read');
+    const titles = async salon => (await client.query(saleLinesSql(),
+      [salon,1])).rows.map(r => r.title);
+    await client.query(`UPDATE finance_operations SET kind='certificate_sale',account_id=7,stock_document_id=31 WHERE id=1;
+      UPDATE stock_documents SET kind='sale' WHERE id=31`);
+    expect(await titles(1)).toEqual(['Goods A','Goods B']);
+    await client.query(`UPDATE finance_operations SET kind='abonement_sale',stock_document_id=NULL,revenue_operation_id=71 WHERE id=1;
+      UPDATE goods_transactions SET document_id=90;
+      INSERT INTO goods_transactions(id,salon_id,yclients_txn_id,good_title,document_id) VALUES
+        (83,1,802,'Sibling',90),(84,1,803,'Other sale',91)`);
+    expect(await titles(1)).toEqual(['Goods A','Sibling']);
+    expect(await titles(2)).toEqual([]);
   });
   afterEach(async () => { if (client) await client.query('ROLLBACK'); });
   afterAll(async () => {

@@ -264,6 +264,12 @@ router.get('/operations', handle(async (req, res) => {
   res.json(await list(req.user.salonId, parseFilters(req.query)));
 }));
 
+router.get('/operations/:id/sale', handle(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) bad('Некорректный номер операции');
+  const lines = await db.any(read.saleLinesSql(), [req.user.salonId, id]);
+  res.json({ lines });
+}));
 router.get('/operations/export.csv', handle(async (req, res) => {
   const f = { ...parseFilters(req.query), limit: EXPORT_LIMIT, offset: 0 };
   const { rows, total } = await list(req.user.salonId, f);

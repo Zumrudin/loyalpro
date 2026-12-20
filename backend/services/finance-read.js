@@ -59,6 +59,28 @@ const FROM_SQL = `FROM finance_operations f
     CASE WHEN d.staff_member_id IS NOT NULL THEN st.id=d.staff_member_id
     ELSE st.yclients_staff_id::text=COALESCE(x.payload->'master'->>'id',sd.master_staff_yc_id::text,rev.sold_by_yc_staff_id::text,
       rec.raw_payload->>'staff_id',rec.raw_payload->'staff'->>'id',rec.staff->>'id') END`;
+// A finance payment can refer to one YClients line of a multi-item sale.
+function saleLinesSql() {
+  return `WITH sale AS (
+    SELECT f.salon_id, sd.id AS local_id, gt.document_id AS external_id, gt.yclients_txn_id AS line_id
+    FROM finance_operations f
+    LEFT JOIN stock_documents sd ON sd.salon_id=f.salon_id AND sd.id=f.stock_document_id AND sd.kind='sale'
+    LEFT JOIN finance_external_operations x ON x.salon_id=f.salon_id AND x.id=f.external_operation_id
+    LEFT JOIN revenue_operations rev ON rev.salon_id=f.salon_id AND rev.id=f.revenue_operation_id
+    LEFT JOIN goods_transactions gt ON gt.salon_id=f.salon_id AND f.stock_document_id IS NULL
+      AND ${SOLD_TYPE_SQL}='goods_transaction' AND gt.yclients_txn_id=CASE
+        WHEN ${SOLD_ID_SQL} ~ '^[1-9][0-9]{0,17}$' THEN (${SOLD_ID_SQL})::bigint END
+    WHERE f.salon_id=$1 AND f.id=$2 AND f.kind IN ('goods_sale','certificate_sale','abonement_sale')
+  )
+  SELECT m.id, g.title, abs(m.qty) AS quantity, abs(m.cost) AS amount FROM sale
+    JOIN stock_movements m ON m.salon_id=sale.salon_id AND m.document_id=sale.local_id AND m.deleted_at IS NULL
+    LEFT JOIN yclients_goods_catalog g ON g.salon_id=m.salon_id AND g.id=m.good_row_id
+  UNION ALL
+  SELECT t.yclients_txn_id, t.good_title, abs(t.amount), abs(t.cost) FROM sale
+    JOIN goods_transactions t ON t.salon_id=sale.salon_id AND t.deleted_at IS NULL
+      AND ((sale.external_id>0 AND t.document_id=sale.external_id) OR t.yclients_txn_id=sale.line_id)
+  ORDER BY 1`;
+}
 const ARTICLE_SOURCE_SQL = `COALESCE(NULLIF(x.payload->'expense'->>'title',''),NULLIF(rev.expense_title,''))`;
 const SUPPLIER_NAME_SQL = `CASE WHEN f.amount<0 THEN COALESCE(NULLIF(x.payload->'supplier'->>'title',''),NULLIF(x.payload->'supplier'->>'name','')) END`;
 const STAFF_RECIPIENT_SQL = `f.client_id IS NULL AND x.payload->'client'->>'id' IS NULL AND x.payload->'master'->>'id' IS NOT NULL`;
@@ -92,4 +114,4 @@ function branchBalanceSql(salon, until, lastId) {
       AND (GREATEST(m.updated_at,m.occurred_at),m.id)<=(${until},${lastId})
   ),0) FROM finance_branch_openings o WHERE o.salon_id=${salon} AND o.starts_at<=${until})`;
 }
-module.exports = { branchBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };
+module.exports = { saleLinesSql, branchBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };
