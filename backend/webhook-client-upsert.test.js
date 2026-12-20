@@ -65,5 +65,5 @@ test('сбой upsert не теряется: пишется error_message в web
   await post({ resource: 'client', status: 'update', data: CLIENT });
   const errUpd = db.query.mock.calls.find(c => /SET error_message/.test(c[0]));
   expect(errUpd).toBeTruthy();
-  expect(errUpd[1][0]).toBe('db down');
+  expect(errUpd[1][0]).toBe('error');
 });

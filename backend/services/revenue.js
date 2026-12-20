@@ -144,3 +144,35 @@ async function recordRevenueOperation(payload, salon, source) {
 }
 
 module.exports = { classifyExpense, recordRevenueOperation, goodsTransactionRef, fetchSoldByStaffId };
+
+// External mirror owns freshness and transaction boundaries. Keep the legacy
+// revenue table positive-only; expenses live in the canonical finance ledger.
+// No network enrichment or loyalty actions on this import path.
+async function reconcileExternalRevenue(q, salonId, data, { source, clientId, occurredAt, cancelled = false }) {
+  const category = classifyExpense(data.expense?.title);
+  if (cancelled || !(data.amount > 0) || !category) {
+    const removed = await q('DELETE FROM revenue_operations WHERE salon_id=$1 AND yclients_operation_id=$2 RETURNING id', [salonId, data.id]);
+    return removed.rows[0] ? { id: removed.rows[0].id, excluded: true } : null;
+  }
+  let staffId = data.master?.id || null;
+  const goodsId = goodsTransactionRef(data);
+  if (goodsId) {
+    const row = (await q(`SELECT master_id FROM goods_transactions WHERE salon_id=$1 AND yclients_txn_id=$2 AND deleted_at IS NULL`, [salonId, goodsId])).rows[0];
+    staffId = row?.master_id || staffId;
+  }
+  const r = await q(`INSERT INTO revenue_operations
+    (salon_id,yclients_operation_id,category,amount,operation_date,operation_at,client_id,yclients_client_id,
+     yclients_record_id,expense_id,expense_title,sold_item_type,account_title,is_cash,raw_payload,source,sold_by_yc_staff_id)
+    VALUES($1,$2,$3,$4,($5::timestamptz AT TIME ZONE 'Europe/Moscow')::date,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16)
+    ON CONFLICT(salon_id,yclients_operation_id) DO UPDATE SET
+      category=EXCLUDED.category,amount=EXCLUDED.amount,operation_date=EXCLUDED.operation_date,operation_at=EXCLUDED.operation_at,
+      client_id=EXCLUDED.client_id,yclients_client_id=EXCLUDED.yclients_client_id,yclients_record_id=EXCLUDED.yclients_record_id,
+      expense_id=EXCLUDED.expense_id,expense_title=EXCLUDED.expense_title,sold_item_type=EXCLUDED.sold_item_type,
+      account_title=EXCLUDED.account_title,is_cash=EXCLUDED.is_cash,raw_payload=EXCLUDED.raw_payload,source=EXCLUDED.source,
+      sold_by_yc_staff_id=EXCLUDED.sold_by_yc_staff_id RETURNING *`,
+  [salonId,data.id,category,data.amount,occurredAt,clientId,data.client?.id || null,data.record_id || null,
+    data.expense?.id || null,data.expense?.title || null,data.sold_item_type || null,data.account?.title || null,
+    typeof data.account?.is_cash === 'boolean' ? data.account.is_cash : null,JSON.stringify(data),source,staffId]);
+  return r.rows[0];
+}
+module.exports.reconcileExternalRevenue = reconcileExternalRevenue;

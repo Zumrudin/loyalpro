@@ -124,8 +124,9 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
   const waiting = Number(rec.attendance) === 0;
   const methods = (Array.isArray(accounts) ? accounts : []).filter(a => a && !a.is_acquiring).map(a => ({
     method: 'account', id: Number(a.id), title: String(a.title || ''), cash: a.type_slug === 'cash',
-    available: due > 0, limit: rub(due), requiresArrivalConfirmation: waiting,
-    unavailableReason: due > 0 ? null : 'Визит оплачен', balance: null,
+    available: due > 0 && !a.financeDisabled, limit: rub(due), requiresArrivalConfirmation: waiting, ...(a.financeDefault ? { defaultAccount: true } : {}),
+    ...(a.financeDisabled ? { configurationDisabled: true } : {}),
+    unavailableReason: a.financeDisabled ? 'Способ оплаты отключён' : due > 0 ? null : 'Визит оплачен', balance: null,
   }));
   if (card && card.id != null) {
     // Без журнала: показание карты, из него вычитается очередь этого визита (balanceAfter).
@@ -189,8 +190,11 @@ async function cardByPhone(salonId, phone) {
 }
 
 async function references(salonId) {
-  const [accounts, bonusPercent] = await Promise.all([reference.getReference(salonId, 'accounts'), reference.getBonusPercent(salonId)]);
-  return { accounts: accounts || [], bonusPercent };
+  const defaults = require('../finance-payment-defaults');
+  const [accounts, bonusPercent, settings] = await Promise.all([
+    reference.getReference(salonId, 'accounts'), reference.getBonusPercent(salonId), defaults.getVisit(salonId),
+  ]);
+  return { accounts: defaults.visitRules(accounts, settings), bonusPercent };
 }
 
 // Inputs of localOptions for an existing (positive) or queued (negative) record.

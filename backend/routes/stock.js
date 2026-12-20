@@ -7,6 +7,7 @@ const { db } = require('../db');
 const store = require('../services/stock/store');
 const catalog = require('../services/stock/catalog-sync');
 const documents = require('../services/stock/documents');
+const financeManual = require('../services/finance-manual');
 const sales = require('../services/stock/sales');
 const appointmentGoods = require('../services/stock/appointment-goods');
 const operations = require('../services/stock/operations');
@@ -53,13 +54,13 @@ router.put('/settings', requireRole('owner'), wrap('settings-save', async (req, 
 // ── Справочники одним запросом (без походов в YClients) ──
 router.get('/dictionaries', wrap('dictionaries', async (req, res) => {
   const salonId = req.user.salonId;
-  const [storages, units, suppliers, staffRaw, paths] = await Promise.all([
+  const [storages, units, suppliers, staffRaw, paths, accounts] = await Promise.all([
     store.listStorages(salonId), store.listUnits(salonId), store.listSuppliers(salonId),
-    getReference(salonId, 'staff').catch(() => null), store.distinctCategoryPaths(salonId)]);
+    getReference(salonId, 'staff').catch(() => null), store.distinctCategoryPaths(salonId), financeManual.accounts(salonId)]);
   const staff = (Array.isArray(staffRaw) ? staffRaw : []).filter(s => s && !s.fired).map(s => ({ id: s.id, name: s.name, specialization: s.specialization || null }));
   const seen = new Set(); const categories = [];
   for (const r of paths) { const k = JSON.stringify(r.category_path); if (!seen.has(k)) { seen.add(k); categories.push(r.category_path); } }
-  res.json({ storages, units, suppliers, staff, categories });
+  res.json({ storages, units, suppliers, staff, categories, accounts });
 }));
 
 // ── Склады ──
@@ -215,6 +216,9 @@ router.get('/documents/:id', wrap('document', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
   res.json(await documents.detail(req.user.salonId, did));
 }));
+router.post('/documents/:id/cancel-payment', wrap('receipt-payment-cancel', async (req, res) => {
+  res.json(await documents.cancelReceiptPayment(req.user.salonId, req.params.id));
+}));
 router.post('/documents/:id/cancel', wrap('document-cancel', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
   res.json(await documents.cancel(req.user.salonId, req.user.userId, did, bodyOf(req).reason));
@@ -240,6 +244,11 @@ router.post('/openings/reset', requireRole('owner'), wrap('opening-reset', async
   res.json(await documents.openingReset(salon, req.user.userId, bodyOf(req)));
 }));
 
+router.get('/sales/payment-methods', wrap('sale-payment-methods', async (req, res) => {
+  const { get } = require('../services/finance-payment-defaults');
+  const settings = await get(req.user.salonId);
+  res.json({ cash: settings.sale?.cash?.enabled !== false, card: settings.sale?.card?.enabled !== false });
+}));
 router.post('/sales', wrap('sale-create', async (req, res) => {
   res.status(201).json({ document: await sales.create(req.user.salonId, req.user.userId, bodyOf(req)) });
 }));

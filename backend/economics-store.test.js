@@ -2,6 +2,7 @@
 jest.mock('./db', () => ({ db: { one: jest.fn(), oneOrNone: jest.fn(), query: jest.fn(), any: jest.fn() }, pool: {} }));
 const mockLog = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 jest.mock('./logger', () => ({ createLogger: () => mockLog }));
+jest.mock('./services/stock/ledger', () => ({ ingestMirrored: jest.fn(async () => ({})) }));
 const { db } = require('./db');
 const store = require('./services/economics/store');
 
@@ -28,7 +29,7 @@ describe('upsertGoodsTransaction', () => {
   test('delete: deleted_at = NOW() (строка не удаляется)', async () => {
     await store.upsertGoodsTransaction(1, ROW, { status: 'delete', source: 'webhook' });
     const [sql] = db.query.mock.calls[0];
-    expect(sql).toMatch(/deleted_at\s*=\s*COALESCE\(\$\d+::timestamptz, NOW\(\)\)/);
+    expect(sql).toMatch(/deleted_at\s*=\s*COALESCE\(goods_transactions.deleted_at, EXCLUDED.deleted_at\)/);
   });
 });
 
@@ -195,11 +196,17 @@ describe('ревью: upsertGoodsTransaction защищён от порядка 
     expect(sql).not.toMatch(/deleted_at = NULL/);
     expect(sql).toMatch(/EXCLUDED\.last_change_date > GREATEST\(goods_transactions\.deleted_at, goods_transactions\.last_change_date\)/);
   });
-  test('delete ставит deleted_at всегда, даже если событие старее сохранённого', async () => {
-    await store.upsertGoodsTransaction(1, ROW, { status: 'delete', source: 'webhook' });
-    const [sql] = db.query.mock.calls[0];
-    expect(sql).not.toMatch(/DO UPDATE SET[\s\S]*\bWHERE\b/);
-    expect(sql).toMatch(/deleted_at = COALESCE\(\$\d+::timestamptz, NOW\(\)\)\s*$/m);
+  test('delete preserves fields and rejects an explicitly older timestamp within the salon', async () => {
+    const row = { yclients_txn_id: 10, last_change_date: '2026-10-18T12:00:00Z' };
+    const result = await store.upsertGoodsTransaction(2, row, { status: 'delete', source: 'webhook' });
+    const [sql, params] = db.query.mock.calls[0];
+    expect(params).toEqual([2, 10, row.last_change_date, null, 'webhook']);
+    expect(sql).toMatch(/ON CONFLICT \(salon_id, yclients_txn_id\) DO UPDATE/);
+    expect(sql).toMatch(/EXCLUDED.last_change_date IS NULL OR goods_transactions.last_change_date IS NULL\s+OR EXCLUDED.last_change_date >= goods_transactions.last_change_date/);
+    const assignments = sql.split('DO UPDATE SET')[1].split('WHERE')[0];
+    expect(assignments).not.toMatch(/\b(amount|cost|good_id|type_id|raw|source)\s*=/);
+    expect(sql).not.toMatch(/DELETE FROM/);
+    expect(result).toEqual({ deleted: false, row: null });
   });
 });
 
@@ -267,4 +274,28 @@ describe('схемы оплаты: CRUD', () => {
     expect(await store.deletePayAssignment(1, 9)).toBe(true);
     expect(db.query.mock.calls[0][1]).toEqual([1, 9]);
   });
+});
+
+test('short goods tombstone forwards preserved stored row and stable deletion timestamp to stock', async () => {
+  const stored = { ...ROW, last_change_date: '2026-10-19T10:00:00Z', deleted_at: '2026-10-19T11:00:00Z' };
+  db.query.mockResolvedValueOnce({ rows: [stored], rowCount: 1 });
+  const result = await store.upsertGoodsTransaction(2, { yclients_txn_id: 10 }, { status: 'delete', source: 'webhook' });
+  expect(result.row).toEqual(stored);
+  expect(result.deleted).toBe(true);
+  expect(require('./services/stock/ledger').ingestMirrored).toHaveBeenCalledWith(2, stored,
+    { status: 'delete', source: 'webhook', deletedAt: stored.deleted_at });
+});
+
+test('unknown delete persists a zero deleted marker; undated/older creates cannot clear the deletion barrier', async () => {
+  await store.upsertGoodsTransaction(2, { yclients_txn_id: 77, last_change_date: '2026-11-27T09:00:00Z' }, { status: 'delete', source: 'webhook' });
+  const [tombstoneSql, params] = db.query.mock.calls[0];
+  expect(tombstoneSql).toContain('(salon_id, yclients_txn_id, amount, deleted_at, last_change_date, source, raw)');
+  expect(tombstoneSql).toContain('VALUES ($1, $2, 0, COALESCE($4::timestamptz, $3::timestamptz, NOW())');
+  expect(tombstoneSql).toContain('"_tombstone":true');
+  expect(params.slice(0, 3)).toEqual([2, 77, '2026-11-27T09:00:00Z']);
+  await store.upsertGoodsTransaction(2, { ...ROW, yclients_txn_id: 77 }, { status: 'create', source: 'webhook' });
+  const [createSql] = db.query.mock.calls[1];
+  expect(createSql).toContain('last_change_date = CASE WHEN goods_transactions.deleted_at IS NOT NULL AND EXCLUDED.last_change_date IS NULL THEN goods_transactions.last_change_date');
+  expect(createSql).toContain('WHEN EXCLUDED.last_change_date > GREATEST(goods_transactions.deleted_at, goods_transactions.last_change_date) THEN NULL');
+  expect(createSql).toContain('ELSE goods_transactions.deleted_at END');
 });

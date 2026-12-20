@@ -3,6 +3,7 @@ const STOCK_KINDS = {
   writeoff: 'Списание',
   move: 'Перемещение',
   sale: 'Продажа',
+  return: 'Возврат',
   inventory: 'Инвентаризация',
   consumable: 'Расходники',
   opening: 'Начальные остатки',
@@ -306,11 +307,20 @@ function stockDocsTable(rows) {
     : '<p class="empty">Операций нет</p>';
 }
 function stockDocumentHtml(d) {
-  return `<h3>${STOCK_KINDS[d.kind] || 'Документ'} №${Number(d.id)}</h3>${stockDocBadge(d)}<p>${stockDate(d.doc_date)} · ${stockMoney(d.total_cost)}</p><p>${stockEsc(d.comment)}</p><p>${stockEsc(d.cancel_reason)}</p><table class="stock-table"><thead><tr><th>Товар</th><th>Количество</th><th>Сумма</th></tr></thead><tbody>${(d.lines || []).map((l) => `<tr><td data-label="Товар">${stockEsc(l.title || l.good_title || 'Товар №' + l.good_row_id)}</td><td data-label="Количество">${stockEsc(stockFmtQty(l.qty_base, l.unit_equals, l.unit, l.service_unit))}</td><td data-label="Сумма">${stockMoney(l.cost)}</td></tr>`).join('')}</tbody></table><p>${(d.payments || []).map((p) => `${p.method === 'cash' ? 'Наличные' : 'Карта'}: ${stockMoney(p.amount)}`).join(' · ')}</p>${stockSaleLatePaymentHtml(d)}${d.record_id ? `<button type="button" ${UIEvents.attrs("click","stock-docs-15",[UIEvents.value(Number(d.record_id))])}>Открыть запись</button>` : ''}${d.origin === 'loyalpro' && d.status === 'posted' && ['receipt', 'writeoff', 'move', 'sale', 'inventory'].includes(d.kind) ? `<label>Причина отмены<textarea id="stockCancelReason" maxlength="500"></textarea></label><button type="button" ${UIEvents.attrs("click","stock-docs-16",[UIEvents.value(Number(d.id))])}>Отменить документ</button>` : ''}`;
+  return `<h3>${STOCK_KINDS[d.kind] || 'Документ'} №${Number(d.id)}</h3>${stockDocBadge(d)}<p>${stockDate(d.doc_date)} · ${stockMoney(d.total_cost)}</p><p>${stockEsc(d.comment)}</p><p>${stockEsc(d.cancel_reason)}</p><table class="stock-table"><thead><tr><th>Товар</th><th>Количество</th><th>Сумма</th></tr></thead><tbody>${(d.lines || []).map((l) => `<tr><td data-label="Товар">${stockEsc(l.title || l.good_title || 'Товар №' + l.good_row_id)}</td><td data-label="Количество">${stockEsc(stockFmtQty(l.qty_base, l.unit_equals, l.unit, l.service_unit))}</td><td data-label="Сумма">${stockMoney(l.cost)}</td></tr>`).join('')}</tbody></table><p>${(d.payments || []).map((p) => `${p.status === 'cancelled' ? 'Оплата отменена' : p.method === 'cash' ? 'Наличные' : p.method === 'card' ? 'Безналичные' : 'Оплата'}: ${stockMoney(p.amount)}`).join(' · ')}</p>${d.kind === 'receipt' && d.origin === 'loyalpro' && d.status === 'posted' && d.payments?.some(p => p.status === 'confirmed') ? `<button type="button" ${UIEvents.attrs("click","stock-receipt-cancel-payment",[UIEvents.value(Number(d.id))])}>Отменить оплату</button>` : ''}${d.kind === 'sale' && d.paymentStatus === 'paid' && typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role) ? `<button type="button" class="btn btn-sec" data-fin-receipt-sale="${Number(d.id)}">Скачать чек PDF</button>` : ''}${stockSaleLatePaymentHtml(d)}${d.record_id ? `<button type="button" ${UIEvents.attrs("click","stock-docs-15",[UIEvents.value(Number(d.record_id))])}>Открыть запись</button>` : ''}${d.origin === 'loyalpro' && d.status === 'posted' && ['receipt', 'writeoff', 'move', 'sale', 'inventory'].includes(d.kind) ? `<label>Причина отмены<textarea id="stockCancelReason" maxlength="500"></textarea></label><button type="button" ${UIEvents.attrs("click","stock-docs-16",[UIEvents.value(Number(d.id))])}>Отменить документ</button>` : ''}`;
 }
 function stockSaleLatePaymentHtml(d) {
   if (d.kind !== 'sale' || d.origin !== 'loyalpro' || d.status !== 'posted' || !(Number(d.outstandingAmount) > 0)) return '';
-  return `<section class="stock-sale-late-payment"><p>Долг: ${stockMoney(d.outstandingAmount)}</p><label>Способ оплаты<select id="stockSalePaymentMethod"><option value="cash">Наличные</option><option value="card">Карта</option></select></label><label>Сумма, ₽<input id="stockSalePaymentAmount" type="number" min="0.01" max="${Number(d.outstandingAmount)}" step="0.01" value="${Number(d.outstandingAmount)}"></label><button type="button" ${UIEvents.attrs("click","stock-docs-17",[UIEvents.value(Number(d.id))])}>Принять оплату</button></section>`;
+  const methods = Object.entries({cash:'Наличные',card:'Карта'}).filter(([method]) => d.paymentMethods?.[method] !== false);
+  if (!methods.length) return '<p>Способы оплаты продаж отключены.</p>';
+  const options = methods.map(([method,label]) => `<option value="${method}">${label}</option>`).join('');
+  return `<section class="stock-sale-late-payment"><p>Долг: ${stockMoney(d.outstandingAmount)}</p><label>Способ оплаты<select id="stockSalePaymentMethod">${options}</select></label><label>Сумма, ₽<input id="stockSalePaymentAmount" type="number" min="0.01" max="${Number(d.outstandingAmount)}" step="0.01" value="${Number(d.outstandingAmount)}"></label><button type="button" ${UIEvents.attrs("click","stock-docs-17",[UIEvents.value(Number(d.id))])}>Принять оплату</button></section>`;
+}
+async function stockLoadDocumentPaymentMethods(d) {
+  if (d.kind === 'sale' && d.origin === 'loyalpro' && d.status === 'posted' && Number(d.outstandingAmount) > 0) {
+    d.paymentMethods = await stockApi('/sales/payment-methods');
+  }
+  return d;
 }
 function stockPaymentUuid() {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -332,7 +342,7 @@ async function stockPaySale(documentId) {
   try {
     await stockApi('/sales/' + Number(documentId) + '/payments', { paymentId: payment.paymentId, method: payment.method, amount: payment.amount });
     paymentAccepted = true;
-    const d = await stockApi('/documents/' + Number(documentId));
+    const d = await stockLoadDocumentPaymentMethods(await stockApi('/documents/' + Number(documentId)));
     stockEl('stockDocBody').innerHTML = stockDocumentHtml(d);
     stockEl('stockDocError').textContent = '';
     await stockRefreshAfterWrite();
@@ -356,7 +366,7 @@ async function stockOpenDocument(id) {
   if (_stockDoc.busy) return;
   const req = ++_stockDoc.request;
   try {
-    const d = await stockApi('/documents/' + Number(id));
+    const d = await stockLoadDocumentPaymentMethods(await stockApi('/documents/' + Number(id)));
     if (req !== _stockDoc.request) return;
     stockEl('stockDocBody').innerHTML = stockDocumentHtml(d);
     _stockDoc.salePayment = null;
@@ -367,17 +377,17 @@ async function stockOpenDocument(id) {
     stockEl('stockStatus').textContent = e.message;
   }
 }
-async function stockCancelDocument(id) {
+async function stockCancelDocument(id, paymentOnly = false) {
   if (_stockDoc.busy) return;
-  const reason = stockEl('stockCancelReason').value.trim();
-  if (!reason) {
+  const reason = paymentOnly ? '' : stockEl('stockCancelReason').value.trim();
+  if (!paymentOnly && !reason) {
     stockEl('stockDocError').textContent = 'Укажите причину отмены.';
     return;
   }
-  if (!confirm('Отменить документ и его движения?')) return;
+  if (!confirm(paymentOnly ? 'Отменить оплату закупки? Товар останется на складе.' : 'Отменить документ и его движения?')) return;
   _stockDoc.busy = true;
   try {
-    await stockApi('/documents/' + Number(id) + '/cancel', { reason });
+    await stockApi('/documents/' + Number(id) + (paymentOnly ? '/cancel-payment' : '/cancel'), { reason });
     stockEl('stockDocModal').close();
     await stockRefreshAfterWrite();
   } catch (e) {
@@ -472,11 +482,20 @@ async function stockDocumentOpen(kind) {
     await stockEnsureDictionaries();
     const data = await stockApi('/goods?active=1');
     if (req !== _stockDoc.request) return;
-    Object.assign(_stockDoc, { kind, goods: data.goods, lines: [], uncertain: false });
+    Object.assign(_stockDoc, { kind, paymentRequestId: stockPaymentUuid(), goods: data.goods, lines: [], uncertain: false });
     stockEl('stockDocSave').disabled = false;
-    stockEl('stockDocBody').innerHTML = `<h3>${STOCK_KINDS[kind]}</h3><div class="stock-form-row">${stockSelect('stockDocStorage','Склад',_stock.dictionaries.storages.filter(s=>s.is_active!==false))}${kind==='move'?stockSelect('stockDocTo','Куда',_stock.dictionaries.storages.filter(s=>s.is_active!==false)):''}${kind==='receipt'?stockSelect('stockDocSupplier','Поставщик',_stock.dictionaries.suppliers):''}${stockInput('stockDocDate','Дата (Москва)',stockLocalTime(),'datetime-local','required')}</div><div id="stockDocLines" ${UIEvents.attrs("input","stock-docs-24",[])}></div><button type="button" ${UIEvents.attrs("click","stock-docs-25",[])}>+ Строка</button><p id="stockDocTotal"></p><label>Комментарий<textarea id="stockDocComment" maxlength="1000"></textarea></label>`;
+    stockEl('stockDocBody').innerHTML = `<h3>${STOCK_KINDS[kind]}</h3><div class="stock-form-row">${stockSelect('stockDocStorage','Склад',_stock.dictionaries.storages.filter(s=>s.is_active!==false))}${kind==='move'?stockSelect('stockDocTo','Куда',_stock.dictionaries.storages.filter(s=>s.is_active!==false)):''}${kind==='receipt'?stockSelect('stockDocSupplier','Поставщик',_stock.dictionaries.suppliers):''}${stockInput('stockDocDate','Дата (Москва)',stockLocalTime(),'datetime-local','required')}</div><div id="stockDocLines" ${UIEvents.attrs("input","stock-docs-24",[])}></div><button type="button" ${UIEvents.attrs("click","stock-docs-25",[])}>+ Строка</button><p id="stockDocTotal"></p>${kind === 'receipt' ? `<label class="stock-check"><input id="stockDocPaid" type="checkbox"> Оплачено</label>${stockSelect('stockDocAccount','Касса оплаты',_stock.dictionaries.accounts || [])}` : ''}<label>Комментарий<textarea id="stockDocComment" maxlength="1000"></textarea></label>`;
     stockEl('stockDocSave').hidden = false;
     stockEl('stockDocError').textContent = '';
+    if (kind === 'receipt') {
+      const paid = stockEl('stockDocPaid');
+      const account = stockEl('stockDocAccount');
+      account.disabled = true;
+      paid.addEventListener('change', () => {
+        account.disabled = !paid.checked;
+        account.required = paid.checked;
+      });
+    }
     stockEl('stockDocModal').showModal();
     stockAddLine('stockDoc');
   } catch (e) {
@@ -490,6 +509,9 @@ function stockDocFormDraft() {
     toStorageId: _stockDoc.kind === 'move' ? Number(stockEl('stockDocTo').value) : null,
     supplierId: _stockDoc.kind === 'receipt' ? Number(stockEl('stockDocSupplier').value) || null : null,
     docDate: stockEl('stockDocDate').value + ':00+03:00',
+    ...(_stockDoc.kind === 'receipt' && stockEl('stockDocPaid')?.checked ? {
+      paid: true, accountId: Number(stockEl('stockDocAccount').value), requestId: _stockDoc.paymentRequestId,
+    } : {}),
     comment: stockEl('stockDocComment').value,
     lines: stockReadLines('stockDoc'),
   };

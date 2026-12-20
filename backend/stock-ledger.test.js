@@ -114,8 +114,8 @@ test('хук экономики: флаг выключения и сбой не 
     config.STOCK_LEDGER = undefined;
     // Леджер получает ИТОГОВУЮ строку goods_transactions (после правил свежести/удаления), а не входящее событие.
     const stored = { ...row, deleted_at: at };
-    db.oneOrNone.mockResolvedValueOnce(stored);
-    await expect(economics.upsertGoodsTransaction(7, row, { status: 'delete', source: 'webhook', deletedAt: at })).resolves.toEqual({ deleted: true });
+    db.query.mockResolvedValueOnce({ rows: [stored], rowCount: 1 });
+    await expect(economics.upsertGoodsTransaction(7, row, { status: 'delete', source: 'webhook', deletedAt: at })).resolves.toEqual({ deleted: true, row: stored });
     expect(spy).toHaveBeenCalledWith(7, stored, { status: 'delete', source: 'webhook', deletedAt: at });
     // Событие update, но в БД строка уже удалена позже → леджер видит delete (защита от порядка).
     db.oneOrNone.mockResolvedValueOnce({ ...row, deleted_at: at });

@@ -20,7 +20,7 @@ const body = (extra = {}) => ({ clientId: 7, storageId: 2, docDate: '2026-11-13T
 let q, release;
 beforeEach(() => {
   jest.resetAllMocks();
-  q = jest.fn(async () => ({ rows: [client] })); release = jest.fn();
+  q = jest.fn(async sql => ({ rows: /FROM finance_refunds/.test(sql) ? [] : [client] })); release = jest.fn();
   pool.connect.mockResolvedValue({ query: q, release });
   // Клиент резолвится ДО транзакции через db.query (поиск в YClients не должен держать соединение пула).
   db.query.mockImplementation(async () => ({ rows: [client] }));

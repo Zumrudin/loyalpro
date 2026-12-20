@@ -2,11 +2,11 @@
 // Чистая модель склада (§8 спеки): без БД и сети. Количество — в базовой единице списания.
 const { writeoffQty } = require('../economics/price');
 
-const KINDS = ['receipt', 'writeoff', 'sale', 'move', 'inventory', 'consumable', 'opening'];
+const KINDS = ['receipt', 'writeoff', 'sale', 'move', 'inventory', 'consumable', 'opening', 'return'];
 const ORIGINS = ['loyalpro', 'yclients'];
 const YC_TYPE_BY_KIND = { sale: 1, consumable: 2, receipt: 3, writeoff: 4, move: 5 };
 const KIND_BY_YC_TYPE = Object.fromEntries(Object.entries(YC_TYPE_BY_KIND).map(([k, v]) => [v, k]));
-const INFLOW_KINDS = new Set(['receipt', 'opening']);
+const INFLOW_KINDS = new Set(['receipt', 'opening', 'return']);
 const PAY_METHODS = ['cash', 'card']; // бонусы — только на услуги (решение владельца 13.11.2026)
 
 class StockError extends Error { constructor(message, status = 400, code = 'bad_request', extra = {}) { super(message); this.status = status; this.code = code; Object.assign(this, extra); } }

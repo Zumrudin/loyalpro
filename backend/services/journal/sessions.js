@@ -257,7 +257,7 @@ async function validate(salonId, session) {
   for (const p of orderedPayments(session)) {
     const options = paymentsLocal.localOptions(state());
     const method = options.methods.find(v => v.method === p.method && v.id === p.methodId);
-    if (!method) m.fail('Способ оплаты недоступен для этого визита.', 409);
+    if (!method || method.configurationDisabled) m.fail('Способ оплаты недоступен для этого визита.', 409);
     if (p.method === 'account' && config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED !== true) {
       m.fail('Оплата в кассу временно отключена.', 409, 'payment_disabled');
     }

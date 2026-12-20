@@ -923,10 +923,10 @@ async function withRecordLock(ycRecordId, fn) {
   }
 }
 
-async function processFinancesOperation(payload, salon) {
+async function processFinancesOperation(payload, salon, { skipRevenueMirror = false } = {}) {
   // Revenue recording: runs for ALL events (including deposits that have no record_id).
   // Wrapped in catch so a revenue write failure never breaks cashback processing.
-  await recordRevenueOperation(payload, salon, 'webhook').catch(e =>
+  if (!skipRevenueMirror) await recordRevenueOperation(payload, salon, 'webhook').catch(e =>
     logger.warn(`recordRevenueOperation failed: ${e.message}`)
   );
 

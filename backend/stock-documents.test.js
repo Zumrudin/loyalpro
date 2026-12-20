@@ -1,6 +1,6 @@
 'use strict';
 jest.mock('./services/stock/store');
-jest.mock('./services/finance-ops', () => ({ cancelByStockDocument: jest.fn() }));
+jest.mock('./services/finance-ops', () => ({ cancelByStockDocument: jest.fn(), recordStockPurchase: jest.fn() }));
 jest.mock('./services/stock/ledger', () => ({ postDocument: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycGet: jest.fn() }));
 jest.mock('./db', () => ({ pool: { connect: jest.fn() }, db: { oneOrNone: jest.fn() } }));
@@ -15,7 +15,7 @@ const query = jest.fn(), release = jest.fn();
 const body = () => ({ kind: 'receipt', storageId: 1, docDate: now, lines: [{ goodRowId: 10, qty: 2, unitType: 1, costPerUnit: 1.23 }] });
 beforeEach(() => {
   jest.resetAllMocks();
-  query.mockResolvedValue({ rows: [{ now }] });
+  query.mockImplementation(async sql => ({ rows: /FROM finance_refunds/.test(sql) ? [] : [{ now }] }));
   pool.connect.mockResolvedValue({ query, release });
   store.listStorages.mockResolvedValue([{ id: 1, is_active: true, for_service: true, for_sale: false }, { id: 2, is_active: false }]);
   store.listGoods.mockResolvedValue([{ id: 10, stock_active: true, unit_equals: 5, category_path: [{ id: 7 }], local_category: 'test' }]);
@@ -211,4 +211,30 @@ test('sale cancellation cancels finance operations in the movement transaction',
   expect(fin.cancelByStockDocument).toHaveBeenCalledWith(tx, 1, 30);
   expect(fin.cancelByStockDocument.mock.invocationCallOrder[0]).toBeGreaterThan(store.softDeleteDocumentMovements.mock.invocationCallOrder[0]);
   expect(query.mock.calls.at(-1)[0]).toBe('COMMIT');
+});
+
+test('paid receipt validates tenant account, rolls both ledgers back on failure, and replays by key', async () => {
+  const request = { ...body(), paid: true, accountId: 7, requestId: '00000000-0000-4000-8000-000000000001' };
+  const ops = require('./services/finance-ops');
+  await expect(docs.create(1, 9, request)).rejects.toMatchObject({ status: 400 });
+  expect(store.insertDocument).not.toHaveBeenCalled();
+  query.mockImplementation(async sql => ({ rows: sql.includes('journal_reference_cache')
+    ? [{ payload: [{ id: 7, title: 'Касса', type_slug: 'cash' }] }] : [] }));
+  ops.recordStockPurchase.mockRejectedValueOnce(new Error('finance failed'));
+  await expect(docs.create(1, 9, request)).rejects.toThrow('finance failed');
+  expect(query).toHaveBeenCalledWith('ROLLBACK');
+  await docs.create(1, 9, request);
+  const input = store.insertDocument.mock.calls.at(-1)[2];
+  store.documentByRequestId.mockResolvedValue({ id: 30, request_hash: input.requestHash });
+  await docs.create(1, 9, request);
+  expect(ops.recordStockPurchase).toHaveBeenCalledTimes(2);
+  expect(ops.recordStockPurchase).toHaveBeenLastCalledWith(expect.any(Function),1,{ id: 30 },
+    { id: 7, title: 'Касса', method: 'cash' },9);
+});
+test('receipt payment cancellation preserves the posted inventory movements', async () => {
+  store.documentById.mockResolvedValue({ id: 30, kind: 'receipt', origin: 'loyalpro', status: 'posted' });
+  await docs.cancelReceiptPayment(1,30);
+  expect(require('./services/finance-ops').cancelByStockDocument).toHaveBeenCalledWith(expect.any(Function),1,30);
+  expect(store.softDeleteDocumentMovements).not.toHaveBeenCalled();
+  expect(store.cancelDocument).not.toHaveBeenCalled();
 });

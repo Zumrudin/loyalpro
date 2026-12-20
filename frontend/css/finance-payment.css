@@ -1,0 +1,35 @@
+/* Manual finance document: scoped to its separate view, both staff themes. */
+#page-finance .fin-payment{max-width:1100px}
+#page-finance .fin-payment [hidden]{display:none!important}
+#page-finance .fin-payment-crumb{display:flex;gap:8px;align-items:center;color:var(--t3);margin-bottom:12px;font-size:13px}
+#page-finance .fin-payment-crumb button{border:0;background:none;color:var(--t2);padding:0;cursor:pointer;font:inherit}
+#page-finance .fin-payment h2{margin:0 0 22px;font-size:30px;color:var(--t1)}
+#page-finance .fin-payment-form{background:var(--card);border:1px solid var(--bd);border-radius:var(--r,12px);padding:20px 16px}
+#page-finance .fin-payment-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:24px;align-items:start;margin-bottom:14px}
+#page-finance .fin-payment-row>label,#page-finance .fin-payment-label{padding-top:9px;text-align:right;color:var(--t2);font-size:13px}
+#page-finance .fin-payment-row input:not([type=radio]),#page-finance .fin-payment-row select,#page-finance .fin-payment-row textarea{box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--t1);font:inherit}
+#page-finance .fin-payment-date{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:20px}
+#page-finance .fin-payment-divider{border:0;border-top:1px dashed var(--bd);margin:22px 0}
+#page-finance .fin-payment-types{display:flex;flex-direction:column;gap:10px;padding:7px 0}
+#page-finance .fin-payment-types label{display:flex;align-items:center;justify-content:flex-start;gap:7px;font-size:13px;color:var(--t2);cursor:pointer}
+#page-finance .fin-payment-types input[type=radio]{width:auto;min-width:0;height:auto;min-height:0;flex:0 0 auto;margin:0;padding:0}
+#page-finance .fin-payment-money{display:flex;align-items:center;border:1px solid var(--bd);border-radius:6px;overflow:hidden}
+#page-finance .fin-payment-money input{border:0!important}
+#page-finance .fin-payment-money span{padding:8px 13px;border-left:1px solid var(--bd);color:var(--t3)}
+#page-finance .fin-payment-help{font-size:12px;color:var(--t3);margin:7px 0 0}
+#page-finance .fin-payment-error{color:var(--danger);font-size:13px;margin-bottom:14px;white-space:pre-wrap}
+#page-finance .fin-payment-error:empty{display:none}
+#page-finance .fin-payment-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#page-finance .fin-payment-results{display:flex;flex-direction:column;max-height:220px;overflow:auto;border:1px solid var(--bd);border-radius:6px;margin-top:5px}
+#page-finance .fin-payment-results:empty{display:none}
+#page-finance .fin-payment-results button{padding:10px;text-align:left;background:var(--card);color:var(--t1);border:0;border-bottom:1px solid var(--bd);cursor:pointer;font:inherit}
+#page-finance .fin-payment-results button:hover,#page-finance .fin-payment-results button:focus-visible{background:var(--bg)}
+#page-finance .fin-payment-form fieldset{border:0;padding:0;margin:0;min-width:0}
+@media(max-width:700px){
+  #page-finance .fin-payment h2{font-size:25px}
+  #page-finance .fin-payment-row{grid-template-columns:1fr;gap:6px}
+  #page-finance .fin-payment-row>label,#page-finance .fin-payment-label{text-align:left;padding-top:0}
+  #page-finance .fin-payment-date{gap:8px;grid-template-columns:1fr 1fr}
+  #page-finance .fin-payment-date input[type=date]{grid-column:1/-1}
+  #page-finance .fin-payment-row input:not([type=radio]),#page-finance .fin-payment-row select,#page-finance .fin-payment-row textarea{font-size:16px}
+}

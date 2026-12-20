@@ -1042,3 +1042,48 @@
 #stockSaleModal .stock-sale-grid label { font-size: 0; gap: 0; }
 #stockSaleModal .stock-sale-add { align-items: center; }
 #stockSaleModal .stock-sale-add #stockSaleTotal { margin: 0 0 0 auto; }
+
+/* Warehouse navigation follows the same nested structure in both menus. */
+.stock-nav-icon {
+  display: block;
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+.stock-nav-group > .nav-grp-t { gap: 10px; }
+.stock-nav-group > .nav-grp-t::after { flex-shrink: 0; }
+#mainNav .stock-nav-group .tn,
+#mnavList .stock-nav-group .tn {
+  white-space: normal;
+  line-height: 1.45;
+  min-height: 44px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+#mainNav .stock-nav-group .tn > .sidebar-icon { display: none; }
+#mainNav .stock-nav-group .tn > .sidebar-label { min-width: 0; }
+#mnavList .stock-nav-group .tn { padding-left: 47px; }
+html[data-skin="ivory"] #mainNav .stock-nav-group .tn { padding-left: 47px; }
+html[data-skin="ivory"] #app.sidebar-collapsed .stock-nav-group .stock-nav-icon {
+  width: 20px; height: 20px; flex-basis: 20px;
+}
+/* The legacy horizontal navigation also keeps stock as a single dropdown. */
+html:not([data-skin="ivory"]) #mainNav .nav-grp.stock-nav-group { display: block; position: relative; }
+html:not([data-skin="ivory"]) #mainNav .stock-nav-group > .nav-grp-t { display: flex; }
+html:not([data-skin="ivory"]) #mainNav .stock-nav-group > .nav-grp-b { display: none; }
+html:not([data-skin="ivory"]) #mainNav .stock-nav-group.open > .nav-grp-b {
+  display: block; position: absolute; z-index: 120; width: 260px;
+  max-height: 70vh; overflow-y: auto; padding: 8px;
+  background: var(--card); border: 1px solid var(--bd); border-radius: 8px;
+}
+.stock-subnav { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 20px; }
+.stock-subnav a {
+  display: inline-block; padding: 9px 14px; border: 1px solid var(--bd);
+  border-radius: 8px; color: var(--t1); text-decoration: none;
+}
+.stock-subnav a[aria-current="page"] { background: var(--bg); font-weight: 700; }
+.stock-subnav a:focus-visible { outline: 2px solid var(--a); outline-offset: 2px; }

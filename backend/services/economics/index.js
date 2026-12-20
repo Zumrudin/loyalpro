@@ -18,10 +18,11 @@ async function handleGoodsEvent(salon, payload) {
   const parsed = parseGoodsOperation(payload);
   if (!parsed) return { handled: false };
   const { status, row } = parsed;
-  await store.upsertGoodsTransaction(salon.id, row, { status, source: 'webhook' });
-  if (Number(row.type_id) === 3 && row.good_id) {
-    await store.refreshLastReceipt(salon.id, row.good_id)
-      .catch(e => logger.warn(`last receipt good=${row.good_id}: ${e.message}`));
+  const result = await store.upsertGoodsTransaction(salon.id, row, { status, source: 'webhook' });
+  const affected = status === 'delete' ? result?.row : row;
+  if (Number(affected?.type_id) === 3 && affected.good_id) {
+    await store.refreshLastReceipt(salon.id, affected.good_id)
+      .catch(e => logger.warn(`last receipt good=${affected.good_id}: ${e.message}`));
   }
   return { handled: true, status };
 }

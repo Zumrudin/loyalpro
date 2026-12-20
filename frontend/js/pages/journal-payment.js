@@ -18,7 +18,7 @@ function jrPaymentView(base, session) {
       return { ...v, limit: limit / 100, available: limit > 0, unavailableReason: limit > 0 ? null : v.unavailableReason || 'Нет доступных бонусов' };
     }
     // An account was unavailable only because the visit was paid: it reopens when due appears.
-    const open = v.available === true || baseDue === 0;
+    const open = !v.configurationDisabled && (v.available === true || baseDue === 0);
     return { ...v, limit: due / 100, available: open && due > 0, unavailableReason: open && due > 0 ? null : open ? 'Визит оплачен' : v.unavailableReason,
       requiresArrivalConfirmation: v.requiresArrivalConfirmation === true && !arrived };
   });
@@ -80,6 +80,7 @@ function jrPaymentShow(base, opts = {}) {
   jrRenderPayment(opts.keepScroll !== false);
 }
 function jrPreferredMethod(v, preferred) {
+  if (preferred === 'loyalty') return v.method === 'loyalty_card';
   if (v.method !== 'account') return false;
   return preferred === 'cash' ? v.cash === true : preferred === 'card' ? v.cash !== true : false;
 }
@@ -88,9 +89,11 @@ function jrRenderPayment(keepScroll = true) {
   if (!p || !session) return;
   const data = jrPaymentView(p.base, session);
   p.data = data; delete p.arrival;
-  const scroll = jrEl('jrModal').scrollTop;
+  const scroll = jrEl('jrModalBody').scrollTop;
   const dirty = jrSessionPending();
-  const preferredIndex = data.methods.findIndex(v => v.available && v.limit && jrPreferredMethod(v, p.preferred));
+  const preferred = v => v.available && v.limit && jrPreferredMethod(v, p.preferred);
+  const preferredDefault = data.methods.findIndex(v => v.defaultAccount && v.available && v.limit && (p.preferred === 'all' || preferred(v)));
+  const preferredIndex = preferredDefault >= 0 ? preferredDefault : data.methods.findIndex(preferred);
   const bill = `<aside class="jr-payment-bill"><h3>Общий счёт</h3>${(data.items || []).map(jrBillItem).join('')}${jrBillSummary(data, session)}<div class="jr-bill-total">${data.summary ? 'Остаток к оплате' : 'К оплате'} <strong>${jrRub(data.due)}</strong></div>${jrPaymentBreakdown(data, session, p.readOnly)}${data.summary?.breakdownIncomplete ? '<p class="jr-hint">Оплата учтена. Детализация из YClients получена не полностью.</p>' : ''}`;
   const fullyPaid = data.due === 0 && !dirty && !p.readOnly
     && (Number(data.summary?.paidConfirmed) > 0 || (data.paid || []).some(t => Number(t.amount) > 0))
@@ -98,7 +101,13 @@ function jrRenderPayment(keepScroll = true) {
     && !Number(data.summary?.paidQueued);
   if (fullyPaid) {
     jrEl('jrModalBody').innerHTML = `<div class="jr-payment-layout jr-payment-complete-layout"><aside class="jr-payment-bill"><h3>Общий счёт</h3>${(data.items || []).map(jrBillItem).join('')}${jrBillSummary(data, session)}${jrPaymentBreakdown(data, session, false, 'Оплачено')}${data.summary?.breakdownIncomplete ? '<p class="jr-hint">Детализация из YClients получена не полностью.</p>' : ''}</aside><section class="jr-payment-content jr-payment-complete-content"><header><h3>Оплата визита</h3><button type="button" class="btn btn-sec" id="jrPayClose">Закрыть</button></header><div class="jr-payment-complete-message" role="status"><div class="jr-payment-check" aria-hidden="true">${jrIcon('check')}</div><h3>Оплачено полностью</h3></div>${p.recordId != null ? '<div class="jr-actions"><button type="button" class="btn btn-sec" id="jrPayBack">К записи</button></div>' : ''}</section></div>`;
-    jrEl('jrModal').scrollTop = keepScroll ? scroll : 0;
+    jrEl('jrModalBody').scrollTop = keepScroll ? scroll : 0;
+    if (p.recordId != null && typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role)) {
+      const receipt = document.createElement('button');
+      receipt.type = 'button'; receipt.className = 'btn btn-sec'; receipt.textContent = 'Скачать чек PDF';
+      receipt.onclick = () => finReceiptDownload('visit', p.recordId);
+      jrEl('jrPayClose').before(receipt);
+    }
     jrEl('jrPayClose').onclick = () => jrClose();
     if (p.recordId != null) jrEl('jrPayBack').onclick = () => jrPayBack(p.recordId);
     jrBindPaymentRows();
@@ -106,14 +115,14 @@ function jrRenderPayment(keepScroll = true) {
   }
   if (p.readOnly) {
     jrEl('jrModalBody').innerHTML = `<div class="jr-payment-layout">${bill}${data.due === 0 ? '<div class="jr-payment-success" role="status">✓ Будет оплачено полностью</div>' : ''}</aside><section class="jr-payment-content"><h3>Оплата визита</h3><p class="jr-hint">Оплата сейчас недоступна.</p><div class="jr-actions"><button type="button" class="btn btn-pri" id="jrPayDone">Готово</button><button type="button" class="btn btn-sec" id="jrPayBack">К записи</button><button type="button" class="btn btn-sec" id="jrPayClose">Закрыть</button></div></section></div>`;
-    jrEl('jrModal').scrollTop = keepScroll ? scroll : 0;
+    jrEl('jrModalBody').scrollTop = keepScroll ? scroll : 0;
     jrEl('jrPayDone').onclick = jrPayDone;
     jrEl('jrPayClose').onclick = () => jrClose();
     jrEl('jrPayBack').onclick = () => jrPayBack(p.recordId);
     return;
   }
   jrEl('jrModalBody').innerHTML = `<div class="jr-payment-layout">${bill}${data.due === 0 ? `<div class="jr-payment-success" role="status">✓ ${dirty ? 'Будет оплачено полностью' : 'Оплачено полностью'}</div>` : ''}</aside><section class="jr-payment-content"><h3>Оплата визита</h3><p class="jr-hint">${data.methods.some(v => v.method === 'account' && v.requiresArrivalConfirmation === true) ? 'Для оплаты наличными или картой потребуется подтвердить фактический приход клиента. Статус визита станет «Пришёл».' : 'Нажмите способ оплаты — сумма добавится к оплате визита.'} Всё выбранное сохранится по кнопке «Готово».</p><label class="jr-partial-payment">Сумма частичной оплаты, ₽ <input id="jrPayPartial" type="number" min="0.01" step="0.01" placeholder="Вся доступная сумма"></label><div class="jr-payment-methods">${data.methods.map((v, i) => `<button type="button" class="jr-pay-method${i === preferredIndex ? ' is-preferred' : ''}" data-method-index="${i}" ${!v.available || !v.limit ? 'disabled' : ''}><strong>${v.method === 'loyalty_card' ? 'Бонусы' : v.cash ? 'Наличные' : 'Банковская карта'}</strong><span>${jrEscape(v.title)}</span><small>${!v.available || !v.limit ? jrEscape(v.unavailableReason || 'Недоступно для оплаты') : 'К оплате ' + jrRub(v.limit)}</small>${v.balance === null || v.balance === undefined ? '' : `<small>Баланс: ${Number(v.balance).toLocaleString('ru-RU')}</small>`}${v.method === 'account' && v.requiresArrivalConfirmation === true ? '<small>Требуется подтверждение прихода</small>' : ''}</button>`).join('') || '<p>Способы оплаты недоступны.</p>'}</div><div id="jrPayArrival" role="group" aria-label="Приход клиента и оплата" aria-live="polite" hidden></div><p class="jr-hint">Для смешанной оплаты сначала нажмите «Бонусы», затем оплатите остаток наличными или картой.</p><div class="jr-payment-other"><h4>Другие способы</h4><div class="jr-pay-shortcuts">${jrStub('Сертификаты и абонементы', 'wallet', 'jr-stub-inline')}${jrStub('QR-код / СБП', 'wallet', 'jr-stub-inline')}${jrStub('Оплата по ссылке', 'wallet', 'jr-stub-inline')}</div></div><div class="jr-actions"><button type="button" class="btn btn-pri" id="jrPayDone">Готово</button>${p.recordId != null ? '<button type="button" class="btn btn-sec" id="jrPayBack">К записи</button>' : ''}<button type="button" class="btn btn-sec" id="jrPayClose">Закрыть</button></div></section></div>`;
-  jrEl('jrModal').scrollTop = keepScroll ? scroll : 0;
+  jrEl('jrModalBody').scrollTop = keepScroll ? scroll : 0;
   jrEl('jrPayDone').onclick = jrPayDone;
   jrEl('jrPayClose').onclick = () => jrClose();
   if (p.recordId != null) jrEl('jrPayBack').onclick = () => jrPayBack(p.recordId);
@@ -221,7 +230,7 @@ async function jrOpenPayment(recordId, preferred = 'all') {
   journal.slotRequest++; journal.draft = null; journal.payment = null;
   const session = journal.session = jrNewSession({ recordId, payments: [], removePayments: [], dropPayments: [] });
   jrShowModal('Оплата визита', true);
-  jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-payment';
+  jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-card jr-dialog-payment';
   const current = () => request === journal.modalRequest && journal.session === session;
   try {
     const data = await jrApi(`payments/${recordId}?local=1`);

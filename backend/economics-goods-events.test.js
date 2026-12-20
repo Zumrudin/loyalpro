@@ -78,3 +78,12 @@ describe('parseGoodsOperation', () => {
     expect([...GOODS_RESOURCES].sort()).toEqual(['goods_operations_consumable', 'goods_operations_receipt', 'goods_operations_sale', 'goods_operations_stolen']);
   });
 });
+
+test('short delete accepts only id and optional change time; create/update still require amount', () => {
+  const payload = { resource: 'goods_operations_sale', status: 'delete', data: { id: '42', last_change_date: '2026-11-27T12:00:00+0300' } };
+  expect(parseGoodsOperation(payload).row).toEqual({ yclients_txn_id: 42, last_change_date: '2026-11-27T09:00:00.000Z' });
+  expect(parseGoodsOperation({ ...payload, data: { id: 42 } }).row).toEqual({ yclients_txn_id: 42, last_change_date: null });
+  expect(parseGoodsOperation({ ...payload, status: 'create' })).toBeNull();
+  expect(parseGoodsOperation({ ...payload, status: 'update' })).toBeNull();
+  expect(parseGoodsOperation({ ...payload, data: { id: 1.5 } })).toBeNull();
+});

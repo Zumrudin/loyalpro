@@ -1,4 +1,6 @@
 'use strict';
+const crypto = require('crypto');
+const financeManual = require('../finance-manual');
 const { pool } = require('../../db');
 const store = require('./store');
 const ledger = require('./ledger');
@@ -38,6 +40,7 @@ async function detail(salonId, id, inventory = false) {
   let sale = {};
   if (d.kind === 'sale') sale = { payments: await store.listDocumentPayments(salonId, id),
     ...(await store.salePaymentSummary(null, salonId, id, d.total_cost, d.status)) };
+  if (d.kind === 'receipt') sale.payments = await store.listDocumentPayments(salonId, id);
   return { ...d, ...sale, lines: await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id)) };
 }
 async function activeStorage(salonId, id) {
@@ -56,14 +59,42 @@ async function create(salonId, userId, body) {
   if (b.supplierId != null) {
     if (!validId(b.supplierId) || !(await store.listSuppliers(salonId)).some(s => Number(s.id) === Number(b.supplierId))) result.errors.push('Поставщик не найден.');
   }
+  if (b.paid != null && typeof b.paid !== 'boolean') result.errors.push('Некорректный признак оплаты.');
+  if (b.paid && (b.kind !== 'receipt' || !validId(b.accountId) || !(result.normalized.totalCost > 0)))
+    result.errors.push('Для оплаты прихода выберите кассу и укажите положительную стоимость.');
+  if (b.paid && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(b.requestId || ''))
+    result.errors.push('Для оплаты требуется идентификатор сохранения.');
   if (result.errors.length) validation(result.errors);
   const { lines, ...normalized } = result.normalized;
   return transaction(salonId, async q => {
     const input = { ...normalized, supplierId: b.supplierId == null ? null : Number(b.supplierId), origin: 'loyalpro', status: 'posted', createdBy: userId };
+    let account;
+    if (b.paid) {
+      input.requestId = b.requestId.toLowerCase();
+      input.requestHash = crypto.createHash('sha256').update(JSON.stringify([input, lines, Number(b.accountId)])).digest('hex');
+      await q('SELECT pg_advisory_xact_lock($1, hashtext($2))', [salonId, input.requestId]);
+      const prior = await store.documentByRequestId(salonId, input.requestId, q);
+      if (prior) {
+        if (prior.request_hash !== input.requestHash) m.fail('Ключ сохранения уже использован.', 409, 'idempotency_conflict');
+        return { ...prior, lines, warnings: result.warnings };
+      }
+      account = (await financeManual.accounts(salonId, q)).find(a => a.id === Number(b.accountId));
+      if (!account) validation(['Касса недоступна в этом филиале.']);
+    }
     const d = await store.insertDocument(q, salonId, input);
     await ledger.postDocument(q, salonId, { ...input, ...d }, lines);
+    if (account) await finOps.recordStockPurchase(q, salonId, d, account, userId);
     return { ...d, lines, warnings: result.warnings };
   });
+}
+async function cancelReceiptPayment(salonId, id) {
+  await transaction(salonId, async q => {
+    const d = await document(salonId, id, q);
+    if (d.kind !== 'receipt' || d.origin !== 'loyalpro' || d.status !== 'posted')
+      m.fail('Отмена оплаты недоступна.', 409, 'kind');
+    await finOps.cancelByStockDocument(q, salonId, d.id);
+  });
+  return detail(salonId, id);
 }
 async function cancel(salonId, userId, id, reason) {
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) validation(['Причина: от 1 до 500 символов.']);
@@ -73,10 +104,17 @@ async function cancel(salonId, userId, id, reason) {
     if (d.status === 'cancelled') m.fail('Документ уже отменён.', 409, 'already_cancelled');
     // Opening меняет снимок: обычной отмены движений недостаточно.
     if (!['receipt', 'writeoff', 'move', 'inventory', 'sale'].includes(d.kind)) m.fail('Для этого вида нужна отдельная отмена.', 409, 'kind');
+    if (d.kind === 'sale') {
+      try { await require('../finance-refunds').assertUnrefunded(q, salonId, { documentId: id }); }
+      catch (error) {
+        if (error.code === 'refund_unavailable') m.fail(error.message, error.status, error.code);
+        throw error;
+      }
+    }
     await store.cancelDocument(q, salonId, Number(id), reason.trim());
     await store.softDeleteDocumentMovements(q, salonId, Number(id));
+    if (['sale', 'receipt'].includes(d.kind)) await finOps.cancelByStockDocument(q, salonId, Number(id));
     if (d.kind === 'sale') {
-      await finOps.cancelByStockDocument(q, salonId, Number(id));
       await appointmentGoods.syncCodesForDocument(q, salonId, Number(id), 'cancelled');
     }
   });
@@ -165,4 +203,4 @@ async function openingReset(salon, userId, body) {
     return { ...d, lines: [line] };
   });
 }
-module.exports = { transaction, create, cancel, inventoryCreate, inventorySetLines, inventoryPost, openingReset, detail, categoryMatches };
+module.exports = { transaction, create, cancel, cancelReceiptPayment, inventoryCreate, inventorySetLines, inventoryPost, openingReset, detail, categoryMatches };

@@ -36,11 +36,14 @@ async function stockSaleOpen(opts = {}) {
   if (_stockSale.busy) return;
   const request = ++_stockSale.request;
   try {
-    const [dict, data, settings] = await Promise.all([stockEnsureDictionaries(), stockApi('/goods?active=1'), stockApi('/settings')]);
+    const [dict, data, settings, payMethods] = await Promise.all([
+      stockEnsureDictionaries(),stockApi('/goods?active=1'),stockApi('/settings'),stockApi('/sales/payment-methods'),
+    ]);
     if (request !== _stockSale.request) return;
-    Object.assign(_stockSale, { uncertain: false, goods: data.goods, lines: [], clientId: opts.clientId || null, client: null, clientQuery: opts.phone || '', recordId: opts.recordId || null, staffYcId: opts.staffYcId || null, requestId: stockSaleUuid(), clientResults: [], clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1 });
+    Object.assign(_stockSale, { payMethods, uncertain: false, goods: data.goods, lines: [], clientId: opts.clientId || null, client: null, clientQuery: opts.phone || '', recordId: opts.recordId || null, staffYcId: opts.staffYcId || null, requestId: stockSaleUuid(), clientResults: [], clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1 });
     stockEl('stockSaleBody').innerHTML = stockSaleFormHtml(dict, settings);
     stockEl('stockSaleError').textContent = '';
+    stockGiftChanged();
     stockEl('stockSaleSave').disabled = false;
     stockEl('stockSaleSaveUnpaid').disabled = false;
     stockEl('stockSaleModal').showModal();
@@ -152,9 +155,12 @@ async function stockSaleSelectClient(index) {
 }
 function stockGiftChanged() {
   const gift = stockEl('stockSaleGift').checked;
-  for (const id of ['stockSaleCash', 'stockSaleCard']) {
-    stockEl(id).disabled = gift;
-    if (gift) stockEl(id).value = 0;
+  for (const [method,id] of [['cash','stockSaleCash'],['card','stockSaleCard']]) {
+    const field = stockEl(id);
+    const unavailable = _stockSale.payMethods?.[method] === false;
+    field.disabled = gift || unavailable;
+    field.title = unavailable ? 'Способ оплаты отключён' : '';
+    if (field.disabled) field.value = 0;
   }
   if (gift) {
     _stockSale.lines = stockReadLines('stockSale').map((l) => ({ ...l, discount: 100 }));

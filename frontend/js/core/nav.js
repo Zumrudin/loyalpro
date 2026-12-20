@@ -10,6 +10,12 @@ let _navLoadPromise = null;
 // Клик по пункту меню — всегда «в начало раздела»: hash перезаписывается РОВНО
 // ключом страницы, без хвоста (открытый диалог чата закрывается).
 function nav(el) {
+  if (el.dataset.financeTab) {
+    if (el.style.display === 'none') return;
+    closeMenu();
+    location.hash = 'finance/' + el.dataset.financeTab;
+    return;
+  }
   navTo(el.dataset.p, { reset: true });
   // Пункт-ярлык на раздел другой страницы («Лояльность» → Настройки › Уровни и
   // кэшбэк). Подсветку navTo ставит пункту БЕЗ data-stg — переносим её на ярлык.
@@ -35,7 +41,7 @@ function _navPageTitle() {
   const t = document.getElementById('pgTitle');
   if (!t) return;
   const act = document.querySelector('#mainNav .tn.active');
-  t.textContent = act?.dataset.stg ? act.textContent.trim()
+  t.textContent = act?.dataset.stg || act?.dataset.financeTab ? act.textContent.trim()
     : (NAV_PAGE_TITLES[_navPage] || act?.textContent.trim() || '');
   const e = document.getElementById('pgEyebrow');
   const role = (typeof ME !== 'undefined' && ME) ? (NAV_ROLE_LBL[ME.role] || '') : '';
@@ -165,12 +171,25 @@ function navTo(p, opts) {
 }
 
 // ── ROLE-BASED NAV ──
+async function refreshFinanceAccess() {
+  window.financeGrants = null;
+  if (!ME || ME.role === 'owner') return;
+  try {
+    const access = await api('GET','/api/finance/access');
+    if (typeof access?.granted === 'boolean') window.financeGrants = access;
+  }
+  catch (_) { /* Existing role defaults remain available. */ }
+}
 function applyRoleNav(role) {
   // покрываем оба набора пунктов: десктопное меню (#mainNav) и мобильный drawer (#mnavList)
   const navItems = document.querySelectorAll('#mainNav .tn, #mnavList .tn');
   navItems.forEach(item => {
     const roles = (item.dataset.roles || '').split(',').map(r => r.trim());
-    item.style.display = roles.includes(role) ? '' : 'none';
+    const allowed = item.dataset.p === 'finance' && window.financeGrants != null
+      ? window.financeGrants.granted === true : roles.includes(role);
+    const visible = allowed && (!item.dataset.financeTab || financeMenuVisible(item.dataset.financeTab));
+    item.style.display = visible ? '' : 'none';
+
     item.classList.remove('active');
   });
   // Группа без доступных роли пунктов прячется целиком; заголовок секции —
@@ -285,6 +304,7 @@ async function launchApp() {
   });
   checkAgentModelNotice();
 
+  await refreshFinanceAccess();
   const startPage = applyRoleNav(ME.role);
   if (typeof sidebarInit === 'function') sidebarInit();
   if (typeof sideCalendarInit === 'function') sideCalendarInit();
@@ -333,6 +353,7 @@ window.addEventListener('hashchange', () => {
     if (page === 'dashboard' && typeof dashboardOnHashArg === 'function') dashboardOnHashArg(arg);
     if (page === 'chat' && typeof chatOnHashArg === 'function') chatOnHashArg(arg);
     if (page === 'stock' && typeof stockOnHashArg === 'function') stockOnHashArg(arg);
+    if (page === 'finance' && typeof financeShowRoute === 'function' && finPaymentBeforeNavigate()) financeShowRoute(arg);
     if (page === 'edocs' && typeof edocsOnHashArg === 'function') edocsOnHashArg(arg);
     return;
   }

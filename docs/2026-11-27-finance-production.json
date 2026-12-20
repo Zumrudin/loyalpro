@@ -1,0 +1,383 @@
+{
+  "backup-verification": {
+    "database": "loyalpro",
+    "release": "/srv/loyalpro/releases/journal-20261127",
+    "pid": 754284,
+    "backupBytes": 15226231,
+    "backupCatalogEntries": 1376,
+    "counts": {
+      "operations": 658,
+      "goods": 77
+    }
+  },
+  "runtime-verification": {
+    "release": "/srv/loyalpro/releases/finance-20261127",
+    "pid": 757620,
+    "status": "online",
+    "cwd": "/srv/loyalpro/releases/finance-20261127/backend",
+    "hashesMatched": 27,
+    "checks": [
+      {
+        "file": "frontend/css/finance-payment.css",
+        "status": 200,
+        "match": true
+      },
+      {
+        "file": "frontend/css/finance.css",
+        "status": 200,
+        "match": true
+      },
+      {
+        "file": "frontend/index.html",
+        "status": 200,
+        "match": true
+      },
+      {
+        "file": "frontend/js/core/api.js",
+        "status": 200,
+        "match": true
+      },
+      {
+        "file": "frontend/js/core/auth.js",
+        "status": 200,
+        "match": true
+      },
+      {
+        "file": "frontend/js/core/nav.js",
+        "status": 200,
+        "match": true
+      },
+      {
+        "file": "frontend/js/pages/finance-payment.js",
+        "status": 200,
+        "match": true
+      },
+      {
+        "file": "frontend/js/pages/finance.js",
+        "status": 200,
+        "match": true
+      },
+      {
+        "method": "GET",
+        "path": "/operations",
+        "status": 401
+      },
+      {
+        "method": "GET",
+        "path": "/references",
+        "status": 401
+      },
+      {
+        "method": "GET",
+        "path": "/recipients?type=client",
+        "status": 401
+      },
+      {
+        "method": "GET",
+        "path": "/filter-options",
+        "status": 401
+      },
+      {
+        "method": "GET",
+        "path": "/operations/export.csv",
+        "status": 401
+      },
+      {
+        "method": "POST",
+        "path": "/operations",
+        "status": 401
+      },
+      {
+        "method": "POST",
+        "path": "/counterparties",
+        "status": 401
+      }
+    ],
+    "logs": [
+      {
+        "file": "/srv/loyalpro/.pm2/logs/loyalpro-out.log",
+        "errorLines": 0
+      },
+      {
+        "file": "/srv/loyalpro/.pm2/logs/loyalpro-error.log",
+        "errorLines": 0
+      }
+    ]
+  },
+  "data-verification": {
+    "active": {
+      "source": 1584,
+      "visible": 1584,
+      "unique": 1584,
+      "fieldMismatches": 0,
+      "totalsMatch": true,
+      "missingGoods": 0,
+      "missingServices": 0,
+      "categories": {
+        "visit_payment": 1215,
+        "deposit": 31,
+        "goods_sale": 209,
+        "abonement_sale": 11,
+        "certificate_sale": 9,
+        "other_expense": 109
+      }
+    },
+    "cancelled": {
+      "source": 130,
+      "visible": 130,
+      "unique": 130,
+      "fieldMismatches": 0,
+      "totalsMatch": true,
+      "missingGoods": 7,
+      "missingServices": 0,
+      "categories": {
+        "visit_payment": 108,
+        "goods_sale": 17,
+        "certificate_sale": 1,
+        "abonement_sale": 2,
+        "other_income": 2
+      }
+    },
+    "duplicateActiveGroups": 0,
+    "goodsCounts": [
+      {
+        "from": "2026-09-27",
+        "total": 209,
+        "external": 209,
+        "local": 0
+      },
+      {
+        "from": "2026-11-01",
+        "total": 97,
+        "external": 97,
+        "local": 0
+      }
+    ]
+  },
+  "repeat-result": {
+    "phase": "repeat",
+    "from": "2026-09-27",
+    "to": "2026-11-27",
+    "observedAt": "2026-11-27T10:09:29.698Z",
+    "complete": true,
+    "apply": true,
+    "sourceCount": 1584,
+    "allSourceCount": 1600,
+    "outsideCount": 16,
+    "selectedCount": 1584,
+    "movedCount": 0,
+    "existingCount": 0,
+    "missingCount": 0,
+    "unverifiedMissingCount": 0,
+    "sourceCancelledCount": 130,
+    "selectedCancelledCount": 130,
+    "ingested": 1584,
+    "inserted": 0,
+    "updated": 1584,
+    "cancelled": 130,
+    "stale": 0,
+    "skipped": {
+      "non_money_account": 0,
+      "zero_amount": 0
+    },
+    "goods": {
+      "requested": 226,
+      "resolved": 226,
+      "upserted": 226,
+      "catalogCreated": 0,
+      "missing": 0
+    },
+    "protectedUnchanged": true,
+    "financialFieldsUnchanged": true
+  },
+  "apply-result": {
+    "phase": "apply",
+    "from": "2026-09-27",
+    "to": "2026-11-27",
+    "observedAt": "2026-11-27T10:09:29.698Z",
+    "complete": true,
+    "apply": true,
+    "sourceCount": 1584,
+    "allSourceCount": 1600,
+    "outsideCount": 16,
+    "selectedCount": 1584,
+    "movedCount": 0,
+    "existingCount": 466,
+    "missingCount": 0,
+    "unverifiedMissingCount": 0,
+    "sourceCancelledCount": 130,
+    "selectedCancelledCount": 130,
+    "ingested": 1584,
+    "inserted": 1118,
+    "updated": 466,
+    "cancelled": 130,
+    "stale": 0,
+    "skipped": {
+      "non_money_account": 0,
+      "zero_amount": 0
+    },
+    "goods": {
+      "requested": 226,
+      "resolved": 226,
+      "upserted": 226,
+      "catalogCreated": 0,
+      "missing": 0
+    },
+    "protectedUnchanged": true
+  },
+  "capture-result": {
+    "salonId": 1,
+    "from": "2026-09-27",
+    "to": "2026-11-27",
+    "active": 1584,
+    "cancelled": 130,
+    "goods": 5805,
+    "catalog": 468,
+    "missingActiveRecovered": 0,
+    "historicalNames": 13,
+    "historicalMissing": 7
+  },
+  "manifest": [
+    {
+      "path": "backend/migrations.js",
+      "before": "4959a6b199d2a2ce8e06b0ec3458a0805eb3f1355f9d17851c5d4857bd9821ca",
+      "after": "0c22c257e095d193b43a88d1c2613df204f637e464fbbd052ec7f56487206079"
+    },
+    {
+      "path": "backend/routes/finance-manual.js",
+      "before": null,
+      "after": "5af3dfeae7855b72af5aaff0baa74480b0acea84ca32216a94068689d32f6d6f"
+    },
+    {
+      "path": "backend/routes/finance.js",
+      "before": "32a33aa0fb53622927bfdd527cd94b8c6bb191071ca042ff508c28027a046094",
+      "after": "79bfe5e3a621352bc39bb020670c60a944f6e2a123e245d10d7e6710dcb7dda5"
+    },
+    {
+      "path": "backend/routes/webhook.js",
+      "before": "1ebe9aa27f966d800db2fa7a51d56154b213be01a515a44efdc44971fd107e80",
+      "after": "66d8163ade496f81a471c0a23e53bc886dcb3434ec6226f02615d4725b79397c"
+    },
+    {
+      "path": "backend/server.js",
+      "before": "2276e0ce1989c584f3ca0c36f8efb522c2b377158c38c75fc8e2b6291f42336c",
+      "after": "9206a0994b5b9eacf5b5237bdf0aefcec70e98b2fa4f30f9d91d83802485f703"
+    },
+    {
+      "path": "backend/services/economics/goods-events.js",
+      "before": "8962e229ab2c26a279db78145dc86f5301bac8f398dbc80a4717629a11041dbb",
+      "after": "f927b7321a5006b7f768ba4b28d818a802b000ca564e6898cec3518e6903df7f"
+    },
+    {
+      "path": "backend/services/economics/index.js",
+      "before": "349fb067e316e544d2e96fabfa631c1a971a0ef898b9291e6be0527f97036de6",
+      "after": "0848fdc643537ea94d7be308939ff513a13b66d312ad9c63169dd114aed56e8a"
+    },
+    {
+      "path": "backend/services/economics/store.js",
+      "before": "f37e165e49245c15080872b398c3e80c70e93e5eb20fb48bb7f6d41ab89a00c2",
+      "after": "b8cb9dcbb5b9f3dab5abc0a8eb9c5c8747067815d1ce649ea787147c0974fc68"
+    },
+    {
+      "path": "backend/services/finance-external.js",
+      "before": null,
+      "after": "0bb15f6876351c53d26dd1a62e348c4fc73901712fbeece57419048bbd33219f"
+    },
+    {
+      "path": "backend/services/finance-goods-sync.js",
+      "before": null,
+      "after": "5fe86e81f9969eda532101e63cb7289a9d83bc690e0622c4d69b2268274fc9ef"
+    },
+    {
+      "path": "backend/services/finance-manual.js",
+      "before": null,
+      "after": "949a91366787e91d8d8a804bd1db9cd190df0cad1c647620f5916980965ab347"
+    },
+    {
+      "path": "backend/services/finance-ops.js",
+      "before": "5b4b79a6dd7c853288464052e4f9ffafbba346759e31f9ed4814ddc317411ad9",
+      "after": "210154f6f15ea6d91659f4bf639de86addee842653d61cb1133b18300cd4c8c9"
+    },
+    {
+      "path": "backend/services/finance-pull.js",
+      "before": null,
+      "after": "3dd6b8db8d3a2e6b611880d1c092fa8701db0669067acd0463eea0be1e58c7e0"
+    },
+    {
+      "path": "backend/services/finance-read.js",
+      "before": null,
+      "after": "8bd96bab106a702308d37dc92edac1575f10797399f11a93982b2c39d7946dae"
+    },
+    {
+      "path": "backend/services/finance-reconcile.js",
+      "before": null,
+      "after": "6dc28878833b8dc302a761932c6d63fcb853214a4d5a788aaa3b48f9c53592dd"
+    },
+    {
+      "path": "backend/services/journal/visit-history.js",
+      "before": "4a93d32ef877da191a8e48cc403e2e73c7210d0cc23bab65ef0c7b2771c30b16",
+      "after": "defcde8292095e230d07d1a060e638b58d06ca788a599cf205f3898db8793f4a"
+    },
+    {
+      "path": "backend/services/loyalty.js",
+      "before": "bb37159934970fd837e6fbf7e04fff3afdd52b076d792ef64403da93b76b368b",
+      "after": "38cf95713dc24e0c452c7f8132b5ccad087f242209239ab6e17e18e1620d0b5a"
+    },
+    {
+      "path": "backend/services/revenue-reconcile.js",
+      "before": "9a466fc9e3b1bd83d92c6487877ee79acf5fafcee8fc088b51c2a411fa2b628a",
+      "after": "7bdd202f52143e25320dd2fbbc110d4266faa8beaca311495b4b3d7b0154160d"
+    },
+    {
+      "path": "backend/services/revenue.js",
+      "before": "d1410848011977d48ef0be3cf9e03c1219c47c880abd312ed31e35ab1da43fff",
+      "after": "b23dbd79b871907a52db8a9751bfc0bc19c6c7fad10a33835ca35df35e09c9cb"
+    },
+    {
+      "path": "frontend/css/finance-payment.css",
+      "before": null,
+      "after": "ab7485a8de1552f51274e6c57ae755f42f6a68aef108d41ca86e6894e378dad1"
+    },
+    {
+      "path": "frontend/css/finance.css",
+      "before": "a28b42bd65ee6582aa29d11289304646fc257cea3a860bd00b774839adaba7df",
+      "after": "0273f5bce2671194c1d1ec8e90d4f3dfe53793cdfc37d8090910b740e5c0b1f8"
+    },
+    {
+      "path": "frontend/index.html",
+      "before": "7ee9f4bfb1c643195af2065b3314cdb0596e8018662a4f66531c86222008a9d3",
+      "after": "3f48b61c4dd28ef111e78e70a0c49077ccc843b22e20318b7be1e27326bc74f9"
+    },
+    {
+      "path": "frontend/js/core/api.js",
+      "before": "a94e843199f326fac178e908cb5d0bb6ba86bbb0a3fd7f83c3bedddc7d7fc3d1",
+      "after": "1aa3f7cbe232ef2f32ecaed5670f168664d73377f16ca15df2ab718c546a6bc1"
+    },
+    {
+      "path": "frontend/js/core/auth.js",
+      "before": "c1f349e0314ebb96c6a454246cebd481c616a7aa95da34d33d9f74f2c0b71157",
+      "after": "c55439c7502cf7241cdf75a6467d09402be2fd4fe7be02b25b125b100213401d"
+    },
+    {
+      "path": "frontend/js/core/nav.js",
+      "before": "37fd1e6393f29972ebc97ca6531f74d82f6a741e96572a2a5a746b45b1535529",
+      "after": "c13ec7a2b701138eff95ee3d90bd8f6e187acd8ed0683f6baa6e7e5e4e7de4e3"
+    },
+    {
+      "path": "frontend/js/pages/finance-payment.js",
+      "before": null,
+      "after": "2171d1dc04ba0d34be81c2cee64b72926b250d7ab72edc72c1a71afd608e9dff"
+    },
+    {
+      "path": "frontend/js/pages/finance.js",
+      "before": "0fa4bb7fa24318c60a9835c250136442b1596413482029dc74abfbca7ac3a156",
+      "after": "113705a17c35a41eb8060406bae0bef42a3eea883e898ae1682724161ccc4f0a"
+    }
+  ],
+  "tests": {
+    "jestSuites": 27,
+    "jestTests": 472,
+    "browser": "PASS",
+    "isolatedPostgreSQL": "PASS"
+  }
+}

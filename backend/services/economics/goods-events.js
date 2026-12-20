@@ -71,7 +71,13 @@ function parseGoodsOperation(payload) {
   if (!GOODS_RESOURCES.has(resource)) return null;
   const status = payload.status;
   if (!STATUSES.has(status)) return null;
-  const row = parseTransaction(payload.data);
+  const data = obj(payload.data);
+  // Delete notifications may contain only the transaction ID. Never manufacture
+  // zero amounts or replace the stored business fields with a partial payload.
+  const id = data && num(data.id);
+  const row = status === 'delete'
+    ? (Number.isSafeInteger(id) && id > 0 ? { yclients_txn_id: id, last_change_date: parseDate(data.last_change_date) } : null)
+    : parseTransaction(data);
   if (!row) return null;
   return { resource, status, row };
 }

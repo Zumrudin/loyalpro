@@ -13,7 +13,9 @@ function apiAuthGuard(req, res, next) {
       const prefixes = req.user.role === 'admin_cashier'
         ? config.CASHIER_ALLOWED_PREFIXES
         : config.SPECIALIST_ALLOWED_PREFIXES;
-      const allowed = prefixes.some(p => fullPath.startsWith(p));
+      // Finance routes enforce per-user grants after authentication.
+      const financeRoute = fullPath === '/api/finance' || fullPath.startsWith('/api/finance/');
+      const allowed = financeRoute || prefixes.some(p => fullPath.startsWith(p));
       if (!allowed) return res.status(403).json({ error: 'Нет доступа' });
     }
     next();

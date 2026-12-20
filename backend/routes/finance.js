@@ -5,10 +5,15 @@
 // пишет в неё один модуль services/finance-ops.js.
 const router = require('express').Router();
 const { auth, requireRole } = require('../middleware/auth');
-const { db } = require('../db');
+const { db, withTransaction } = require('../db');
 const { isCalendarDate } = require('../utils/period');
 const { KINDS, METHODS, STATUSES } = require('../services/finance-ops');
 const bonusLedger = require('../services/bonus-ledger');
+const read = require('../services/finance-read');
+const { FinanceInputError, positiveId, isCustomArticleId } = require('../services/finance-manual');
+const cashboxes = require('../services/finance-cashboxes');
+const policy = require('../services/finance-access-policy');
+const changes = require('../services/finance-operation-changes');
 const { createLogger } = require('../logger');
 const logger = createLogger('FinanceAPI');
 
@@ -45,6 +50,10 @@ function posInt(v, label) {
   return Number(s);
 }
 const likeEscape = s => s.replace(/[\\%_]/g, c => '\\' + c);
+const articles = () => require('../services/finance-manual').ARTICLES;
+const LEGACY_ARTICLES = { visit_payment: 'Оказание услуг', goods_sale: 'Продажа товаров',
+  certificate_sale: 'Продажа сертификатов', abonement_sale: 'Продажа абонементов', deposit: 'Пополнение счета', other_income: 'Прочие доходы', other_expense: 'Прочие расходы' };
+const shortText = (v, label, max = 100) => { const s = one(v, label); if (s.length > max) bad(`Некорректный параметр: ${label}`); return s; };
 
 // Разбор и проверка фильтров. Бросает FinanceQueryError (-> 400).
 function parseFilters(query, { now = new Date() } = {}) {
@@ -72,10 +81,19 @@ function parseFilters(query, { now = new Date() } = {}) {
     if (!/^\d{1,9}$/.test(s)) bad('Некорректный параметр: offset');
     offset = Number(s);
   }
+  const articleId = shortText(q.articleId, 'articleId');
+  if (articleId && !isCustomArticleId?.(articleId) && !articles().some(a => a.id === articleId)) bad('Некорректная статья платежа.');
+  const flow = one(q.flow, 'flow');
+  if (flow && !['income','expense','transfer'].includes(flow)) bad('Некорректный вид платежа.');
+  const cancellation = one(q.cancellation, 'cancellation') || 'all';
+  if (!['all', 'active', 'cancelled'].includes(cancellation)) bad('Некорректный фильтр отмены.');
   return {
     from, to, kind: enumList(q.kind, KINDS, 'kind'), method: enumList(q.method, METHODS, 'method'),
     status: enumList(q.status, STATUSES, 'status'), clientId: posInt(q.clientId, 'clientId'),
-    account, q: search, limit, offset,
+    account, q: search, limit, offset, articleId, cancellation, flow,
+    documentNumber: shortText(q.documentNumber, 'documentNumber'), clientSearch: shortText(q.clientSearch, 'clientSearch'),
+    counterpartyId: posInt(q.counterpartyId, 'counterpartyId'), staffId: posInt(q.staffId, 'staffId'),
+    goodId: posInt(q.goodId, 'goodId'), serviceId: posInt(q.serviceId, 'serviceId'),
   };
 }
 
@@ -83,13 +101,50 @@ function parseFilters(query, { now = new Date() } = {}) {
 function buildWhere(salonId, f) {
   const params = [salonId, f.from, f.to];
   const w = ['f.salon_id=$1', 'f.op_date BETWEEN $2::date AND $3::date'];
+  // Keep historical audit rows in storage, but show the canonical external
+  // operation once. Manual documents and journal operations retain their history.
+  w.push(`NOT EXISTS (SELECT 1 FROM finance_operations canonical
+    JOIN finance_external_operations canonical_source ON canonical_source.id=canonical.external_operation_id
+      AND canonical_source.salon_id=canonical.salon_id
+    WHERE f.status='cancelled' AND f.external_operation_id IS NULL AND f.origin IN ('yclients','backfill')
+      AND canonical.salon_id=f.salon_id AND canonical.id<>f.id
+      AND canonical_source.yclients_operation_id=f.yclients_operation_id)`);
+
   const add = v => { params.push(v); return '$' + params.length; };
+  if (f.flow === 'transfer') w.push('f.transfer_id IS NOT NULL');
+  if (f.flow === 'income') w.push("f.transfer_id IS NULL AND f.method IN ('cash','card','other') AND f.amount>0");
+  if (f.flow === 'expense') w.push("f.transfer_id IS NULL AND f.method IN ('cash','card','other') AND f.amount<0");
   if (f.kind) w.push(`f.kind = ANY(${add(f.kind)}::text[])`);
   if (f.method) w.push(`f.method = ANY(${add(f.method)}::text[])`);
   if (f.status) w.push(`f.status = ANY(${add(f.status)}::text[])`);
   if (f.clientId) w.push(`f.client_id=${add(f.clientId)}`);
+  if (f.cancellation === 'active') w.push("f.status<>'cancelled'");
+  if (f.cancellation === 'cancelled') w.push("f.status='cancelled'");
+  if (f.documentNumber) w.push(`${read.DOCUMENT_SQL} ILIKE ${add('%' + likeEscape(f.documentNumber) + '%')}`);
+  if (f.counterpartyId) {
+    const id = add(f.counterpartyId);
+    w.push(`(d.counterparty_id=${id} OR f.acquiring_counterparty_id=${id})`);
+  }
+  if (f.staffId) w.push(`st.id=${add(f.staffId)}`);
+  if (f.articleId && isCustomArticleId?.(f.articleId)) w.push(`d.article_code=${add(f.articleId)}`);
+  else if (f.articleId) {
+    const article = articles().find(a => a.id === f.articleId);
+    const code = add(f.articleId), title = add(article.title);
+    const kinds = Object.keys(LEGACY_ARTICLES).filter(k => LEGACY_ARTICLES[k] === article.title);
+    w.push(`(d.article_code=${code} OR (d.id IS NULL AND (${read.ARTICLE_SOURCE_SQL}=${title} OR
+      (${read.ARTICLE_SOURCE_SQL} IS NULL AND (f.title=${title} OR f.kind=ANY(${add(kinds)}::text[]))))))`);
+  }
+  if (f.goodId) w.push(`EXISTS (SELECT 1 FROM (${read.GOODS_SQL}) goods WHERE goods.id=${add(f.goodId)})`);
+  if (f.serviceId) w.push(`EXISTS (SELECT 1 FROM jsonb_array_elements(${read.SERVICES_SQL}) svc WHERE svc->>'id'=${add(String(f.serviceId))})`);
+  if (f.clientSearch) {
+    const like = add('%' + likeEscape(f.clientSearch) + '%');
+    const parts = [`c.name ILIKE ${like}`, `c.phone ILIKE ${like}`];
+    const digits = f.clientSearch.replace(/\D/g, '');
+    if (digits.length >= 4) parts.push(`regexp_replace(COALESCE(c.phone,''),'\\D','','g') LIKE ${add('%' + digits + '%')}`);
+    w.push('(' + parts.join(' OR ') + ')');
+  }
   if (f.account) {
-    if (/^\d{1,15}$/.test(f.account)) w.push(`f.account_id=${add(Number(f.account))}`);
+    if (/^-?\d{1,15}$/.test(f.account)) w.push(`f.account_id=${add(Number(f.account))}`);
     else w.push(`f.account_title ILIKE ${add('%' + likeEscape(f.account) + '%')}`);
   }
   if (f.q) {
@@ -100,29 +155,35 @@ function buildWhere(salonId, f) {
     if (/^\d{6,15}$/.test(f.q)) parts.push(`f.yclients_record_id=${add(Number(f.q))}`);
     w.push('(' + parts.join(' OR ') + ')');
   }
+  if (f.access) {
+    const scope = require('../services/finance-access-policy').sqlScope(f.access, {startIndex:params.length+1});
+    w.push(scope.where);
+    params.push(...scope.params);
+  }
   return { where: w.join(' AND '), params };
 }
 
-const FROM_SQL = `FROM finance_operations f
-  LEFT JOIN clients c ON c.id=f.client_id AND c.salon_id=f.salon_id
-  LEFT JOIN users u ON u.id=f.user_id`;
+const FROM_SQL = read.FROM_SQL;
 const LIVE = `'queued','sending','confirmed'`;
 const SUMMARY_SQL = `SELECT
-  COALESCE(SUM(CASE WHEN f.method<>'bonus' AND f.status='confirmed' AND f.amount>0 THEN f.amount END),0) AS income,
-  COALESCE(-SUM(CASE WHEN f.method<>'bonus' AND f.status='confirmed' AND f.amount<0 THEN f.amount END),0) AS expense,
+  ${read.branchBalanceSql('$1', 'NOW()', '9223372036854775807::bigint')} AS branch_balance,
+  COALESCE(SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND f.amount>0 THEN f.amount END),0) AS income,
+  COALESCE(-SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND f.amount<0 THEN f.amount END),0) AS expense,
   COALESCE(-SUM(CASE WHEN f.method='bonus' AND f.kind IN ('bonus_redemption','payment_reversal') AND f.status IN (${LIVE}) THEN f.amount END),0) AS bonus_redeemed,
   COALESCE(SUM(CASE WHEN f.method='bonus' AND f.amount>0 AND f.kind<>'payment_reversal' AND f.status IN (${LIVE}) THEN f.amount END),0) AS bonus_accrued,
   COUNT(*) FILTER (WHERE f.status IN ('queued','sending'))::int AS queued,
   COUNT(*)::int AS total
   ${FROM_SQL}`;
-const ROW_SQL = `SELECT f.id, f.occurred_at, f.op_date, f.kind, f.method, f.amount, f.status, f.origin,
+const ROW_SQL = `SELECT ${read.accountBalanceSql('f.salon_id','f.account_id','f.occurred_at','f.id')} AS account_balance,
+  f.transfer_id, f.manual_document_id, f.revision, ${read.branchBalanceSql('f.salon_id', 'f.occurred_at', 'f.id')} AS branch_balance, f.id, f.occurred_at, f.op_date, f.kind, f.method, f.amount, f.status, f.origin,
   f.account_id, f.account_title, f.client_id, c.name AS client_name, c.phone AS client_phone,
-  f.yclients_record_id, f.outbox_id, f.user_id, u.name AS user_name, f.title, f.comment
+  f.yclients_record_id, f.outbox_id, f.user_id, u.name AS user_name, f.title, f.comment, ${read.EXTRA_SELECT}
   ${FROM_SQL}`;
 
 const money = v => Math.round((Number(v) || 0) * 100) / 100;
 const dateOnly = v => (v instanceof Date ? v.toLocaleDateString('sv', { timeZone: 'Europe/Moscow' }) : String(v || '').slice(0, 10));
 function mapRow(r) {
+  const article = articles().find(a => r.article_code ? a.id === r.article_code : a.title === (r.article_title || LEGACY_ARTICLES[r.kind]));
   return {
     id: Number(r.id), occurredAt: r.occurred_at, date: dateOnly(r.op_date), kind: r.kind, method: r.method,
     amount: money(r.amount), status: r.status, origin: r.origin,
@@ -132,10 +193,24 @@ function mapRow(r) {
     outboxId: r.outbox_id != null ? Number(r.outbox_id) : null,
     userId: r.user_id != null ? Number(r.user_id) : null, userName: r.user_name || null,
     title: r.title || null, comment: r.comment || null,
+    documentNumber: r.document_number || 'OP-' + r.id,
+    articleId: article?.id || r.article_code || null, articleTitle: article?.title || r.article_title || null,
+    recipientType: r.recipient_type || (r.client_id != null ? 'client' : null),
+    recipientId: r.recipient_id != null ? Number(r.recipient_id) : r.client_id != null ? Number(r.client_id) : null,
+    recipientName: r.recipient_name || r.client_name || null,
+    staffId: r.staff_id != null ? Number(r.staff_id) : null, staffName: r.staff_name || null,
+    items: Array.isArray(r.items) ? r.items.map(i => ({ type: i.type, id: i.id != null && /^\d+$/.test(String(i.id)) ? Number(i.id) : null, title: String(i.title || '') })) : [],
+    balance: r.account_balance == null || r.method === 'bonus' ? null : money(r.account_balance),
+    balanceComplete: r.account_balance != null && r.method !== 'bonus', visitAt: r.visit_at || null,
+    branchBalance: r.branch_balance == null ? null : money(r.branch_balance),
+    transferId: r.transfer_id != null ? Number(r.transfer_id) : null,
+    revision: Number(r.revision) || 0,
+    editable: r.origin === 'staff' && r.status === 'confirmed' && (r.manual_document_id != null || r.transfer_id != null),
+    cancellable: r.origin === 'staff' && r.status === 'confirmed' && (r.manual_document_id != null || r.transfer_id != null),
   };
 }
 function mapSummary(s) {
-  return { income: money(s.income), expense: money(s.expense), bonusRedeemed: money(s.bonus_redeemed),
+  return { branchBalance: s.branch_balance == null ? null : money(s.branch_balance), income: money(s.income), expense: money(s.expense), bonusRedeemed: money(s.bonus_redeemed),
     bonusAccrued: money(s.bonus_accrued), queued: Number(s.queued) || 0 };
 }
 
@@ -145,7 +220,15 @@ async function list(salonId, f) {
     db.oneOrNone(`${SUMMARY_SQL} WHERE ${where}`, params),
     db.any(`${ROW_SQL} WHERE ${where} ORDER BY f.occurred_at DESC, f.id DESC LIMIT ${f.limit} OFFSET ${f.offset}`, params),
   ]);
-  return { rows: rows.map(mapRow), total: Number(sum?.total) || 0, summary: mapSummary(sum || {}) };
+  const result = { rows: rows.map(mapRow), total: Number(sum?.total) || 0, summary: mapSummary(sum || {}) };
+  if (f.access && (f.access.accounts !== null || f.access.historyDays !== null)) {
+    result.summary.branchBalance = null;
+    for (const row of result.rows) {
+      row.branchBalance = null;
+      if (f.access.historyDays !== null) { row.balance = null; row.balanceComplete = false; }
+    }
+  }
+  return result;
 }
 
 // ── CSV ────────────────────────────────────────────────────────────────
@@ -154,7 +237,7 @@ const KIND_RU = {
   visit_payment: 'Оплата визита', payment_reversal: 'Отмена оплаты', bonus_redemption: 'Списание бонусов',
   bonus_accrual: 'Начисление бонусов', bonus_adjustment: 'Корректировка бонусов', bonus_opening: 'Входящий остаток бонусов',
   goods_sale: 'Продажа товаров', certificate_sale: 'Продажа сертификата', abonement_sale: 'Продажа абонемента',
-  deposit: 'Депозит', other_income: 'Прочий приход',
+  deposit: 'Депозит', other_income: 'Прочий приход', other_expense: 'Прочий расход', manual_income: 'Ручной приход', manual_expense: 'Ручной расход',
 };
 const METHOD_RU = { cash: 'Наличные', card: 'Карта', bonus: 'Бонусы', other: 'Другое' };
 const STATUS_RU = { queued: 'В очереди', sending: 'Передаётся', confirmed: 'Проведено', cancelled: 'Отменено', failed: 'Ошибка' };
@@ -163,47 +246,111 @@ const ORIGIN_RU = { journal: 'Журнал', yclients: 'YClients', loyalpro: 'Lo
 // Текст из данных клиентов/названий не должен исполняться как формула в Excel.
 function csvCell(v) {
   let s = v == null ? '' : String(v);
-  if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d\s().-]+$/.test(s)) s = "'" + s;
+  if ((/^\s*[=+\-@]/.test(s) || /^[\t\r\n]/.test(s)) && !/^[+-]?\d+(?:[.,]\d+)?$/.test(s)) s = "'" + s;
   return /[";\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 function toCsv(rows) {
-  const head = ['Дата', 'Время', 'Тип', 'Способ', 'Касса', 'Клиент', 'Телефон', 'Визит YClients', 'Сумма', 'Статус', 'Источник', 'Кто', 'Описание'];
+  const head = ['Дата', 'Время', 'Тип', 'Способ', 'Касса', 'Клиент', 'Телефон', 'Визит YClients', 'Сумма', 'Статус', 'Источник', 'Кто', 'Описание',
+    '№ документа', 'Получатель/Плательщик', 'Статья платежа', 'Комментарий', 'Сотрудник', 'Услуга/Товар', 'Остаток в кассе'];
   const lines = [head.map(csvCell).join(';')];
   for (const r of rows) {
     const t = r.occurredAt ? new Date(r.occurredAt) : null;
     const time = t && !Number.isNaN(t.getTime()) ? t.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' }) : '';
-    lines.push([r.date, time, KIND_RU[r.kind] || r.kind, METHOD_RU[r.method] || r.method || '', r.accountTitle || '',
+    lines.push([r.date, time, r.transferId ? 'Перевод между кассами' : KIND_RU[r.kind] || r.kind, METHOD_RU[r.method] || r.method || '', r.accountTitle || '',
       r.clientName || '', r.clientPhone || '', r.yclientsRecordId || '', String(r.amount).replace('.', ','),
-      STATUS_RU[r.status] || r.status, ORIGIN_RU[r.origin] || r.origin, r.userName || '', r.title || ''].map((v, i) => (i === 8 ? String(v) : csvCell(v))).join(';'));
+      STATUS_RU[r.status] || r.status, ORIGIN_RU[r.origin] || r.origin, r.userName || '', r.title || '',
+      r.documentNumber || '', r.recipientName || '', r.articleTitle || '', r.comment || '', r.staffName || '',
+      (r.items || []).map(i => i.title).join(', '), r.balanceComplete ? r.balance : 'Нет данных'].map((v, i) => (i === 8 ? String(v) : csvCell(v))).join(';'));
   }
   return '﻿' + lines.join('\r\n') + '\r\n';
 }
 
 // ── роуты ──────────────────────────────────────────────────────────────
 
-router.use(auth, requireRole('owner', 'admin'));
+router.use(auth);
 router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+router.use(require('./finance-access').guard);
+router.use(require('./finance-access').router);
+router.use(require('./finance-reports'));
+router.use(require('./finance-receipts'));
+router.use(require('./finance-export-mail'));
+router.use('/exchange',require('./finance-exchange'));
+router.use(require('./finance-manual'));
 
 const handle = fn => async (req, res) => {
   try { await fn(req, res); }
   catch (e) {
     if (e instanceof FinanceQueryError) return res.status(400).json({ error: e.message });
-    if (e && e.code === '42P01') return res.status(503).json({ error: 'Таблица финансовых операций ещё не создана: нужна миграция базы.' });
-    logger.error(`finance api: ${e && e.message}`);
+    if (e instanceof FinanceInputError) return res.status(e.status).json({ error: e.message, code: e.code });
+    if (e && ['42P01','42703'].includes(e.code)) return res.status(503).json({ error: 'Таблица финансовых операций ещё не создана: нужна миграция базы.' });
+    logger.error('finance api failed', { code: /^[A-Z0-9_]{1,40}$/.test(e?.code || '') ? e.code : 'UNKNOWN' });
     res.status(500).json({ error: 'Не удалось загрузить финансовые операции.' });
   }
 };
 
+router.use(require('./finance-cashboxes')(handle));
+router.use(require('./finance-fiscal')(handle));
+router.use(require('./finance-refunds')(handle));
+
+router.post('/branch-opening', requireRole('owner'), handle(async (req, res) => {
+  const { date, amount } = req.body || {};
+  if (typeof date !== 'string' || !isCalendarDate(date) || date > todayMsk() ||
+      typeof amount !== 'string' || !/^-?\d{1,12}(?:\.\d{1,2})?$/.test(amount))
+    bad('Укажите подтверждённый остаток и дату начала учёта.');
+  const saved = await withTransaction(async client => {
+    const q = client.query.bind(client);
+    await cashboxes.lockTenant(q, req.user.salonId);
+    return (await q(`INSERT INTO finance_branch_openings(salon_id,starts_at,amount,created_by)
+      VALUES($1,$2::date::timestamp AT TIME ZONE 'Europe/Moscow',$3,$4)
+      ON CONFLICT(salon_id) DO NOTHING RETURNING salon_id`, [req.user.salonId,date,amount,req.user.userId])).rows[0];
+  });
+  if (!saved) return res.status(409).json({ error: 'Начальный остаток уже задан.' });
+  res.status(201).json({ ok: true });
+}));
+
 router.get('/operations', handle(async (req, res) => {
-  res.json(await list(req.user.salonId, parseFilters(req.query)));
+  res.json(await list(req.user.salonId, {...parseFilters(req.query),access:req.financeAccess}));
 }));
 
 router.get('/operations/export.csv', handle(async (req, res) => {
-  const f = { ...parseFilters(req.query), limit: EXPORT_LIMIT, offset: 0 };
-  const { rows } = await list(req.user.salonId, f);
+  const f = { ...parseFilters(req.query), limit: EXPORT_LIMIT, offset: 0, access:req.financeAccess };
+  const { rows, total } = await list(req.user.salonId, f);
+  if (total > EXPORT_LIMIT) return res.status(422).json({ error: `Для выгрузки выберите не более ${EXPORT_LIMIT} операций. Сократите период или уточните фильтры.`, code: 'export_limit', limit: EXPORT_LIMIT, total });
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="finance-${f.from}_${f.to}.csv"`);
   res.send(toCsv(rows));
+}));
+
+router.get('/operations/:id', handle(async (req,res) => {
+  const salonId = req.user.salonId, id = positiveId(req.params.id);
+  const scope = req.financeAccess ? require('../services/finance-access-policy').sqlScope(req.financeAccess,{startIndex:3}) : {where:'TRUE',params:[]};
+  const row = await db.oneOrNone(`${ROW_SQL} WHERE f.salon_id=$1 AND f.id=$2 AND ${scope.where}`, [salonId,id,...scope.params]);
+  if (!row) return res.status(404).json({ error: 'Операция не найдена.', code: 'not_found' });
+  const history = await db.any(`SELECT h.action,h.created_at AS "createdAt",u.name AS "userName" FROM finance_operation_changes h
+    LEFT JOIN users u ON u.salon_id=h.salon_id AND u.id=h.user_id
+    WHERE h.salon_id=$1 AND h.operation_id=$2 AND ($3::date IS NULL OR (h.created_at AT TIME ZONE 'Europe/Moscow')::date >= $3::date)
+    ORDER BY h.id DESC LIMIT 50`, [salonId,id,policy.historyCutoff(req.financeAccess)]);
+  const access = req.financeAccess;
+  const restricted = policy.scoped(access);
+  const legs = row.transfer_id ? await db.any(`SELECT f.id,f.account_id AS "accountId",f.account_title AS "accountTitle",f.amount FROM finance_operations f
+    WHERE f.salon_id=$1 AND f.transfer_id=$2 AND ${scope.where} ORDER BY f.amount`, [salonId,row.transfer_id,...scope.params]) : [];
+  const [acquiring, returns] = restricted ? [{}, {}] : await Promise.all([
+    require('../services/finance-acquiring').links(salonId,id),
+    require('../services/finance-refunds').links(salonId,id),
+  ]);
+  const op = mapRow(row);
+  const may = action => !access || policy.can(access,action);
+  const refundable = !restricted && may('refund') && row.status === 'confirmed' && Number(row.amount) > 0 && ['cash','card'].includes(row.method);
+  const immutable = !!returns.refunds?.length || (row.transfer_id && legs.length !== 2);
+  res.json({ ...op, ...(restricted ? { branchBalance:null } : {}), ...(access?.historyDays != null ? { balance:null,balanceComplete:false } : {}),
+    editable: op.editable && !immutable && may('edit'), cancellable: op.cancellable && !immutable && may('cancel'),
+    ...acquiring, ...returns, refundable, history, legs });
+}));
+router.patch('/operations/:id', handle(async (req,res) => {
+  res.json(await changes.change(req.user.salonId,req.user.userId,positiveId(req.params.id),'edit',req.body,req.financeAccess));
+}));
+router.post('/operations/:id/cancel', handle(async (req,res) => {
+  res.json(await changes.change(req.user.salonId,req.user.userId,positiveId(req.params.id),'cancel',req.body,req.financeAccess));
 }));
 
 // Справочник для фильтра «Касса»: кассы из кэша журнала + встречавшиеся в операциях.
@@ -214,10 +361,32 @@ router.get('/accounts', handle(async (req, res) => {
   const map = new Map();
   try {
     const cached = await require('../services/journal/reference-cache').getReference(salonId, 'accounts');
-    for (const a of Array.isArray(cached) ? cached : []) if (a && a.id && a.title) map.set(String(a.title), { id: Number(a.id), title: String(a.title) });
+    for (const a of Array.isArray(cached) ? cached : []) if (a && a.id && a.title) map.set('id:' + String(a.id), { id: Number(a.id), title: String(a.title) });
   } catch (_) { /* справочник необязателен */ }
-  for (const r of seen) if (!map.has(r.account_title)) map.set(r.account_title, { id: r.account_id != null ? Number(r.account_id) : null, title: r.account_title });
-  res.json({ accounts: [...map.values()] });
+  for (const r of seen) {
+    const key = r.account_id != null ? 'id:' + String(r.account_id) : 'title:' + r.account_title;
+    if (!map.has(key)) map.set(key, { id: r.account_id != null ? Number(r.account_id) : null, title: r.account_title });
+  }
+  const configured = await db.any('SELECT account_id,title FROM finance_cashboxes WHERE salon_id=$1', [salonId]);
+  for (const row of configured) if (row.title) map.set('id:' + row.account_id, { id: Number(row.account_id), title: row.title });
+  res.json({ accounts: [...map.values()].filter(a => !req.financeAccess || require('../services/finance-access-policy').canAccessAccount(req.financeAccess,a.id)) });
+}));
+
+// Searchable, bounded local dictionaries. No external calls, no personal
+// contact fields; the operation filter uses these exact local/YC identifiers.
+router.get('/filter-options', handle(async (req, res) => {
+  const q = shortText(req.query?.q, 'q');
+  const params = [req.user.salonId, '%' + likeEscape(q) + '%'];
+  const [staff, goods, services, counterparties] = await Promise.all([
+    db.any(`SELECT id,name FROM staff_members WHERE salon_id=$1 AND name ILIKE $2 ORDER BY name,id LIMIT 501`, params),
+    db.any(`SELECT id,title AS name FROM yclients_goods_catalog WHERE salon_id=$1 AND title ILIKE $2 ORDER BY title,id LIMIT 501`, params),
+    db.any(`SELECT DISTINCT ON (yclients_id) yclients_id AS id,title AS name FROM service_catalog
+      WHERE salon_id=$1 AND yclients_id IS NOT NULL AND title ILIKE $2 ORDER BY yclients_id,title LIMIT 501`, params),
+    db.any(`SELECT id,name FROM finance_counterparties WHERE salon_id=$1 AND name ILIKE $2 ORDER BY name,id LIMIT 501`, params),
+  ]);
+  const map = rows => rows.slice(0, 500).map(r => ({ id: Number(r.id), name: String(r.name || '') }));
+  res.json({ staff: map(staff), goods: map(goods), services: map(services), counterparties: map(counterparties), limit: 500,
+    truncated: { staff: staff.length > 500, goods: goods.length > 500, services: services.length > 500, counterparties: counterparties.length > 500 } });
 }));
 
 // Расхождения баланса бонусов с картой YClients (этап 3). Без флага — пусто, в БД не ходим.
