@@ -4,6 +4,7 @@ const m=require('./model');
 const pricing=require('./pricing');
 const yc=require('./yclients');
 const reference=require('./reference-cache');
+const defaults=require('../finance-payment-defaults');
 const config=require('../../config');
 const visitPayment=require('./visit-payment');
 const logger=require('../../logger').createLogger('JournalPayments');
@@ -111,12 +112,18 @@ async function options(salonId,recordId) {
  await remapBonusIds((sql,args)=>db.query(sql,args),salonId,recordId,c.salon.yclients_company_id,c.sale);
  await linkReferences(salonId);
  const accountIssue=Number(c.record.attendance)===0&&visitPayment.unavailableReason(c.record)?ARRIVAL_IN_YCLIENTS:null;
+ const settings=await defaults.getVisit(salonId);
+ const rules=new Map(defaults.visitRules(c.sale.payment_methods.filter(v=>v.slug==='account').map(v=>({
+  ...v.account,id:v.account_id,
+ })),settings).map(v=>[Number(v.id),v]));
  const methods=c.sale.payment_methods.filter(v=>['account','loyalty_card'].includes(v.slug)).map(v=>({
   method:v.slug,id:Number(v.slug==='account'?v.account_id:v.loyalty_card_id),
   title:v.slug==='account'?String(v.account?.title||'Касса'):'Бонусы',
-  cash:v.slug==='account'&&!!v.account?.is_cash,available:v.is_applicable===true&&(v.slug!=='account'||(accountPaymentsEnabled()&&!accountIssue)),
+  cash:v.slug==='account'&&!!v.account?.is_cash,available:v.is_applicable===true&&(v.slug!=='account'||(accountPaymentsEnabled()&&!accountIssue&&!rules.get(Number(v.account_id))?.financeDisabled)),
+  defaultAccount:v.slug==='account'&&rules.get(Number(v.account_id))?.financeDefault===true,
+  configurationDisabled:v.slug==='account'&&rules.get(Number(v.account_id))?.financeDisabled===true,
   requiresArrivalConfirmation:v.slug==='account'&&Number(c.record.attendance)===0,
-  unavailableReason:v.slug==='account'?(!accountPaymentsEnabled()?'Оплата в кассу временно отключена: выполняется проверка интеграции. Оплатите визит в YClients.':accountIssue):null,
+  unavailableReason:v.slug==='account'?(rules.get(Number(v.account_id))?.financeDisabled?'Способ оплаты отключён':!accountPaymentsEnabled()?'Оплата в кассу временно отключена: выполняется проверка интеграции. Оплатите визит в YClients.':accountIssue):null,
   limit:Math.max(0,Number(v.applicable_amount)||0),balance:v.slug==='loyalty_card'?Number(v.loyalty_card?.balance)||0:null,
  }));
  const pending=await db.any("SELECT operation_id,action,yclients_record_id,method,method_id,amount,state FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2 AND yclients_company_id=$3 AND state='pending' ORDER BY created_at",[salonId,recordId,c.salon.yclients_company_id]);
@@ -177,6 +184,11 @@ async function pay(salonId,userId,draft) {
   const target=removing?transactions(c.sale,draft.method,draft.methodId).find(t=>Number(t.id)===draft.transactionId):null;
   if(removing&&(!target||Math.round(Number(target.amount)*100)!==Math.round(draft.amount*100)))m.fail('Транзакция уже изменена или не принадлежит визиту.',409,'stale');
   const method=c.sale.payment_methods.find(v=>v.slug===draft.method&&Number(v.slug==='account'?v.account_id:v.loyalty_card_id)===draft.methodId);
+  if(!removing&&method?.slug==='account'){
+   const settings=await defaults.getVisit(salonId,conn.query.bind(conn));
+   if(defaults.visitRules([{...method.account,id:method.account_id}],settings)[0].financeDisabled)
+    m.fail('Способ оплаты отключён.',409,'payment_method_disabled');
+  }
   if(!removing&&(!method||method.is_applicable!==true||Math.round(draft.amount*100)>Math.round(Number(method.applicable_amount)*100)||!Number.isFinite(Number(method.applicable_amount))))m.fail('Сумма превышает доступную оплату этим способом.',409);
   const accountPayment=!removing&&draft.method==='account';
   if(accountPayment&&Number(c.record.attendance)===0){

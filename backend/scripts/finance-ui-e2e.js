@@ -23,9 +23,9 @@ async function main() {
   let browser;
   const errors = [], reads = [], writes = [], exports = [];
   const downloadDir = fs.mkdtempSync('/tmp/finance-download-');
-  let rejectPayment = false, paymentDelay = 0, rejectList = false;
+  let rejectPayment = false, paymentDelay = 0, rejectList = false, role = 'owner', employeeAccess = null;
   const articles = [{ id: 'materials', title: 'Закупка материалов', direction: 'expense' }];
-  const accounts = [{ id: 1, title: 'Тестовая касса', method: 'cash' }];
+  const accounts = [{ id:1,title:'Тестовая касса',method:'cash' },{ id:-2,title:'Синтетический счёт',method:'card' }];
   try {
     browser = await puppeteer.launch({ headless: true, executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     const page = await browser.newPage();
@@ -42,9 +42,32 @@ async function main() {
       if (!url.pathname.startsWith('/api/')) return request.continue();
       const send = (data, status = 200) => request.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
       if (request.method() !== 'GET') writes.push({ path: url.pathname, body: JSON.parse(request.postData() || '{}') });
-      if (url.pathname === '/api/auth/me') return send({ id: 1, name: 'Тестовый администратор', role: 'admin', salon_id: 1 });
+      if (url.pathname === '/api/auth/me') return send({ id: 1, name: 'Тестовый сотрудник', role, salon_id:1 });
+      if (url.pathname === '/api/finance/access') return send(employeeAccess || { granted:false,actions:[] });
       if (url.pathname === '/api/finance/references') return send({ articles, accounts });
       if (url.pathname === '/api/finance/accounts') return send({ accounts });
+      if (url.pathname === '/api/finance/cashboxes') return send({ accounts: [
+        { ...accounts[0], active:true, balance:'210.40' },
+        { id:-2,title:'Синтетический счёт',method:'card',active:true,balance:null },
+      ] });
+      if (url.pathname === '/api/finance/cashboxes/1/activity') return send({ recent:[],days:[],articles:[] });
+      if (url.pathname === '/api/finance/transfers') return send({ id:1 });
+      if (url.pathname === '/api/finance/operations/1') return send({
+        id:1,documentNumber:'LP-1',date:'2026-11-27',occurredAt:'2026-11-27T08:00:00Z',
+        articleId:'materials',accountId:1,recipientType:'counterparty',recipientId:1,recipientName:'Тестовый получатель',
+        comment:'Синтетическое примечание',accountTitle:accounts[0].title,amount:-10,
+        method:'cash',status:'confirmed',origin:'staff',revision:0,editable:true,cancellable:true,
+      });
+      if (url.pathname === '/api/finance/operations/1/cancel') return send({ id:1,revision:1 });
+      if (url.pathname === '/api/finance/payment-defaults') return send({ settings:{} });
+      if (url.pathname === '/api/finance/operations/2') return send({
+        id:2,documentNumber:'TR-1',date:'2026-11-27',occurredAt:'2026-11-27T08:00:00Z',
+        accountId:1,accountTitle:accounts[0].title,amount:-10,method:'cash',status:'confirmed',origin:'staff',
+        revision:0,transferId:1,editable:true,cancellable:true,
+        legs:[{ id:2,accountId:1,accountTitle:accounts[0].title,amount:-10 },{ id:3,accountId:-2,accountTitle:'Синтетический счёт',amount:10 }],
+      });
+
+
       if (url.pathname === '/api/finance/bonus-discrepancies') return send({ enabled: true, rows: [] });
       if (url.pathname === '/api/finance/filter-options') {
         const searching = !!url.searchParams.get('q');
@@ -78,12 +101,30 @@ async function main() {
     assert.equal(await page.$$eval('#finBody tr', rows => rows.length), 25);
     assert.equal(await page.$$eval('.fin-table thead th', rows => rows.length), 11);
     assert.equal(await page.$eval('#finStatus', el => el.value), 'active');
+    const lastMonth = await page.evaluate(() => finPresetRange('recent-month'));
+    assert.equal(await page.$eval('#finFrom',el=>el.value),lastMonth.from);
+    await page.$eval('#finFrom',el=>{el.value='';});
+    await page.$eval('#finTo',el=>{el.value='';});
+    await page.click('#finApply');
+    await page.waitForFunction(value=>document.getElementById('finFrom').value === value,{},lastMonth.from);
+    await page.type('#finQ','Тест');
+    await page.waitForSelector('#finClientChoices button',{ visible:true });
+    await page.click('#finClientChoices button');
+    await page.click('#finApply');
+    await page.waitForFunction(()=>finState.clientId==='1');
+    assert.equal(new URLSearchParams(reads.at(-1)).get('clientId'),'1');
+    assert.equal(new URLSearchParams(reads.at(-1)).get('clientSearch'),null);
+    await page.waitForSelector('[data-fin-clear-client]', {visible:true});
+    await page.click('[data-fin-clear-client]');
+
+    await page.waitForNetworkIdle({idleTime:150});
     const beforeApply = reads.length;
     await page.type('#finDocument', 'LP-1');
     assert.equal(reads.length, beforeApply, 'Editing filters must not fetch operations');
     await page.click('#finApply');
     await page.waitForFunction(() => finState.documentNumber === 'LP-1');
     assert(new URLSearchParams(reads.at(-1)).get('documentNumber') === 'LP-1');
+    await page.waitForNetworkIdle({idleTime:150});
     await page.click('[data-fin-off="25"]');
     await page.waitForFunction(() => document.querySelector('#finBody').textContent.includes('LP-26'));
     await page.select('#finPageSize', '50'); await page.click('#finApply');
@@ -165,11 +206,76 @@ async function main() {
     rejectList = true; await page.click('#finApply');
     await page.waitForFunction(() => document.querySelector('#finBody').textContent.includes('Синтетическая ошибка загрузки'));
     rejectList = false; await page.click('#finApply'); await page.waitForSelector('#finBody .fin-row');
+    await page.click('[data-fin-op="1"]');
+    await page.waitForSelector('dialog [data-op="edit"]');
+    await page.click('dialog [data-op="edit"]');
+    await page.waitForFunction(() => document.getElementById('finPaymentAmount')?.value === '10.00');
+    await page.click('#finPaymentSave');
+    await page.waitForFunction(() => !document.querySelector('#finPaymentView'));
+    assert.equal(writes.find(w => w.path === '/api/finance/operations/1').body.revision,0);
+    await page.waitForNetworkIdle({idleTime:150});
+    await page.$eval('[data-fin-op="1"]',el=>el.click());
+    await page.waitForSelector('dialog [data-op="cancel"]');
+    await page.click('dialog [data-op="cancel"]');
+    await page.waitForFunction(() => !document.querySelector('dialog.fin-cashboxes-dialog[open]'));
+    assert.equal(writes.find(w => w.path === '/api/finance/operations/1/cancel').body.revision,0);
+    await page.setViewport({ width: 1637, height: 1000 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-skin','ivory'));
+    assert.equal(await page.$$eval('#mainNav [data-finance-tab]', items => items.length), 10);
+    await page.click('#mainNav [data-finance-tab="cashboxes"]');
+    await page.waitForSelector('[data-box-action="activity"][data-box-id="1"]');
+    assert.match(await page.$eval('#finWorkspacePanel',el=>el.textContent),/210,4/);
+    await page.click('[data-box-action="activity"][data-box-id="1"]');
+    await page.waitForSelector('.fin-cashboxes-chart');
+    await page.click('.fin-cashboxes-dialog header button');
+    await page.click('[data-box-action="transfer"]');
+    await page.waitForSelector('.fin-cashboxes-form');
+    await page.select('dialog [name="from"]','1');
+    await page.select('dialog [name="to"]','-2');
+    await page.type('dialog [name="amount"]','10.00');
+    await page.click('dialog.fin-cashboxes-dialog[open] button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('dialog.fin-cashboxes-dialog[open]'));
+    const transfer = writes.find(w => w.path === '/api/finance/transfers');
+    assert.equal(transfer.body.to,'-2');
+    assert.equal(transfer.body.amount,'10.00');
+    await page.waitForSelector('[data-box-action="defaults"]');
+    await page.click('[data-box-action="defaults"]');
+    await page.waitForSelector('dialog.fin-cashboxes-dialog[open] [name="sale_card_enabled"]');
+    await page.click('dialog.fin-cashboxes-dialog[open] [name="sale_card_enabled"]');
+    await page.click('dialog.fin-cashboxes-dialog[open] button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('dialog.fin-cashboxes-dialog[open]'));
+    assert.equal(writes.find(w=>w.path==='/api/finance/payment-defaults').body.sale.card.enabled,false);
+    await page.click('#mainNav [data-finance-tab="operations"]');
+    await page.waitForSelector('[data-fin-op="2"]',{ visible:true });
+    await page.click('[data-fin-op="2"]');
+    await page.waitForSelector('dialog.fin-cashboxes-dialog[open] [data-op="edit"]');
+    await page.click('dialog.fin-cashboxes-dialog[open] [data-op="edit"]');
+    await page.waitForSelector('dialog.fin-cashboxes-dialog[open] [name="from"]');
+    assert.equal(await page.$eval('dialog.fin-cashboxes-dialog[open] [name="from"]',el=>el.value),'1');
+    await page.select('dialog.fin-cashboxes-dialog[open] [name="from"]','-2');
+    await page.select('dialog.fin-cashboxes-dialog[open] [name="to"]','1');
+    await page.click('dialog.fin-cashboxes-dialog[open] button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('dialog.fin-cashboxes-dialog[open]'));
+    assert.equal(writes.find(w=>w.path==='/api/finance/operations/2').body.from,'-2');
+
+    role = 'admin_cashier';
+    employeeAccess = { granted:true,actions:['view','accounts'],restricted:true,accountRestricted:true,cashboxesWrite:true };
+    await page.reload({ waitUntil:'networkidle0' });
+    await page.waitForSelector('#finBody .fin-row');
+    assert.equal(await page.$eval('#finNewPayment',el=>getComputedStyle(el).display),'none');
+    assert.equal(await page.$eval('#finExport',el=>getComputedStyle(el).display),'none');
+    await page.click('#mainNav [data-finance-tab="cashboxes"]');
+    await page.waitForSelector('[data-box-action="activity"]');
+    assert.equal(await page.$('[data-box-action="new"]'),null);
+    employeeAccess = { granted:false,actions:[] };
+    await page.reload({ waitUntil:'networkidle0' });
+    assert.equal(await page.$eval('#mainNav .tn[data-p="finance"]',el=>el.style.display),'none');
+    assert.notEqual(await page.evaluate(()=>location.hash),'#finance');
     assert.deepEqual(errors, []);
-    console.log('PASS finance synthetic browser: filters, CSV download/applied filters, reference search >500, paging, desktop/mobile light/dark, payment, double submit, retry, cancel, list error recovery. Screenshots: /tmp/finance-{list,payment}-{1637,390}-{light,dark}.png');
+    console.log('PASS finance synthetic browser: filters, CSV download/applied filters, reference search >500, paging, desktop/mobile light/dark, payment, double submit, retry, cancel, list error recovery, operation edit/cancel, cashbox activity, transfer creation/editing, payment defaults and employee grants. Screenshots: /tmp/finance-{list,payment}-{1637,390}-{light,dark}.png');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
   }
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+main().catch(error => { console.error(error.stack || error.message); process.exitCode = 1; });

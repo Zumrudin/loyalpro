@@ -19,7 +19,9 @@ function apiAuthGuard(req, res, next) {
         (req.method === 'GET' && fullPath === '/api/records') ||
         (req.method === 'PATCH' && /^\/api\/clients\/[1-9]\d*\/paper-folder$/.test(fullPath))
       );
-      const allowed = cashierWorkday || prefixes.some(p => fullPath.startsWith(p));
+      // The finance router enforces each employee's salon-specific grants.
+      const financeRoute = fullPath === '/api/finance' || fullPath.startsWith('/api/finance/');
+      const allowed = cashierWorkday || financeRoute || prefixes.some(p => fullPath.startsWith(p));
       if (!allowed) return res.status(403).json({ error: 'Нет доступа' });
     }
     next();

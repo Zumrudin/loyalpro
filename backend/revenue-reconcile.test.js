@@ -5,7 +5,7 @@
 // до нас не дошли; прежняя сверка умела только удалять.
 
 const mockLog = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
-jest.mock('./db', () => ({ db: { any: jest.fn(), query: jest.fn() } }));
+jest.mock('./db', () => ({ db: { any: jest.fn(), query: jest.fn() }, withTransaction: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycGet: jest.fn() }));
 jest.mock('./services/revenue', () => ({
   ...jest.requireActual('./services/revenue'),
@@ -13,7 +13,7 @@ jest.mock('./services/revenue', () => ({
 }));
 jest.mock('./logger', () => ({ createLogger: () => mockLog }));
 
-const { db } = require('./db');
+const { db, withTransaction } = require('./db');
 const { ycGet } = require('./services/yclients');
 const revenue = require('./services/revenue');
 const { reconcileSalon } = require('./services/revenue-reconcile');
@@ -27,6 +27,8 @@ const op = (id, amount, extra = {}) => ({
 
 beforeEach(() => {
   jest.clearAllMocks();
+  db.query.mockResolvedValue({ rowCount: 1 });
+  withTransaction.mockImplementation(fn => fn({ query: db.query }));
   revenue.recordRevenueOperation.mockResolvedValue(true);
 });
 
@@ -137,7 +139,17 @@ describe('reconcileSalon: зависшие операции (прежнее по
     setup({ ours: [{ id: 7, yclients_operation_id: '100', category: 'deposit', amount: '671' }], yc: [] });
     const r = await reconcileSalon(SALON, '2026-10-26', '2026-10-26', { apply: true, rateMs: 0 });
     expect(r.deleted).toBe(1);
-    expect(db.query).toHaveBeenCalledWith(expect.stringMatching(/DELETE FROM revenue_operations WHERE id=\$1/), [7]);
+    expect(db.query).toHaveBeenCalledWith(expect.stringMatching(/DELETE FROM revenue_operations r WHERE r.id=\$1 AND r.salon_id=\$2/), [7,1]);
+    expect(db.query).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['finance-external:1']);
+    expect(db.any.mock.calls[0][0]).toContain('NOT EXISTS (SELECT 1 FROM finance_external_operations');
+  });
+  test('canonical ownership acquired after candidate selection prevents legacy deletion', async () => {
+    setup({ ours: [{ id: 7, yclients_operation_id: '100', category: 'deposit', amount: '671' }], yc: [] });
+    db.query.mockResolvedValue({ rowCount: 0 });
+    const r = await reconcileSalon(SALON, '2026-10-26', '2026-10-26', { apply: true, rateMs: 0 });
+    expect(r.deleted).toBe(0);
+    const deletion = db.query.mock.calls.find(([sql]) => sql.includes('DELETE FROM revenue_operations'));
+    expect(deletion[0]).toContain('x.salon_id=r.salon_id AND x.yclients_operation_id=r.yclients_operation_id');
   });
   test('YClients недоступен → день пропущен целиком: ни удалений, ни добавлений', async () => {
     db.any.mockResolvedValue([{ id: 7, yclients_operation_id: '100', category: 'services', amount: '1' }]);

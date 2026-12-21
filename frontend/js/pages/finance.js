@@ -8,7 +8,7 @@ const FIN_KIND = {
   visit_payment: 'Оплата визита', payment_reversal: 'Отмена оплаты', bonus_redemption: 'Списание бонусов',
   bonus_accrual: 'Начисление бонусов', bonus_adjustment: 'Корректировка бонусов', bonus_opening: 'Входящий остаток бонусов',
   goods_sale: 'Продажа товаров', certificate_sale: 'Продажа сертификата', abonement_sale: 'Продажа абонемента',
-  deposit: 'Депозит', other_income: 'Прочий приход', other_expense: 'Прочий расход',
+  deposit: 'Депозит', other_income: 'Прочий приход', other_expense: 'Прочий расход', manual_income: 'Ручной приход', manual_expense: 'Ручной расход',
 };
 const FIN_METHOD = { cash: 'Наличные', card: 'Карта', bonus: 'Бонусы', other: 'Другое' };
 const FIN_STATUS = {
@@ -20,7 +20,7 @@ const FIN_ORIGIN = { journal: 'Журнал', yclients: 'YClients', loyalpro: 'L
 const FIN_PAGE_SIZES = [25, 50, 100];
 
 
-const finState = { built: false, preset: 'month', from: '', to: '', kind: '', method: '', account: '', status: '', cancellation: 'active', clientSearch: '', q: '',
+const finState = { built: false, preset: 'recent-month', from: '', to: '', kind: '', method: '', account: '', status: '', cancellation: 'active', clientSearch: '', q: '',
   articleId: '', counterpartyId: '', staffId: '', documentNumber: '', goodId: '', serviceId: '', limit: 25,
   clientId: '', clientName: '', offset: 0, total: 0, req: 0, timer: null,
   optionsReq: 0, optionsTimer: null, disc: null, discOpen: false, discReq: 0 };
@@ -30,8 +30,23 @@ function finEsc(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 const finYmd = d => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(d);
+function finCan(action) {
+  if (typeof ME === 'undefined' || !ME) return false;
+  if (ME.role === 'owner') return true;
+  if (window.financeGrants?.actions) return window.financeGrants.actions.includes(action);
+  return ME.role === 'admin';
+}
 function finPresetRange(p, now = new Date()) {
   const to = finYmd(now);
+  if (p === 'last-month') {
+    const end = new Date(Date.parse(to.slice(0,8) + '01T12:00:00Z') - 86400000).toISOString().slice(0,10);
+    return { from:end.slice(0,8) + '01',to:end };
+  }
+  if (p === 'recent-month') {
+    const earlier = finPresetRange('last-month',now);
+    const day = Math.min(Number(to.slice(8)),Number(earlier.to.slice(8)));
+    return { from:earlier.from.slice(0,8) + String(day).padStart(2,'0'),to };
+  }
   if (p === 'today') return { from: to, to };
   if (p === 'week') {
     const start = new Date(to + 'T12:00:00Z');
@@ -62,27 +77,27 @@ function finBuild() {
     <div class="bc-head fin-head">
       <div><div class="fin-breadcrumb">Финансы</div><h1 class="bc-head-title">Финансовые операции</h1><div class="bc-head-sub" id="finRangeLbl"></div></div>
       <div class="fin-head-actions"><button class="btn btn-sec btn-sm" type="button" id="finExport">Скачать CSV</button>
-      <button class="btn btn-pri" type="button" id="finNewPayment">＋ Новый платёж</button></div>
+      <button class="btn btn-pri" type="button" id="finNewPayment">＋ Новый платёж</button><button class="btn btn-sec" type="button" id="finTransfer">Перевод</button></div>
     </div>
-    <details id="finEvotor" hidden><summary>Касса Эвотор</summary></details>
     <form class="fin-filter-form" id="finFilterForm">
       <div class="fin-filters">
-        <label class="fin-date"><span>С</span><input type="date" id="finFrom" required aria-label="С"></label>
-        <label class="fin-date"><span>По</span><input type="date" id="finTo" required aria-label="По"></label>
-        <select id="finMethod" aria-label="Вид платежа">${opt(FIN_METHOD, 'Все виды платежей')}</select>
+        <label class="fin-date"><span>С</span><input type="date" id="finFrom" aria-label="С"></label>
+        <label class="fin-date"><span>По</span><input type="date" id="finTo" aria-label="По"></label>
+        <select id="finFlow" aria-label="Вид платежа">${opt({income:'Доходы',expense:'Расходы',transfer:'Переводы'},'Все виды платежей')}</select>
         <select id="finCounterparty" aria-label="Контрагент"><option value="">Контрагент не выбран</option></select>
         <select id="finAccount" aria-label="Касса"><option value="">Выберите кассу</option></select>
         <select id="finArticle" aria-label="Статья платежа"><option value="">Статья платежа не выбрана</option></select>
         <select id="finEmployee" aria-label="Сотрудник"><option value="">Сотрудник не выбран</option></select>
         <select id="finStatus" aria-label="Статус"><option value="active">Не отменённые</option><option value="cancelled">Отменённые</option><option value="all">Все операции</option></select>
-        <input type="search" id="finQ" placeholder="Поиск клиента (имя или телефон)" maxlength="100" aria-label="Поиск клиента">
+        <div class="fin-client-filter"><input type="search" id="finQ" placeholder="Поиск клиента (имя или телефон)" maxlength="100" aria-label="Поиск клиента" autocomplete="off"><div id="finClientChoices" hidden></div></div>
         <input type="search" id="finDocument" placeholder="Поиск по номеру документа" maxlength="100" aria-label="Номер документа">
         <select id="finGoods" aria-label="Товары"><option value="">Выберите товары…</option></select>
         <select id="finService" aria-label="Услуги"><option value="">Выберите услуги…</option></select>
       </div>
       <div class="fin-filter-footer">
+        <button type="button" class="btn btn-sec" id="finLastMonth">Прошлый месяц</button>
         <label class="fin-page-size"><select id="finPageSize" aria-label="Платежей на странице">${FIN_PAGE_SIZES.map(n => `<option value="${n}">${n}</option>`).join('')}</select> платежей на странице</label>
-        <details class="fin-more"><summary>Дополнительные фильтры</summary><div><div class="fin-reference-search"><label for="finReferenceSearch">Поиск в справочниках</label><input type="search" id="finReferenceSearch" maxlength="100" placeholder="Сотрудники, товары, услуги, контрагенты"><span id="finReferenceNote" role="status"></span></div><select id="finKind" aria-label="Тип операции">${opt(FIN_KIND, 'Все типы операций, включая бонусы')}</select></div></details>
+        <details class="fin-more"><summary>Дополнительные фильтры</summary><div><div class="fin-reference-search"><label for="finReferenceSearch">Поиск в справочниках</label><input type="search" id="finReferenceSearch" maxlength="100" placeholder="Сотрудники, товары, услуги, контрагенты"><span id="finReferenceNote" role="status"></span></div><select id="finMethod" aria-label="Способ оплаты">${opt(FIN_METHOD,'Все способы оплаты')}</select><select id="finKind" aria-label="Тип операции">${opt(FIN_KIND, 'Все типы операций, включая бонусы')}</select></div></details>
         <button type="submit" class="btn btn-sec" id="finApply">Показать</button>
       </div>
     </form>
@@ -99,14 +114,14 @@ function finBuild() {
       <button class="btn btn-sec">Сохранить начальный остаток</button></form>
     <div class="fin-disc" id="finDisc" style="display:none"></div>`;
 
-  const evotorPanel = el.querySelector('#finEvotor');
-  if (typeof ME !== 'undefined' && ME?.role === 'owner') {
-    evotorPanel.hidden = false;
-    evotorPanel.addEventListener('toggle', () => {
-      if (evotorPanel.open && !evotorPanel.querySelector('form')) evotorPanel.append(finEvotorSettings());
-    });
-  }
-
+  window.financeWorkspaceNav?.(el);
+  el.querySelector('#finTransfer').addEventListener('click', () => window.finCashboxesTransfer?.());
+  el.querySelector('#finLastMonth').addEventListener('click', () => {
+    const range = finPresetRange('last-month');
+    el.querySelector('#finFrom').value = range.from;
+    el.querySelector('#finTo').value = range.to;
+    finReadFilters(true);
+  });
   el.querySelector('#finOpening').addEventListener('submit', async e => {
     e.preventDefault();
     const form = e.currentTarget;
@@ -126,10 +141,42 @@ function finBuild() {
     clearTimeout(finState.optionsTimer);
     finState.optionsTimer = setTimeout(() => finLoadFilterOptions(e.target.value.trim(), false), 250);
   });
+  el.querySelector('#finExport').hidden = !finCan('export');
+  el.querySelector('#finNewPayment').hidden = !finCan('manual');
+  el.querySelector('#finTransfer').hidden = !finCan('transfer');
+  const input = el.querySelector('#finQ');
+  const options = el.querySelector('#finClientChoices');
+  input.addEventListener('input', () => {
+    finState.draftClient = null;
+    clearTimeout(finState.clientTimer);
+    const q = input.value.trim(), request = (finState.clientSearchReq || 0) + 1;
+    finState.clientSearchReq = request;
+    options.hidden = true;
+    if (q.length < 2) return;
+    finState.clientTimer = setTimeout(async () => {
+      try {
+        const data = await api('GET','/api/finance/recipients?' + new URLSearchParams({ type:'client',q }));
+        if (finState.clientSearchReq !== request) return;
+        options.replaceChildren();
+        for (const row of data.rows.slice(0,10)) {
+          const button = document.createElement('button');
+          button.type = 'button'; button.textContent = row.name;
+          button.onclick = () => {
+            ++finState.clientSearchReq;
+            finState.draftClient = row;
+            input.value = row.name; options.hidden = true;
+          };
+          options.append(button);
+        }
+        options.hidden = !options.childElementCount;
+      } catch (_) { /* The journal still accepts a text search. */ }
+    },180);
+  });
+  input.addEventListener('keydown', event => { if (event.key === 'Escape') options.hidden = true; });
   el.querySelector('#finExport').addEventListener('click', finExport);
   el.querySelector('#finBody').addEventListener('click', finBodyClick);
   el.querySelector('#finChips').addEventListener('click', e => {
-    if (e.target.closest('[data-fin-clear-client]')) { finState.clientId = ''; finState.clientName = ''; finState.offset = 0; finFetch(); }
+    if (e.target.closest('[data-fin-clear-client]')) { finState.clientId = ''; finState.clientName = ''; finState.clientSearch = ''; finState.draftClient = null; el.querySelector('#finQ').value = ''; finState.offset = 0; finFetch(); }
   });
   el.querySelector('#finDisc').addEventListener('click', e => {
     if (e.target.closest('[data-fin-disc-toggle]')) { finState.discOpen = !finState.discOpen; finRenderDisc(); }
@@ -142,22 +189,27 @@ function finBuild() {
 }
 
 function finReadFilters(reset) {
-  const from = document.getElementById('finFrom').value, to = document.getElementById('finTo').value;
-  if (!from || !to) { notify('Укажите обе даты периода', 'err'); return; }
+  let from = document.getElementById('finFrom').value, to = document.getElementById('finTo').value;
+  document.getElementById('finClientChoices').hidden = true;
+  if (!from || !to) ({ from,to } = finPresetRange('recent-month'));
+  document.getElementById('finFrom').value = from;
+  document.getElementById('finTo').value = to;
   if (from > to) { notify('Начало периода позже конца', 'err'); return; }
   if ((Date.parse(to) - Date.parse(from)) / 864e5 + 1 > 366) { notify('Период не больше 366 дней', 'err'); return; }
   finState.from = from; finState.to = to;
-  const fields = { kind: 'finKind', method: 'finMethod', account: 'finAccount', cancellation: 'finStatus', clientSearch: 'finQ',
+  const fields = { flow:'finFlow', kind: 'finKind', method: 'finMethod', account: 'finAccount', cancellation: 'finStatus', clientSearch: 'finQ',
     articleId: 'finArticle', counterpartyId: 'finCounterparty', staffId: 'finEmployee', documentNumber: 'finDocument', goodId: 'finGoods', serviceId: 'finService' };
   for (const [key, id] of Object.entries(fields)) finState[key] = document.getElementById(id).value.trim();
   const limit = Number(document.getElementById('finPageSize').value);
   finState.limit = FIN_PAGE_SIZES.includes(limit) ? limit : 25;
+  finState.clientId = finState.draftClient ? String(finState.draftClient.id) : '';
+  finState.clientName = finState.draftClient?.name || '';
   if (reset) finState.offset = 0;
   finFetch();
 }
 function finQuery(extra) {
   const p = new URLSearchParams({ from: finState.from, to: finState.to });
-  for (const k of ['kind', 'method', 'account', 'status', 'q', 'clientId', 'clientSearch', 'cancellation', 'articleId', 'counterpartyId', 'staffId', 'documentNumber', 'goodId', 'serviceId']) if (finState[k]) p.set(k, finState[k]);
+  for (const k of ['flow', 'kind', 'method', 'account', 'status', 'q', 'clientId', 'clientSearch', 'cancellation', 'articleId', 'counterpartyId', 'staffId', 'documentNumber', 'goodId', 'serviceId']) if (finState[k] && (k !== 'clientSearch' || !finState.clientId)) p.set(k, finState[k]);
   for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
   return p;
 }
@@ -165,13 +217,12 @@ function finQuery(extra) {
 async function loadFinance() {
   if (!finState.built) finState.built = finBuild();
   if (!finState.built) return;
+  window.financeShowRoute?.(location.hash.split('/').slice(1).join('/'));
   if (!finState.from) { const r = finPresetRange(finState.preset === 'custom' ? 'month' : finState.preset); finState.from = r.from; finState.to = r.to; }
   document.getElementById('finFrom').value = finState.from;
   document.getElementById('finTo').value = finState.to;
-  finLoadAccounts();
-  finLoadFilterOptions();
-  finLoadDisc();
-  finFetch();
+  if (finCan('view') || finCan('export')) { finLoadAccounts(); finLoadFilterOptions(); }
+  if (finCan('view')) { finLoadDisc(); finFetch(); }
 }
 
 async function finLoadAccounts() {
@@ -197,7 +248,7 @@ async function finLoadFilterOptions(q = '', includeArticles = true) {
     el.innerHTML = first + selected + rows.map(row => `<option value="${finEsc(row[valueKey])}">${finEsc(row[labelKey])}</option>`).join('');
     el.value = current;
   };
-  const results = await Promise.allSettled([includeArticles ? api('GET', '/api/finance/references') : Promise.resolve(null), api('GET', '/api/finance/filter-options?' + new URLSearchParams({ q }))]);
+  const results = await Promise.allSettled([includeArticles ? api('GET', '/api/finance/references?includeArchived=1') : Promise.resolve(null), api('GET', '/api/finance/filter-options?' + new URLSearchParams({ q }))]);
   if (request !== finState.optionsReq) return;
   if (results[0].status === 'fulfilled' && results[0].value) fill('finArticle', results[0].value.articles, 'id', 'title');
   if (results[1].status === 'fulfilled') {
@@ -210,6 +261,7 @@ async function finLoadFilterOptions(q = '', includeArticles = true) {
 }
 
 async function finFetch() {
+  if (!finCan('view')) return;
   const my = ++finState.req;
   const body = document.getElementById('finBody');
   if (!body) return;
@@ -253,19 +305,16 @@ function finRenderRows(rows) {
       ? `<a href="#clients" class="fin-client" data-cid="${finEsc(r.clientId)}" data-cname="${finEsc(r.clientName || '')}"><strong>${finEsc(r.clientName || 'Без имени')}</strong></a><br><span class="fin-sub">${finEsc(r.clientPhone || '')}</span>`
       : '<span class="fin-sub">—</span>';
     const recipient = r.recipientName ? finEsc(r.recipientName) : client;
-    const dateLabel = `${finEsc(finRu(r.date))}<span class="fin-sub"> · ${finEsc(finTime(r.occurredAt))}</span>`;
-    const dateCell = ['goods_sale', 'certificate_sale', 'abonement_sale'].includes(r.kind)
-      ? `<button type="button" class="btn btn-sec btn-sm" data-fin-sale="${finEsc(r.id)}">${dateLabel}</button>`
-      : dateLabel;
-    const detail = `<details class="fin-operation-detail"><summary>${finEsc(FIN_STATUS_SHORT[r.status] || r.status)}</summary><p>${finEsc(FIN_KIND[r.kind] || r.kind)}</p><p>${finEsc(FIN_METHOD[r.method] || r.method || '—')} · ${finEsc(FIN_ORIGIN[r.origin] || r.origin)}</p></details>`;
+    const sale = ['goods_sale', 'certificate_sale', 'abonement_sale'].includes(r.kind);
+    const detail = `<details class="fin-operation-detail"><summary>${finEsc(FIN_STATUS_SHORT[r.status] || r.status)}</summary><p>${finEsc(r.transferId ? 'Перевод между кассами' : FIN_KIND[r.kind] || r.kind)}</p><p>${finEsc(FIN_METHOD[r.method] || r.method || '—')} · ${finEsc(FIN_ORIGIN[r.origin] || r.origin)}</p></details>`;
     const items = Array.isArray(r.items) && r.items.length ? r.items.map(i => finEsc(i.title || '—')).join('<br>')
       : r.kind === 'goods_sale' ? '<span class="fin-sub">Название товара недоступно</span>' : '—';
     const visitDate = r.visitAt ? new Date(r.visitAt) : null;
     const visitTime = visitDate && !isNaN(visitDate) ? `${finRu(finYmd(visitDate))} ${finTime(r.visitAt)}` : '';
     const balance = r.balanceComplete && r.balance != null ? `${Number(r.balance) < 0 ? '−' : ''}${finNum(r.balance)} ₽` : '<span class="fin-sub" title="Недостаточно данных для расчёта остатка кассы">Нет данных</span>';
     return `<tr class="fin-row fin-s-${finEsc(r.status)}">
-      <td class="fin-card-title" style="white-space:nowrap">${dateCell}</td>
-      <td data-label="№ док-та">${finEsc(r.documentNumber || '—')}</td>
+      <td class="fin-card-title" style="white-space:nowrap"><button type="button" class="btn btn-sec btn-sm" ${sale ? 'data-fin-sale' : 'data-fin-op'}="${finEsc(r.id)}">${finEsc(finRu(r.date))}<span class="fin-sub"> · ${finEsc(finTime(r.occurredAt))}</span></button></td>
+      <td data-label="№ док-та">${sale ? `<button type="button" class="btn btn-sec btn-sm" data-fin-op="${finEsc(r.id)}">${finEsc(r.documentNumber || r.id)}</button>` : finEsc(r.documentNumber || '—')}</td>
       <td data-label="Получатель/Плательщик">${recipient}</td>
       <td data-label="Назначение">${finEsc(r.articleTitle || r.title || FIN_KIND[r.kind] || r.kind)}${detail}</td>
       <td data-label="Касса">${finEsc(r.accountTitle || '—')}</td>
@@ -296,10 +345,20 @@ function finRenderChips() {
 function finBodyClick(e) {
   const sale = e.target.closest('[data-fin-sale]');
   if (sale) { stockSaleViewOperation(sale.dataset.finSale); return; }
+  const operation = e.target.closest('[data-fin-op]');
+  if (operation) { window.finOperationOpen?.(operation.dataset.finOp); return; }
   const v = e.target.closest('.fin-visit');
   if (v) { e.preventDefault(); finOpenVisit(Number(v.dataset.rec)); return; }
   const c = e.target.closest('.fin-client');
-  if (c) { e.preventDefault(); finState.clientId = c.dataset.cid; finState.clientName = c.dataset.cname || ''; finState.offset = 0; finFetch(); }
+  if (c) {
+    e.preventDefault();
+    finState.clientId = c.dataset.cid;
+    finState.clientName = c.dataset.cname || '';
+    finState.draftClient = { id:finState.clientId,name:finState.clientName };
+    document.getElementById('finQ').value = finState.clientName;
+    finState.offset = 0;
+    finFetch();
+  }
 }
 // Журнал сам не читает хвост адреса, поэтому открываем раздел, а карточку визита — его же функцией jrOpen,
 // когда журнал загрузился. Нет jrOpen — остаёмся в разделе «Журнал записи».

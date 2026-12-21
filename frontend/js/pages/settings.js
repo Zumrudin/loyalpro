@@ -538,3 +538,39 @@ document.addEventListener('click', e => {
   const modal = document.getElementById('staff-profile-modal');
   if (modal && e.target === modal) closeStaffModal();
 });
+
+async function finAccessSettings(host) {
+  const panel = document.createElement('div');
+  host.replaceChildren(panel);
+  panel.textContent = 'Загрузка прав…';
+  let data;
+  try {
+    data = await api('GET','/api/finance/permissions');
+  } catch (error) {
+    panel.textContent = error.message || 'Не удалось загрузить права';
+    return;
+  }
+  if (!panel.isConnected || ME?.role !== 'owner') return;
+  const {rows,actions} = data;
+  const labels = {view:'Просмотр',export:'Выгрузка','branch-opening':'Входящий остаток',manual:'Создание платежей',edit:'Изменение',cancel:'Отмена',transfer:'Переводы',accounts:'Кассы',directory:'Справочники',reports:'Отчёты',receipts:'Нефискальные чеки',refund:'Возвраты',import:'Импорт',kkm:'Операции ККМ'};
+  panel.replaceChildren();
+  for (const row of rows) {
+    const form = document.createElement('form');
+    form.innerHTML = '<h3></h3>' + actions.map(action => '<label><input type="checkbox" name="grant" value="'+finEsc(action)+'"> '+finEsc(labels[action]||action)+'</label> ').join('') +
+      '<p><label>Доступные кассы (ID через запятую, пусто — все) <input name="accounts"></label></p><label>Глубина истории в днях (пусто — вся) <input name="days" type="number" min="1" max="36500"></label> <button class="btn btn-sec">Сохранить</button>';
+    form.querySelector('h3').textContent = row.name + ' · ' + (NAV_ROLE_LBL[row.role] || row.role || '');
+    for (const el of form.querySelectorAll('[name=grant]')) el.checked = (row.policy?.actions || (row.role === 'admin' ? actions : [])).includes(el.value);
+    form.elements.accounts.value = row.policy?.accounts?.join(', ') || '';
+    form.elements.days.value = row.policy?.historyDays || '';
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const grants = [...form.querySelectorAll('[name=grant]:checked')].map(el=>el.value);
+      try {
+        await api('PUT','/api/finance/permissions/'+encodeURIComponent(row.id),{actions:grants,accounts:form.elements.accounts.value.trim()?form.elements.accounts.value.split(',').map(v=>v.trim()):null,historyDays:form.elements.days.value||null});
+        notify('Права сохранены');
+      } catch(error){notify(error.message,'err');}
+    };
+    panel.append(form);
+  }
+  if (!rows.length) panel.append('В филиале нет сотрудников, которым можно назначить права.');
+}

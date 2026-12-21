@@ -41,7 +41,7 @@ describe('access', () => {
       expect((await call('GET', url, { user: { role, salonId: 3 } })).status).toBe(403);
     }
     expect(db.any).not.toHaveBeenCalled();
-    expect(db.oneOrNone).not.toHaveBeenCalled();
+    for (const [sql] of db.oneOrNone.mock.calls) expect(sql).toContain('finance_user_permissions');
   });
   test.each(['owner', 'admin'])('allows %s', async role => {
     expect((await call('GET', '/operations', { user: { role, salonId: 3 } })).status).toBe(200);
@@ -60,6 +60,7 @@ describe('salon scoping', () => {
       expect(c[1]).not.toContain('99');
     }
     expect(db.any.mock.calls[0][0]).toMatch(/c\.salon_id=f\.salon_id/);
+    expect(db.any.mock.calls[0][0]).toMatch(/u\.salon_id=f\.salon_id/);
   });
   test('export is scoped the same way', async () => {
     await call('GET', '/operations/export.csv', { user: { role: 'admin', salonId: 8 }, query: { from: '2026-11-01', to: '2026-11-12' } });
@@ -122,6 +123,11 @@ describe('validation', () => {
     await bad({ limit: '0' });
     await bad({ offset: '-1' });
     await bad({ q: 'x'.repeat(101) });
+    for (const key of ['counterpartyId', 'staffId', 'goodId', 'serviceId']) await bad({ [key]: '-1' });
+    await bad({ articleId: 'missing' });
+    await bad({ cancellation: 'missing' });
+    await bad({ clientSearch: 'x'.repeat(101) });
+    await bad({ documentNumber: ['LP-1'] });
   });
   test('comma lists of valid values are accepted and passed as arrays', async () => {
     const res = await call('GET', '/operations', { query: { kind: 'visit_payment,deposit', status: 'queued,sending', clientId: '12' } });
@@ -135,6 +141,22 @@ describe('validation', () => {
 });
 
 describe('where builder', () => {
+  test('new filters use parameters and EXISTS without multiplying result rows', () => {
+    const { where, params } = buildWhere(3, parseFilters({ documentNumber: 'LP-50%_', articleId: 'salary',
+      counterpartyId: '8', staffId: '9', goodId: '10', serviceId: '11', cancellation: 'active', clientSearch: 'Synthetic' }));
+    expect(params).toEqual(expect.arrayContaining(['%LP-50\\%\\_%', 'salary', 'Зарплата персонала', 8, 9, 10, '11', '%Synthetic%']));
+    expect(where).toContain("f.status<>'cancelled'");
+    expect(where).toContain('d.counterparty_id=');
+    expect(where).toContain('st.id=');
+    expect(where).toContain('EXISTS (SELECT 1 FROM (');
+    expect(where).toContain('EXISTS (SELECT 1 FROM jsonb_array_elements(');
+    expect(where).not.toContain('Synthetic');
+  });
+  test('legacy income kinds match the shared article when no explicit article was recorded', () => {
+    const { params } = buildWhere(3, parseFilters({ articleId: 'services' }));
+    expect(params).toContain('Оказание услуг');
+    expect(params).toContainEqual(['visit_payment']);
+  });
   test('user input only reaches SQL through parameters', () => {
     const f = parseFilters({ from: '2026-11-01', to: '2026-11-12', q: "x'; DROP TABLE clients;--", account: "a' OR 1=1" });
     const { where, params } = buildWhere(3, f);
@@ -153,7 +175,51 @@ describe('where builder', () => {
   });
 });
 
+describe('extended operation DTO', () => {
+  test('returns manual document identity, recipient and explicit unknown balance', () => {
+    const r = router._test.mapRow({ ...ROW, document_number: 'LP-7', article_code: 'salary',
+      recipient_type: 'staff', recipient_id: 5, recipient_name: 'Synthetic staff', staff_id: 5,
+      items: [{ type: 'service', id: '12', title: 'Synthetic service' }] });
+    expect(r).toMatchObject({ documentNumber: 'LP-7', articleId: 'salary', articleTitle: 'Зарплата персонала',
+      recipientType: 'staff', recipientId: 5, recipientName: 'Synthetic staff', staffId: 5, balance: null, balanceComplete: false,
+      items: [{ type: 'service', id: 12, title: 'Synthetic service' }] });
+  });
+  test('related data is tenant scoped and lines are aggregated outside the main FROM', () => {
+    const sql = router._test.ROW_SQL;
+    for (const alias of ['d', 'rev', 'sd', 'r', 'st']) expect(sql).toContain(`${alias}.salon_id=f.salon_id`);
+    expect(sql).toContain('jsonb_agg');
+    expect(sql).toContain('sm.salon_id=f.salon_id');
+    expect(sql).toContain('gt.salon_id=f.salon_id');
+  });
+});
+
+describe('filter dictionaries', () => {
+  test('bounded results disclose truncation and searches are tenant scoped', async () => {
+    const rows = Array.from({ length: 501 }, (_, i) => ({ id: String(i + 1), name: 'Synthetic' }));
+    db.any.mockResolvedValue(rows);
+    const res = await call('GET', '/filter-options', { query: { q: '50%_', salonId: '99' } });
+    expect(res.status).toBe(200);
+    expect(res.body.staff).toHaveLength(500);
+    expect(res.body.truncated).toEqual({ staff: true, goods: true, services: true, counterparties: true });
+    for (const [sql, params] of db.any.mock.calls) {
+      expect(sql).toContain('salon_id=$1');
+      expect(params).toEqual([3, '%50\\%\\_%']);
+    }
+  });
+  test('dictionary requires the same owner/admin role', async () => {
+    expect((await call('GET', '/filter-options', { user: { role: 'admin_cashier', salonId: 3 } })).status).toBe(403);
+    expect(db.any).not.toHaveBeenCalled();
+  });
+});
+
 describe('csv export', () => {
+  test('refuses an export exceeding the limit instead of silently truncating', async () => {
+    db.oneOrNone.mockResolvedValueOnce({ ...SUMMARY, total: 20001 });
+    const res = await call('GET', '/operations/export.csv');
+    expect(res.status).toBe(422);
+    expect(res.body).toMatchObject({ code: 'export_limit', limit: 20000, total: 20001 });
+    expect(res.text).toBeUndefined();
+  });
   test('utf-8 with BOM, ; separator, attachment', async () => {
     const res = await call('GET', '/operations/export.csv', { query: { from: '2026-11-01', to: '2026-11-12' } });
     expect(res.status).toBe(200);
@@ -169,10 +235,29 @@ describe('csv export', () => {
   test('cells cannot start a spreadsheet formula, quotes and separators are escaped', () => {
     expect(csvCell('=HYPERLINK("x")')).toBe(`"'=HYPERLINK(""x"")"`);
     expect(csvCell('@cmd')).toBe("'@cmd");
+    expect(csvCell('  =1+1')).toBe("'  =1+1");
+    expect(csvCell('\n=1+1')).toBe('"\'\n=1+1"');
     expect(csvCell('+79990000000')).toBe('+79990000000');
     expect(csvCell('a;b')).toBe('"a;b"');
     expect(csvCell(null)).toBe('');
     expect(toCsv([{ date: '2026-11-12', kind: 'deposit', amount: 5, status: 'confirmed', origin: 'yclients', clientName: '=1+1' }])).toContain("'=1+1");
+  });
+});
+
+describe('account identity', () => {
+  test('same title does not merge different account IDs or invent an ID for historical titles', async () => {
+    require('./services/journal/reference-cache').getReference.mockResolvedValueOnce([
+      { id: 1, title: 'Касса' }, { id: 2, title: 'Касса' },
+    ]);
+    db.any.mockResolvedValueOnce([
+      { account_id: 1, account_title: 'Старое название' },
+      { account_id: null, account_title: 'Касса' },
+    ]);
+    const res = await call('GET', '/accounts');
+    expect(res.body.accounts).toEqual([
+      { id: 1, title: 'Касса' }, { id: 2, title: 'Касса' }, { id: null, title: 'Касса' },
+    ]);
+    expect(db.any.mock.calls[0][1]).toEqual([3]);
   });
 });
 
@@ -217,4 +302,11 @@ describe('bonus-discrepancies', () => {
     bonusLedger.discrepancies.mockRejectedValueOnce(new Error('boom'));
     expect((await call('GET', '/bonus-discrepancies')).status).toBe(500);
   });
+});
+
+test('external expense kind is accepted and exported with a Russian label', () => {
+  expect(parseFilters({ kind: 'other_expense' }).kind).toEqual(['other_expense']);
+  const csv = toCsv([{ date: '2026-11-27', kind: 'other_expense', method: 'cash', amount: -50,
+    status: 'confirmed', origin: 'yclients', documentNumber: '9901', recipientName: 'Synthetic supplier', articleTitle: 'Закупка материалов' }]);
+  expect(csv).toContain('Прочий расход'); expect(csv).toContain('Synthetic supplier'); expect(csv).toContain('-50');
 });

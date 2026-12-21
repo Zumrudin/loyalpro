@@ -43,11 +43,11 @@ async function stockSaleViewOperation(id) {
   body.textContent = 'Загрузка продажи…';
   modal.showModal();
   try {
-    const { lines } = await api('GET', '/api/finance/operations/' + encodeURIComponent(id) + '/sale');
+    const { lines } = await api('GET', '/api/finance/operations/' + encodeURIComponent(id) + '?sale=1');
     if (!modal.open || request !== _stockSale.request) return;
     if (!lines?.length) {
-      body.textContent = 'Состав продажи недоступен.';
-      return;
+      stockSaleClose();
+      return finOperationOpen(id);
     }
     body.innerHTML = `<header class="stock-sale-head"><h3>Продажа товара</h3></header>
       <table class="stock-table"><thead><tr><th>Товар</th><th>Количество</th><th>Сумма</th></tr></thead>
@@ -64,13 +64,16 @@ async function stockSaleOpen(opts = {}) {
   if (_stockSale.busy) return;
   const request = ++_stockSale.request;
   try {
-    const [dict, data, settings] = await Promise.all([stockEnsureDictionaries(), stockApi('/goods?active=1'), stockApi('/settings')]);
+    const [dict, data, settings, payMethods] = await Promise.all([
+      stockEnsureDictionaries(),stockApi('/goods?active=1'),stockApi('/settings'),stockApi('/sales/payment-methods'),
+    ]);
     if (request !== _stockSale.request) return;
-    Object.assign(_stockSale, { uncertain: false, goods: data.goods, lines: [], clientId: opts.clientId || null, client: null, clientQuery: opts.phone || '', recordId: opts.recordId || null, staffYcId: opts.staffYcId || null, requestId: stockSaleUuid(), clientResults: [], clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1 });
+    Object.assign(_stockSale, { payMethods, uncertain: false, goods: data.goods, lines: [], clientId: opts.clientId || null, client: null, clientQuery: opts.phone || '', recordId: opts.recordId || null, staffYcId: opts.staffYcId || null, requestId: stockSaleUuid(), clientResults: [], clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1 });
     _stockSale.readOnly = false;
     stockEl('stockSaleActions').style.display = '';
     stockEl('stockSaleBody').innerHTML = stockSaleFormHtml(dict, settings);
     stockEl('stockSaleError').textContent = '';
+    stockGiftChanged();
     stockEl('stockSaleSave').disabled = false;
     stockEl('stockSaleSaveUnpaid').disabled = false;
     stockEl('stockSaleModal').showModal();
@@ -182,9 +185,12 @@ async function stockSaleSelectClient(index) {
 }
 function stockGiftChanged() {
   const gift = stockEl('stockSaleGift').checked;
-  for (const id of ['stockSaleCash', 'stockSaleCard']) {
-    stockEl(id).disabled = gift;
-    if (gift) stockEl(id).value = 0;
+  for (const [method,id] of [['cash','stockSaleCash'],['card','stockSaleCard']]) {
+    const field = stockEl(id);
+    const unavailable = _stockSale.payMethods?.[method] === false;
+    field.disabled = gift || unavailable;
+    field.title = unavailable ? 'Способ оплаты отключён' : '';
+    if (field.disabled) field.value = 0;
   }
   if (gift) {
     _stockSale.lines = stockReadLines('stockSale').map((l) => ({ ...l, discount: 100 }));

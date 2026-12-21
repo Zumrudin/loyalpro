@@ -100,6 +100,7 @@
     s96: function (event) { navStg('sync-logs',this) },
     s97: function (event) { navStg('template',this) },
     s98: function (event) { navStg('staff-profiles',this) },
+    accessRights: function () { navStg('access-rights', this) },
     s99: function (event) { navStg('app-settings',this) },
     s100: function (event) { navStg('portfolio',this) },
     s101: function (event) { saveAgentModel() },

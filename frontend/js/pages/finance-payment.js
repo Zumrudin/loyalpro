@@ -25,25 +25,26 @@ function finPaymentLock() {
   const save = finPaymentEl('finPaymentSave');
   if (save) { save.disabled = s.busy || !s.references; save.textContent = s.busy ? 'Сохранение…' : s.pending ? 'Повторить сохранение' : 'Сохранить'; }
 }
-async function finPaymentOpen() {
-  if (typeof ME === 'undefined' || !ME || !['owner', 'admin'].includes(ME.role)) return;
+async function finPaymentOpen(edit = null) {
+  if (typeof finCan === 'function' ? !finCan(edit ? 'edit' : 'manual') : typeof ME === 'undefined' || !ME || !['owner', 'admin'].includes(ME.role)) return;
   const s = finPaymentState;
   if (s.open) return;
   const page = finPaymentEl('page-finance');
   if (!page) return;
   s.open = true; s.dirty = false; s.busy = false; s.references = null; s.recipient = null; s.pending = null;
+  s.edit = edit;
   s.key = crypto.randomUUID();
   const generation = ++s.generation;
   s.hidden = Array.from(page.children).map(el => ({ el, hidden: el.hidden, display: el.style.display }));
   s.hidden.forEach(({ el }) => { el.hidden = true; el.style.display = 'none'; });
-  const now = finPaymentMoscow();
+  const now = finPaymentMoscow(edit ? new Date(edit.occurredAt) : new Date());
   const options = (n, unit, current) => Array.from({ length: n }, (_, i) => {
     const v = String(i).padStart(2, '0');
     return `<option value="${v}"${v === current ? ' selected' : ''}>${i} ${unit}</option>`;
   }).join('');
   const view = document.createElement('section'); view.id = 'finPaymentView'; view.className = 'fin-payment';
   view.innerHTML = `<div class="fin-payment-crumb"><button type="button" id="finPaymentBack">Финансы</button><span>/</span><span>Финансовые операции</span></div>
-    <h2>Новый платёж</h2><form id="finPaymentForm" class="fin-payment-form">
+    <h2>${edit ? 'Изменить платёж' : 'Новый платёж'}</h2><form id="finPaymentForm" class="fin-payment-form">
     <div id="finPaymentError" class="fin-payment-error" role="alert"></div>
     <fieldset id="finPaymentFields" disabled>
     <div class="fin-payment-row"><label for="finPaymentDate">Дата и время</label><div class="fin-payment-date">
@@ -52,7 +53,7 @@ async function finPaymentOpen() {
     <div class="fin-payment-row"><label for="finPaymentArticle">Статья платежа</label><select id="finPaymentArticle" required><option value="">Загрузка…</option></select></div>
     <div class="fin-payment-row"><label for="finPaymentAccount">Касса</label><div><select id="finPaymentAccount" required><option value="">Выберите кассу</option></select><p class="fin-payment-help">Остаток кассы не подтверждён.</p></div></div>
     <div class="fin-payment-row"><span class="fin-payment-label" id="finPaymentTypeLabel">Получатель / плательщик</span><div class="fin-payment-types" role="group" aria-labelledby="finPaymentTypeLabel">
-    ${[['counterparty', 'Контрагент'], ['client', 'Клиент'], ['staff', 'Сотрудник']].map(([v, title], i) => `<label><input type="radio" name="finPaymentRecipientType" value="${v}"${i === 0 ? ' checked' : ''}>${title}</label>`).join('')}</div></div>
+    ${[['counterparty', 'Контрагент'], ['client', 'Клиент'], ['staff', 'Сотрудник']].map(([v, title], i) => `<label><input type="radio" name="finPaymentRecipientType" value="${v}"${v === (edit?.recipientType || 'counterparty') ? ' checked' : ''}>${title}</label>`).join('')}</div></div>
     <div class="fin-payment-row"><label id="finPaymentRecipientLabel" for="finPaymentRecipient">Контрагент</label><div><input type="search" id="finPaymentRecipient" autocomplete="off" maxlength="100" placeholder="Поиск по имени" required aria-describedby="finPaymentRecipientHelp">
     <p id="finPaymentRecipientHelp" class="fin-payment-help">Выберите получателя из результатов поиска.</p><div id="finPaymentResults" class="fin-payment-results" aria-live="polite"></div>
     <button type="button" class="btn btn-sec btn-sm" id="finPaymentNewCounterparty" hidden>Новый контрагент</button></div></div>
@@ -78,9 +79,29 @@ async function finPaymentOpen() {
   try {
     const refs = await api('GET', '/api/finance/references');
     if (!s.open || s.generation !== generation) return;
+    if (edit?.articleId && !refs.articles.some(article => article.id === edit.articleId)) {
+      refs.articles.push({ id:edit.articleId,title:edit.articleTitle || edit.articleId });
+    }
     s.references = refs;
     finPaymentEl('finPaymentArticle').innerHTML = '<option value="">Выберите статью платежа</option>' + refs.articles.map(a => `<option value="${finEsc(a.id)}">${finEsc(a.title)}</option>`).join('');
     finPaymentEl('finPaymentAccount').innerHTML = '<option value="">Выберите кассу</option>' + refs.accounts.map(a => `<option value="${finEsc(a.id)}">${finEsc(a.title)}</option>`).join('');
+    if (edit) {
+      finPaymentEl('finPaymentArticle').value = edit.articleId || '';
+      finPaymentEl('finPaymentAccount').value = edit.accountId ?? '';
+      finPaymentEl('finPaymentAmount').value = Math.abs(edit.amount).toFixed(2);
+      finPaymentEl('finPaymentComment').value = edit.comment || '';
+      s.recipient = edit.recipientId == null ? null : { id: edit.recipientId, name: edit.recipientName };
+      finPaymentEl('finPaymentRecipient').value = edit.recipientName || '';
+      finPaymentEl('finPaymentRecipientLabel').textContent = { counterparty: 'Контрагент', client: 'Клиент', staff: 'Сотрудник' }[finPaymentType()];
+    }
+    const showBalance = () => {
+      const account = refs.accounts.find(a => String(a.id) === finPaymentEl('finPaymentAccount').value);
+      const help = finPaymentEl('finPaymentAccount').nextElementSibling;
+      if (account && account.balance != null) help.textContent = 'Остаток кассы ' + finCashboxesMoney(account.balance);
+      else help.textContent = 'Остаток кассы не подтверждён.';
+    };
+    finPaymentEl('finPaymentAccount').addEventListener('change',showBalance);
+    showBalance();
     finPaymentLock(); finPaymentEl('finPaymentArticle').focus();
   } catch (e) { if (s.open && s.generation === generation) finPaymentError(e.message || 'Не удалось загрузить справочники. Вернитесь к списку и откройте форму снова.'); }
 }
@@ -103,7 +124,8 @@ async function finPaymentSearch() {
     if (!s.open || generation !== s.generation || request !== s.search) return;
     const list = finPaymentEl('finPaymentResults'); list.replaceChildren();
     finPaymentEl('finPaymentRecipientHelp').textContent = data.rows.length ? 'Выберите получателя из результатов поиска.' : 'Ничего не найдено.';
-    finPaymentEl('finPaymentNewCounterparty').hidden = type !== 'counterparty' || !q || data.rows.length > 0;
+    finPaymentEl('finPaymentNewCounterparty').hidden = type !== 'counterparty' || !q || data.rows.length > 0 ||
+      (typeof finCan === 'function' && !finCan('directory'));
     for (const row of data.rows) {
       const button = document.createElement('button'); button.type = 'button'; button.textContent = row.name;
       button.addEventListener('click', () => { s.recipient = row; s.dirty = true; ++s.search; finPaymentEl('finPaymentRecipient').value = row.name; list.replaceChildren(); finPaymentEl('finPaymentNewCounterparty').hidden = true; finPaymentEl('finPaymentRecipientHelp').textContent = 'Получатель выбран.'; });
@@ -139,7 +161,7 @@ function finPaymentPayload() {
   const occurredAt = `${date}T${hour}:${minute}:00+03:00`;
   const parsed = new Date(occurredAt);
   if (Number.isNaN(parsed.getTime()) || finPaymentMoscow(parsed).date !== date) throw new Error('Укажите корректную дату');
-  return { idempotencyKey: s.key, articleId, accountId, recipientType: finPaymentType(), recipientId: s.recipient.id,
+  return { idempotencyKey: s.key, ...(s.edit ? { revision: s.edit.revision } : {}), articleId, accountId, recipientType: finPaymentType(), recipientId: s.recipient.id,
     occurredAt, amount: finPaymentAmount(finPaymentEl('finPaymentAmount').value), comment: finPaymentEl('finPaymentComment').value.trim() };
 }
 async function finPaymentSubmit(event) {
@@ -150,15 +172,16 @@ async function finPaymentSubmit(event) {
   try { payload = s.pending || finPaymentPayload(); } catch (e) { finPaymentError(e.message); return; }
   s.busy = true; s.pending = payload; s.dirty = true; finPaymentError(''); finPaymentLock();
   try {
-    const result = await api('POST', '/api/finance/operations', payload);
+    const editing = s.edit;
+    const result = await api(editing ? 'PATCH' : 'POST', '/api/finance/operations' + (editing ? '/' + editing.id : ''), payload);
     s.busy = false; s.pending = null; s.dirty = false;
     finPaymentClose();
-    notify('Платёж сохранён' + (result?.documentNumber ? ': ' + result.documentNumber : ''), 'ok');
+    notify(editing ? 'Платёж изменён' : 'Платёж сохранён' + (result?.documentNumber ? ': ' + result.documentNumber : ''), 'ok');
     if (typeof finFetch === 'function') finFetch();
   } catch (e) {
     s.busy = false;
     // Explicit rejection permits corrections. Network/5xx may have committed: retry the exact document.
-    if (e.status >= 400 && e.status < 500 && ![408, 409].includes(e.status)) s.pending = null;
+    if (e.status >= 400 && e.status < 500 && (s.edit ? e.status !== 408 : ![408, 409].includes(e.status))) s.pending = null;
     finPaymentError(s.pending ? 'Результат сохранения не подтверждён. Повторите сохранение: повторный платёж не создастся. ' + (e.message || '') : e.message);
     finPaymentLock();
   }
@@ -174,7 +197,7 @@ function finPaymentClose() {
   clearTimeout(s.timer); ++s.generation; ++s.search;
   finPaymentEl('finPaymentView')?.remove();
   s.hidden.forEach(({ el, hidden, display }) => { el.hidden = hidden; el.style.display = display; }); s.hidden = [];
-  s.open = false; s.dirty = false; s.pending = null; s.recipient = null; s.references = null; s.key = null;
+  s.open = false; s.dirty = false; s.pending = null; s.recipient = null; s.references = null; s.key = null; s.edit = null;
 }
 function finPaymentBack() { if (finPaymentCanLeave()) finPaymentClose(); }
 function finPaymentBeforeNavigate() {

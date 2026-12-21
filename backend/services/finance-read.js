@@ -3,6 +3,7 @@
 // One row per ledger operation. Related line items are aggregated, never joined
 // into the outer result, so filters and totals cannot multiply a payment.
 const DOCUMENT_SQL = `CASE WHEN d.id IS NOT NULL THEN 'LP-'||d.id::text
+  WHEN f.transfer_id IS NOT NULL THEN 'TR-'||f.transfer_id::text
   WHEN f.yclients_operation_id IS NOT NULL THEN f.yclients_operation_id::text
   WHEN x.yclients_operation_id IS NOT NULL THEN x.yclients_operation_id::text
   WHEN f.stock_document_id IS NOT NULL THEN 'ST-'||f.stock_document_id::text
@@ -60,7 +61,7 @@ const FROM_SQL = `FROM finance_operations f
     ELSE st.yclients_staff_id::text=COALESCE(x.payload->'master'->>'id',sd.master_staff_yc_id::text,rev.sold_by_yc_staff_id::text,
       rec.raw_payload->>'staff_id',rec.raw_payload->'staff'->>'id',rec.staff->>'id') END`;
 // A finance payment can refer to one YClients line of a multi-item sale.
-function saleLinesSql() {
+function saleLinesSql(scope) {
   return `WITH sale AS (
     SELECT f.salon_id, sd.id AS local_id, gt.document_id AS external_id, gt.yclients_txn_id AS line_id
     FROM finance_operations f
@@ -70,7 +71,7 @@ function saleLinesSql() {
     LEFT JOIN goods_transactions gt ON gt.salon_id=f.salon_id AND f.stock_document_id IS NULL
       AND ${SOLD_TYPE_SQL}='goods_transaction' AND gt.yclients_txn_id=CASE
         WHEN ${SOLD_ID_SQL} ~ '^[1-9][0-9]{0,17}$' THEN (${SOLD_ID_SQL})::bigint END
-    WHERE f.salon_id=$1 AND f.id=$2 AND f.kind IN ('goods_sale','certificate_sale','abonement_sale')
+    WHERE f.salon_id=$1 AND f.id=$2 AND ${scope} AND f.kind IN ('goods_sale','certificate_sale','abonement_sale')
   )
   SELECT m.id, g.title, abs(m.qty) AS quantity, abs(m.cost) AS amount FROM sale
     JOIN stock_movements m ON m.salon_id=sale.salon_id AND m.document_id=sale.local_id AND m.deleted_at IS NULL
@@ -86,12 +87,14 @@ const SUPPLIER_NAME_SQL = `CASE WHEN f.amount<0 THEN COALESCE(NULLIF(x.payload->
 const STAFF_RECIPIENT_SQL = `f.client_id IS NULL AND x.payload->'client'->>'id' IS NULL AND x.payload->'master'->>'id' IS NOT NULL`;
 const EXTRA_SELECT = `${DOCUMENT_SQL} AS document_number, d.article_code,
   COALESCE(${ARTICLE_SOURCE_SQL},f.title) AS article_title,
-  COALESCE(d.recipient_type,CASE WHEN c.id IS NOT NULL THEN 'client'
+  COALESCE(d.recipient_type,CASE WHEN f.acquiring_counterparty_id IS NOT NULL THEN 'counterparty'
+    WHEN c.id IS NOT NULL THEN 'client'
     WHEN ${SUPPLIER_NAME_SQL} IS NOT NULL THEN 'counterparty'
     WHEN ${STAFF_RECIPIENT_SQL} AND st.id IS NOT NULL THEN 'staff' END) AS recipient_type,
-  COALESCE(d.counterparty_id,d.client_id,d.staff_member_id,c.id,
+  COALESCE(d.counterparty_id,f.acquiring_counterparty_id,d.client_id,d.staff_member_id,c.id,
     CASE WHEN ${SUPPLIER_NAME_SQL} IS NULL AND ${STAFF_RECIPIENT_SQL} THEN st.id END) AS recipient_id,
-  COALESCE(d.recipient_name,c.name,${SUPPLIER_NAME_SQL},CASE WHEN ${STAFF_RECIPIENT_SQL} THEN st.name END) AS recipient_name,
+  COALESCE(d.recipient_name,CASE WHEN f.acquiring_counterparty_id IS NOT NULL THEN f.comment END,
+    c.name,${SUPPLIER_NAME_SQL},CASE WHEN ${STAFF_RECIPIENT_SQL} THEN st.name END) AS recipient_name,
   st.id AS staff_id, st.name AS staff_name, rec.visit_datetime AS visit_at,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('type','service','id',s->>'id','title',s->>'title'))
     FROM jsonb_array_elements(${SERVICES_SQL}) s),'[]'::jsonb) ||
@@ -104,7 +107,7 @@ function branchBalanceSql(salon, until, lastId) {
   const purchase = "m.stock_document_id IS NOT NULL AND m.kind='manual_expense' AND m.origin='loyalpro' AND m.status='cancelled'";
   return `(SELECT o.amount + COALESCE((
     SELECT SUM(m.amount) FROM finance_operations m
-    WHERE m.salon_id=o.salon_id AND m.method IN ('cash','card','other')
+    WHERE m.salon_id=o.salon_id AND m.transfer_id IS NULL AND m.method IN ('cash','card','other')
       AND (m.status='confirmed' OR (${purchase}))
       AND m.occurred_at>=o.starts_at AND (m.occurred_at,m.id)<=(${until},${lastId})
   ),0) - COALESCE((
@@ -114,4 +117,19 @@ function branchBalanceSql(salon, until, lastId) {
       AND (GREATEST(m.updated_at,m.occurred_at),m.id)<=(${until},${lastId})
   ),0) FROM finance_branch_openings o WHERE o.salon_id=${salon} AND o.starts_at<=${until})`;
 }
-module.exports = { saleLinesSql, branchBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };
+// Account totals are independent of list filters and use exact account identity.
+function accountBalanceSql(salon, account, until, lastId) {
+  const purchase = "m.stock_document_id IS NOT NULL AND m.kind='manual_expense' AND m.origin='loyalpro' AND m.status='cancelled'";
+  return `(SELECT b.opening_amount + COALESCE((
+    SELECT SUM(m.amount) FROM finance_operations m
+    WHERE m.salon_id=b.salon_id AND m.account_id=b.account_id AND m.method IN ('cash','card','other')
+      AND (m.status='confirmed' OR (${purchase}))
+      AND m.occurred_at>=b.starts_at AND (m.occurred_at,m.id)<=(${until},${lastId})
+  ),0) - COALESCE((
+    SELECT SUM(m.amount) FROM finance_operations m
+    WHERE m.salon_id=b.salon_id AND m.account_id=b.account_id AND ${purchase}
+      AND GREATEST(m.updated_at,m.occurred_at)>=b.starts_at
+      AND (GREATEST(m.updated_at,m.occurred_at),m.id)<=(${until},${lastId})
+  ),0) FROM finance_cashboxes b WHERE b.salon_id=${salon} AND b.account_id=${account} AND b.starts_at<=${until})`;
+}
+module.exports = { saleLinesSql, branchBalanceSql, accountBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };

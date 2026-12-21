@@ -10,6 +10,12 @@ let _navLoadPromise = null;
 // Клик по пункту меню — всегда «в начало раздела»: hash перезаписывается РОВНО
 // ключом страницы, без хвоста (открытый диалог чата закрывается).
 function nav(el) {
+  if (el.dataset.financeTab) {
+    if (el.style.display === 'none') return;
+    closeMenu();
+    location.hash = 'finance/' + el.dataset.financeTab;
+    return;
+  }
   if (el.dataset.p === 'stock' && el.dataset.stockTab) {
     if (!_navAllowed('stock') || (el.dataset.stockTab === 'settings' && ME?.role !== 'owner')) return;
     closeMenu();
@@ -44,7 +50,7 @@ function _navPageTitle() {
   const t = document.getElementById('pgTitle');
   if (!t) return;
   const act = document.querySelector('#mainNav .tn.active');
-  t.textContent = act?.dataset.stg || act?.dataset.stockTab ? act.textContent.trim()
+  t.textContent = act?.dataset.stg || act?.dataset.stockTab || act?.dataset.financeTab ? act.textContent.trim()
     : (NAV_PAGE_TITLES[_navPage] || act?.textContent.trim() || '');
   const e = document.getElementById('pgEyebrow');
   const role = (typeof ME !== 'undefined' && ME) ? (NAV_ROLE_LBL[ME.role] || '') : '';
@@ -124,9 +130,9 @@ function _navAllowed(p) {
 // Переход на страницу по ключу (без привязки к пункту меню) — позволяет открывать
 // под-страницы, у которых нет своего .tn (напр. генератор справки внутри «Справок»).
 function navTo(p, opts) {
-  if (p !== 'stock' && typeof stockResetLabels === 'function') stockResetLabels();
   opts = opts || {};
   if (typeof finPaymentBeforeNavigate === 'function' && !finPaymentBeforeNavigate(p)) return false;
+  if (p !== 'stock' && typeof stockResetLabels === 'function') stockResetLabels();
   _navRevision++;
   _navLoadPromise = null;
   if (typeof vdStop === 'function') vdStop();
@@ -186,13 +192,31 @@ function navTo(p, opts) {
 }
 
 // ── ROLE-BASED NAV ──
+async function refreshFinanceAccess() {
+  window.financeGrants = null;
+  if (!ME || ME.role === 'owner') return;
+  try {
+    const access = await api('GET','/api/finance/access');
+    if (typeof access?.granted === 'boolean') window.financeGrants = access;
+  }
+  catch (_) { /* Existing role defaults remain available. */ }
+}
 function applyRoleNav(role) {
+  const rightsItem = document.querySelector('.stg-item[data-sec="access-rights"]');
+  if (rightsItem) rightsItem.style.display = role === 'owner' ? '' : 'none';
+  if (role !== 'owner') {
+    document.getElementById('settingsFinancePermissions')?.replaceChildren();
+    if (rightsItem?.classList.contains('active')) navStg('loyalty-levels', document.querySelector('.stg-item[data-sec="loyalty-levels"]'));
+  }
   if (typeof stockResetLabels === 'function') stockResetLabels();
   // покрываем оба набора пунктов: десктопное меню (#mainNav) и мобильный drawer (#mnavList)
   const navItems = document.querySelectorAll('#mainNav .tn, #mnavList .tn');
   navItems.forEach(item => {
     const roles = (item.dataset.roles || '').split(',').map(r => r.trim());
-    item.style.display = roles.includes(role) ? '' : 'none';
+    const allowed = item.dataset.p === 'finance' && window.financeGrants != null
+      ? window.financeGrants.granted === true : roles.includes(role);
+    const visible = allowed && (!item.dataset.financeTab || financeMenuVisible(item.dataset.financeTab));
+    item.style.display = visible ? '' : 'none';
     item.classList.remove('active');
   });
   // Группа без доступных роли пунктов прячется целиком; заголовок секции —
@@ -262,6 +286,7 @@ document.addEventListener('click', async event => {
 
 // ── SETTINGS SIDEBAR NAV ──
 function navStg(id, el) {
+  if (id === 'access-rights' && ME?.role !== 'owner') return;
   document.querySelectorAll('.stg-item').forEach(e => e.classList.remove('active'));
   if (el) el.classList.add('active');
   document.querySelectorAll('.stg-section').forEach(e => e.classList.remove('active'));
@@ -271,6 +296,7 @@ function navStg(id, el) {
   if (id === 'loyalty-birthday') loadBdList();
   if (id === 'sync-logs') loadSyncLogs();
   if (id === 'app-settings') loadAppSettings();
+  if (id === 'access-rights') finAccessSettings(document.getElementById('settingsFinancePermissions'));
   if (id === 'staff-profiles') loadStaffProfiles();
   if (id === 'agent-model') loadAgentModel();
   if (id === 'messengers') {
@@ -309,6 +335,7 @@ async function launchApp() {
   });
   checkAgentModelNotice();
 
+  await refreshFinanceAccess();
   const startPage = applyRoleNav(ME.role);
   if (typeof sidebarInit === 'function') sidebarInit();
   if (typeof sideCalendarInit === 'function') sideCalendarInit();
@@ -356,6 +383,7 @@ window.addEventListener('hashchange', () => {
     // Тот же раздел — сменился только хвост. Хвост есть у чата, дашборда и «Документов».
     if (page === 'dashboard' && typeof dashboardOnHashArg === 'function') dashboardOnHashArg(arg);
     if (page === 'chat' && typeof chatOnHashArg === 'function') chatOnHashArg(arg);
+    if (page === 'finance' && typeof financeShowRoute === 'function' && finPaymentBeforeNavigate()) financeShowRoute(arg);
     if (page === 'stock' && typeof stockOnHashArg === 'function') stockOnHashArg(arg);
     if (page === 'edocs' && typeof edocsOnHashArg === 'function') edocsOnHashArg(arg);
     return;

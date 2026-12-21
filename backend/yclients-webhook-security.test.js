@@ -96,7 +96,7 @@ test('valid secret receives fast ACK and only then reaches processing', async ()
   expect(response.status).toBe(200);
   expect(response.body).toEqual({ ok: true });
   expect(mockOne).toHaveBeenCalledTimes(1);
-  expect(mockGetSettings).toHaveBeenCalledWith(9);
+  expect(mockGetSettings).not.toHaveBeenCalled();
   const output = JSON.stringify(Object.values(log).flatMap(fn => fn.mock.calls));
   expect(output).not.toContain(secret);
 });

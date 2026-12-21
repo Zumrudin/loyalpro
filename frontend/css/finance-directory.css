@@ -1,0 +1,98 @@
+.fin-directory-tools,
+.fin-directory-actions,
+.fin-directory-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fin-directory-tools,
+.fin-directory-pager {
+  margin-block: 14px;
+}
+.fin-directory-tools input[type="search"] {
+  width: min(100%, 300px);
+}
+.fin-directory-tools input[type="checkbox"] {
+  width: auto;
+}
+
+.fin-directory .fin-directory-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.fin-directory-table th,
+.fin-directory-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--bd);
+  overflow-wrap: anywhere;
+}
+
+.fin-directory-dialog {
+  box-sizing: border-box;
+  width: min(94vw, 600px);
+  max-height: 90dvh;
+  overflow-y: auto;
+  padding: 20px;
+  color: var(--t1);
+  background: var(--bg2, Canvas);
+  border: 1px solid var(--bd);
+  border-radius: 12px;
+}
+
+.fin-directory-dialog::backdrop {
+  background: rgba(0, 0, 0, .45);
+}
+
+.fin-directory-form-fields {
+  display: grid;
+  gap: 10px;
+  margin-block: 12px;
+}
+
+.fin-directory-form-fields p {
+  margin: 0;
+}
+
+.fin-directory-field {
+  display: grid;
+  gap: 4px;
+}
+
+.fin-directory-field input,
+.fin-directory-field textarea,
+.fin-directory-field select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.fin-directory-dialog [data-error] {
+  color: var(--danger);
+}
+
+@media (max-width: 700px) {
+  .fin-directory-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .fin-directory-table tr,
+  .fin-directory-table td {
+    display: block;
+  }
+
+  .fin-directory-table td[data-label]::before {
+    content: attr(data-label) " ";
+    color: var(--t2);
+  }
+
+  .fin-directory-table td:first-child {
+    font-weight: 600;
+  }
+}

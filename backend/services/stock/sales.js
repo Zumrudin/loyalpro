@@ -4,6 +4,15 @@ const { db } = require('../../db');
 const store = require('./store');
 const ledger = require('./ledger');
 const m = require('./model');
+const { saleAccount } = require('../finance-payment-defaults');
+async function paymentAccount(q,salonId,method) {
+  try { return await saleAccount(salonId,method,q); }
+  catch (error) {
+    if (error.status && error.code) m.fail(error.message,error.status,error.code);
+    throw error;
+  }
+}
+
 const { transaction } = require('./documents');
 const finOps = require('../finance-ops');
 const appointmentGoods = require('./appointment-goods');
@@ -122,7 +131,7 @@ async function create(salonId, userId, body) {
     await ledger.postDocument(q, salonId, { ...input, ...doc }, lines);
     const payments = [];
     for (const p of b.payments || []) payments.push(await finOps.recordStockSalePayment(q, {
-      salonId, stockDocumentId: doc.id, opId: crypto.randomUUID(), method: p.method, amount: m.kop(p.amount) / 100,
+      salonId, stockDocumentId: doc.id, opId: crypto.randomUUID(), method: p.method, amount: m.kop(p.amount) / 100, account: await paymentAccount(q,salonId,p.method),
       clientId: client.id, ycClientId: client.yclients_client_id ?? null, occurredAt: normalized.docDate, userId }));
     const summary = await store.salePaymentSummary(q, salonId, doc.id, normalized.totalCost, doc.status);
     return { ...doc, lines, payments, warnings: result.warnings, ...summary };
@@ -160,7 +169,7 @@ async function addPayment(salonId, userId, documentId, body) {
     const now = (await q('SELECT NOW() AS now')).rows[0]?.now;
     const financeKind = await appointmentGoods.saleKindForDocument(q, salonId, doc.id);
     const payment = await finOps.recordStockSalePayment(q, {
-      salonId, stockDocumentId: doc.id, opId: paymentId, method: b.method, amount: amountKop / 100,
+      salonId, stockDocumentId: doc.id, opId: paymentId, method: b.method, amount: amountKop / 100, account: await paymentAccount(q,salonId,b.method),
       clientId: doc.client_id ?? null, ycClientId: doc.yclients_client_id ?? null, occurredAt: now, userId, kind: financeKind,
     });
     const summary = await store.salePaymentSummary(q, salonId, doc.id, doc.total_cost, doc.status);

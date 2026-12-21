@@ -107,6 +107,9 @@ async function runMigrations(client) {
   await client.query(SERVICE_STAFF_ASSIGNMENTS_DDL);
   await client.query(FINANCE_MANUAL_DDL);
   await client.query(FINANCE_EXTERNAL_DDL);
+  await client.query(FINANCE_CASHBOX_DDL);
+  await client.query(FINANCE_SETTINGS_DDL);
+  await client.query(FINANCE_EXCHANGE_DDL);
   await client.query(PAYROLL_ABONEMENT_DDL);
   await client.query(SERVICE_CATEGORY_PHOTOS_DDL);
 
@@ -2360,6 +2363,7 @@ async function runMigrations(client) {
   for (const ddl of STOCK_DDL) await client.query(ddl).catch(() => {});
   await client.query(STOCK_RECEIPT_DDL);
   await client.query(STOCK_TENANT_INTEGRITY_DDL);
+  await client.query(FINANCE_REFUND_DDL);
   // Inline journal goods: additive tables only. Codes are globally unique by
   // normalized_code, while every read/write remains tenant scoped by salon_id.
   for (const ddl of APPOINTMENT_GOODS_DDL) await client.query(ddl);
@@ -3636,6 +3640,18 @@ CREATE TABLE IF NOT EXISTS finance_counterparties (
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  UNIQUE(salon_id,id), UNIQUE(salon_id,name)
 );
+ALTER TABLE finance_counterparties ADD COLUMN IF NOT EXISTS profile JSONB NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS finance_payment_articles (
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ code TEXT NOT NULL,
+ title VARCHAR(200) NOT NULL CHECK(length(trim(title))>0),
+ direction TEXT NOT NULL CHECK(direction IN ('income','expense')),
+ comment TEXT NOT NULL DEFAULT '',
+ is_active BOOLEAN NOT NULL DEFAULT TRUE,
+ PRIMARY KEY(salon_id,code)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS finance_payment_articles_title_uq
+ ON finance_payment_articles(salon_id, lower(title), direction);
 CREATE TABLE IF NOT EXISTS finance_manual_documents (
  id BIGSERIAL PRIMARY KEY,
  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
@@ -3791,3 +3807,306 @@ CREATE INDEX IF NOT EXISTS payroll_abonement_usage_check_idx
   ON payroll_abonement_usage (salon_id, record_id, document_id);
 `;
 module.exports.PAYROLL_ABONEMENT_DDL = PAYROLL_ABONEMENT_DDL;
+
+const FINANCE_CASHBOX_DDL = `
+CREATE SEQUENCE IF NOT EXISTS finance_local_cashbox_ids AS BIGINT MAXVALUE 999999999999999;
+CREATE TABLE IF NOT EXISTS finance_cashboxes (
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ account_id BIGINT NOT NULL CHECK(account_id<>0),
+ title VARCHAR(200) NOT NULL,
+ method TEXT NOT NULL CHECK(method IN ('cash','card','other')),
+ is_active BOOLEAN NOT NULL DEFAULT TRUE,
+ sort_order INTEGER NOT NULL DEFAULT 0,
+ starts_at TIMESTAMPTZ,
+ opening_amount NUMERIC(16,2),
+ PRIMARY KEY(salon_id,account_id),
+ CHECK((starts_at IS NULL)=(opening_amount IS NULL))
+);
+CREATE TABLE IF NOT EXISTS finance_payment_defaults (
+ salon_id INTEGER PRIMARY KEY REFERENCES salons(id) ON DELETE CASCADE,
+ settings JSONB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS finance_transfers (
+ id BIGSERIAL PRIMARY KEY,
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ idempotency_key UUID NOT NULL,
+ request_hash CHAR(64) NOT NULL,
+ from_account_id BIGINT NOT NULL,
+ to_account_id BIGINT NOT NULL,
+ user_id INTEGER NOT NULL,
+ UNIQUE(salon_id,id), UNIQUE(salon_id,idempotency_key),
+ FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id),
+ CHECK(from_account_id<>to_account_id)
+);
+CREATE TABLE IF NOT EXISTS finance_operation_changes (
+ id BIGSERIAL PRIMARY KEY,
+ salon_id INTEGER NOT NULL,
+ operation_id BIGINT NOT NULL,
+ user_id INTEGER NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('edit','cancel')),
+ previous JSONB NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id)
+);
+CREATE INDEX IF NOT EXISTS finance_operation_changes_history ON finance_operation_changes(salon_id,operation_id,id);
+ALTER TABLE finance_operations ADD COLUMN IF NOT EXISTS transfer_id BIGINT;
+ALTER TABLE finance_operations ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX IF NOT EXISTS finance_ops_transfer_pair ON finance_operations(salon_id,transfer_id,account_id) WHERE transfer_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS finance_ops_cashbox_time ON finance_operations(salon_id,account_id,occurred_at,id) WHERE account_id IS NOT NULL;
+ALTER TABLE finance_cashboxes ADD COLUMN IF NOT EXISTS acquiring_percent NUMERIC(7,4) NOT NULL DEFAULT 0 CHECK(acquiring_percent BETWEEN 0 AND 100);
+ALTER TABLE finance_cashboxes ADD COLUMN IF NOT EXISTS acquiring_bank VARCHAR(200) NOT NULL DEFAULT '';
+ALTER TABLE finance_cashboxes ADD COLUMN IF NOT EXISTS acquiring_counterparty_id BIGINT;
+ALTER TABLE finance_operations ADD COLUMN IF NOT EXISTS acquiring_source_id BIGINT;
+ALTER TABLE finance_operations ADD COLUMN IF NOT EXISTS acquiring_counterparty_id BIGINT;
+CREATE INDEX IF NOT EXISTS finance_ops_acquiring_counterparty_idx
+ ON finance_operations(salon_id,acquiring_counterparty_id) WHERE acquiring_counterparty_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS finance_ops_salon_id_uq ON finance_operations(salon_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS finance_ops_acquiring_source_uq ON finance_operations(salon_id,acquiring_source_id) WHERE acquiring_source_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS finance_acquiring_snapshots (
+ salon_id INTEGER NOT NULL,
+ source_id BIGINT NOT NULL,
+ account_id BIGINT NOT NULL CHECK(account_id<>0),
+ percent NUMERIC(7,4) NOT NULL CHECK(percent BETWEEN 0 AND 100),
+ bank VARCHAR(200) NOT NULL DEFAULT '',
+ PRIMARY KEY(salon_id,source_id,account_id),
+ FOREIGN KEY(salon_id,source_id) REFERENCES finance_operations(salon_id,id) ON DELETE CASCADE
+);
+ALTER TABLE finance_acquiring_snapshots ADD COLUMN IF NOT EXISTS counterparty_id BIGINT;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_cashboxes'::regclass AND conname='finance_cashbox_bank_tenant_fk') THEN
+   ALTER TABLE finance_cashboxes ADD CONSTRAINT finance_cashbox_bank_tenant_fk
+     FOREIGN KEY(salon_id,acquiring_counterparty_id) REFERENCES finance_counterparties(salon_id,id) NOT VALID;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_acquiring_snapshots'::regclass AND conname='finance_acquiring_snapshot_bank_fk') THEN
+   ALTER TABLE finance_acquiring_snapshots ADD CONSTRAINT finance_acquiring_snapshot_bank_fk
+     FOREIGN KEY(salon_id,counterparty_id) REFERENCES finance_counterparties(salon_id,id) NOT VALID;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_operations'::regclass AND conname='finance_acquiring_fee_bank_fk') THEN
+   ALTER TABLE finance_operations ADD CONSTRAINT finance_acquiring_fee_bank_fk
+     FOREIGN KEY(salon_id,acquiring_counterparty_id) REFERENCES finance_counterparties(salon_id,id) NOT VALID;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_operations'::regclass AND conname='finance_ops_acquiring_tenant_fk') THEN
+   ALTER TABLE finance_operations ADD CONSTRAINT finance_ops_acquiring_tenant_fk
+     FOREIGN KEY(salon_id,acquiring_source_id) REFERENCES finance_operations(salon_id,id) NOT VALID;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_operation_changes'::regclass AND conname='finance_operation_changes_tenant_fk') THEN
+   ALTER TABLE finance_operation_changes ADD CONSTRAINT finance_operation_changes_tenant_fk
+    FOREIGN KEY(salon_id,operation_id) REFERENCES finance_operations(salon_id,id) NOT VALID;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_operations'::regclass AND conname='finance_ops_transfer_tenant_fk') THEN
+   ALTER TABLE finance_operations ADD CONSTRAINT finance_ops_transfer_tenant_fk
+    FOREIGN KEY(salon_id,transfer_id) REFERENCES finance_transfers(salon_id,id) NOT VALID;
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='finance_manual_documents'::regclass AND conname='finance_manual_cashbox_signed_check') THEN
+   ALTER TABLE finance_manual_documents
+    DROP CONSTRAINT IF EXISTS finance_manual_documents_account_id_check,
+    ADD CONSTRAINT finance_manual_cashbox_signed_check CHECK(account_id<>0) NOT VALID;
+ END IF;
+END $$;
+`;
+module.exports.FINANCE_CASHBOX_DDL = FINANCE_CASHBOX_DDL;
+
+const FINANCE_SETTINGS_DDL = `
+CREATE TABLE IF NOT EXISTS finance_fiscal_commands (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL, command_id UUID NOT NULL, action TEXT NOT NULL,
+  request_hash CHAR(64) NOT NULL, device_hash CHAR(64) NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('submitting','unknown','completed','failed')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(salon_id,command_id),
+  FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id)
+);
+ALTER TABLE finance_fiscal_commands ADD COLUMN IF NOT EXISTS document_id BIGINT;
+ALTER TABLE finance_fiscal_commands ADD COLUMN IF NOT EXISTS reviewed_by INTEGER;
+ALTER TABLE finance_fiscal_commands ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+ALTER TABLE finance_fiscal_commands ADD COLUMN IF NOT EXISTS review_reference VARCHAR(120);
+CREATE UNIQUE INDEX IF NOT EXISTS finance_fiscal_document ON finance_fiscal_commands(salon_id,action,document_id) WHERE document_id IS NOT NULL AND state<>'failed';
+CREATE UNIQUE INDEX IF NOT EXISTS finance_fiscal_pending ON finance_fiscal_commands(salon_id,device_hash)
+ WHERE state IN ('submitting','unknown');
+CREATE TABLE IF NOT EXISTS finance_user_permissions (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL, policy JSONB NOT NULL,
+  PRIMARY KEY(salon_id,user_id),
+  FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS finance_receipt_settings (
+  salon_id INTEGER PRIMARY KEY REFERENCES salons(id) ON DELETE CASCADE,
+  settings JSONB NOT NULL
+);`;
+module.exports.FINANCE_SETTINGS_DDL = FINANCE_SETTINGS_DDL;
+
+const FINANCE_EXCHANGE_DDL = `
+CREATE TABLE IF NOT EXISTS finance_exchange_files (
+  id BIGSERIAL PRIMARY KEY,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  FOREIGN KEY (salon_id,user_id) REFERENCES users(salon_id,id),
+  direction TEXT NOT NULL CHECK (direction IN ('import', 'export')),
+  kind TEXT NOT NULL DEFAULT 'operations' CHECK (kind IN ('operations', 'template')),
+  filename TEXT NOT NULL CHECK (char_length(filename) BETWEEN 1 AND 200),
+  mime_type TEXT NOT NULL CHECK (char_length(mime_type) BETWEEN 1 AND 150),
+  size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+  sha256 CHAR(64) NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  status TEXT NOT NULL CHECK (status IN ('previewed', 'committed', 'exported', 'failed', 'expired')),
+  idempotency_key UUID,
+  request_hash CHAR(64) CHECK (request_hash IS NULL OR request_hash ~ '^[0-9a-f]{64}$'),
+  filters JSONB NOT NULL DEFAULT '{}'::jsonb,
+  row_count INTEGER NOT NULL DEFAULT 0 CHECK (row_count >= 0),
+  ok_count INTEGER NOT NULL DEFAULT 0 CHECK (ok_count >= 0),
+  duplicate_count INTEGER NOT NULL DEFAULT 0 CHECK (duplicate_count >= 0),
+  error_count INTEGER NOT NULL DEFAULT 0 CHECK (error_count >= 0),
+  preview_rows JSONB,
+  result JSONB,
+  content BYTEA,
+  error_message TEXT CHECK (error_message IS NULL OR char_length(error_message) <= 2000),
+  expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  committed_at TIMESTAMPTZ,
+  deleted_at TIMESTAMPTZ,
+  CHECK (direction <> 'import' OR status NOT IN ('previewed', 'committed') OR expires_at IS NOT NULL),
+  CHECK (jsonb_typeof(preview_rows) IS NULL OR jsonb_typeof(preview_rows) = 'array'),
+  UNIQUE (id, salon_id)
+);
+
+ALTER TABLE finance_exchange_files ADD COLUMN IF NOT EXISTS email_state TEXT;
+CREATE INDEX IF NOT EXISTS finance_exchange_files_author_idx
+  ON finance_exchange_files (salon_id, user_id, created_at DESC, id DESC)
+  WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS finance_exchange_files_preview_expiry_idx
+  ON finance_exchange_files (expires_at)
+  WHERE status = 'previewed';
+
+CREATE TABLE IF NOT EXISTS finance_exchange_imports (
+  id BIGSERIAL PRIMARY KEY,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL,
+  FOREIGN KEY (salon_id,user_id) REFERENCES users(salon_id,id),
+  file_id BIGINT NOT NULL,
+  idempotency_key UUID NOT NULL,
+  request_hash CHAR(64) NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
+  total_rows INTEGER NOT NULL CHECK (total_rows >= 0),
+  created_count INTEGER NOT NULL CHECK (created_count >= 0),
+  skipped_count INTEGER NOT NULL CHECK (skipped_count >= 0),
+  result JSONB NOT NULL CHECK (jsonb_typeof(result) = 'object'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (salon_id, idempotency_key),
+  UNIQUE (file_id),
+  UNIQUE (id, salon_id),
+  FOREIGN KEY (file_id, salon_id)
+    REFERENCES finance_exchange_files (id, salon_id)
+);
+
+CREATE INDEX IF NOT EXISTS finance_exchange_imports_author_idx
+  ON finance_exchange_imports (salon_id, user_id, created_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS finance_exchange_rows (
+  id BIGSERIAL PRIMARY KEY,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  import_id BIGINT NOT NULL,
+  file_id BIGINT NOT NULL,
+  row_number INTEGER NOT NULL CHECK (row_number >= 2),
+  external_key TEXT CHECK (external_key IS NULL OR char_length(external_key) BETWEEN 1 AND 200),
+  row_hash CHAR(64) NOT NULL CHECK (row_hash ~ '^[0-9a-f]{64}$'),
+  manual_document_id BIGINT NOT NULL,
+  operation_id BIGINT NOT NULL,
+  amount NUMERIC(14, 2) NOT NULL CHECK (amount > 0),
+  occurred_at TIMESTAMPTZ NOT NULL,
+  payload JSONB NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (import_id, row_number),
+  UNIQUE (salon_id, row_hash),
+  FOREIGN KEY (import_id, salon_id)
+    REFERENCES finance_exchange_imports (id, salon_id),
+  FOREIGN KEY (file_id, salon_id)
+    REFERENCES finance_exchange_files (id, salon_id)
+);
+
+CREATE INDEX IF NOT EXISTS finance_exchange_rows_external_key_idx
+  ON finance_exchange_rows (salon_id, external_key)
+  WHERE external_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS finance_exchange_rows_operation_idx
+  ON finance_exchange_rows (salon_id, operation_id);
+
+CREATE INDEX IF NOT EXISTS finance_exchange_rows_document_idx
+  ON finance_exchange_rows (salon_id, manual_document_id);
+`;
+module.exports.FINANCE_EXCHANGE_DDL = FINANCE_EXCHANGE_DDL;
+
+const FINANCE_REFUND_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS stock_documents_salon_id_uq ON stock_documents(salon_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS stock_movements_salon_id_uq ON stock_movements(salon_id,id);
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_documents'::regclass AND conname='stock_documents_kind_with_return') THEN
+   ALTER TABLE stock_documents DROP CONSTRAINT IF EXISTS stock_documents_kind_check,
+     ADD CONSTRAINT stock_documents_kind_with_return CHECK(kind IN ('receipt','writeoff','sale','move','inventory','consumable','opening','return')) NOT VALID;
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS finance_refunds (
+ id BIGSERIAL PRIMARY KEY,
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ source_id BIGINT NOT NULL,
+ operation_id BIGINT NOT NULL,
+ source_document_id BIGINT,
+ return_document_id BIGINT,
+ request_key UUID NOT NULL,
+ request_hash TEXT NOT NULL,
+ amount NUMERIC(14,2) NOT NULL CHECK(amount>0),
+ UNIQUE(salon_id,id), UNIQUE(salon_id,request_key), UNIQUE(salon_id,operation_id),
+ FOREIGN KEY(salon_id,source_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,operation_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,source_document_id) REFERENCES stock_documents(salon_id,id),
+ FOREIGN KEY(salon_id,return_document_id) REFERENCES stock_documents(salon_id,id),
+ CHECK((source_document_id IS NULL)=(return_document_id IS NULL)),
+ CHECK(source_id<>operation_id)
+);
+CREATE INDEX IF NOT EXISTS finance_refunds_source_idx ON finance_refunds(salon_id,source_id,id);
+CREATE INDEX IF NOT EXISTS finance_refunds_stock_idx ON finance_refunds(salon_id,source_document_id) WHERE source_document_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS finance_refund_lines (
+ salon_id INTEGER NOT NULL,
+ refund_id BIGINT NOT NULL,
+ movement_id BIGINT NOT NULL,
+ qty NUMERIC(14,4) NOT NULL CHECK(qty>0),
+ PRIMARY KEY(salon_id,refund_id,movement_id),
+ FOREIGN KEY(salon_id,refund_id) REFERENCES finance_refunds(salon_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(salon_id,movement_id) REFERENCES stock_movements(salon_id,id)
+);
+CREATE TABLE IF NOT EXISTS finance_external_refund_requests (
+ id BIGSERIAL PRIMARY KEY,
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ source_id BIGINT NOT NULL,
+ reversal_id BIGINT,
+ request_key UUID NOT NULL,
+ amount NUMERIC(14,2) NOT NULL CHECK(amount>0),
+ reason VARCHAR(500) NOT NULL,
+ opened_by INTEGER NOT NULL,
+ verified_by INTEGER,
+ voucher_before NUMERIC(14,4),
+ voucher_remaining NUMERIC(14,4),
+ voucher_unit TEXT CHECK(voucher_unit IN ('money','sessions')),
+ evidence VARCHAR(500),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ verified_at TIMESTAMPTZ,
+ UNIQUE(salon_id,request_key), UNIQUE(salon_id,reversal_id),
+ FOREIGN KEY(salon_id,source_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,reversal_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,opened_by) REFERENCES users(salon_id,id),
+ FOREIGN KEY(salon_id,verified_by) REFERENCES users(salon_id,id),
+ CHECK(source_id IS DISTINCT FROM reversal_id),
+ CHECK(voucher_remaining IS NULL OR (voucher_remaining>=0 AND voucher_before>=voucher_remaining))
+);
+CREATE INDEX IF NOT EXISTS finance_external_refund_source_idx ON finance_external_refund_requests(salon_id,source_id,id);
+ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS closed_by INTEGER;
+ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS prior_verifications JSONB NOT NULL DEFAULT '[]';
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_external_refund_requests'::regclass
+   AND conname='finance_external_refund_closed_actor_fk') THEN
+   ALTER TABLE finance_external_refund_requests ADD CONSTRAINT finance_external_refund_closed_actor_fk
+     FOREIGN KEY(salon_id,closed_by) REFERENCES users(salon_id,id) NOT VALID;
+ END IF;
+END $$;
+`;
+module.exports.FINANCE_REFUND_DDL = FINANCE_REFUND_DDL;
+
+module.exports.STOCK_DDL = STOCK_DDL;

@@ -15,6 +15,8 @@ const ARTICLES = [
   ['other_income', 'Прочие доходы', 'income'], ['other_expense', 'Прочие расходы', 'expense'],
   ['consumables', 'Расходники и Сервис', 'expense'],
 ].map(([id, title, direction]) => Object.freeze({ id, title, direction }));
+const isCustomArticleId = id => typeof id === 'string' &&
+  /^custom-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
 
 class FinanceInputError extends Error {
   constructor(message, status = 400, code = 'validation') { super(message); this.status = status; this.code = code; }
@@ -34,21 +36,35 @@ function amountDecimal(value) {
   if (!Number.isSafeInteger(kop) || kop < 1 || kop > 999999999999) fail('Сумма вне допустимого диапазона.');
   return `${Math.floor(kop / 100)}.${String(kop % 100).padStart(2, '0')}`;
 }
+function accountId(value) {
+  if (!['number', 'string'].includes(typeof value) || !/^-?[1-9]\d{0,14}$/.test(String(value)))
+    fail('Некорректный идентификатор кассы.');
+  return Number(value);
+}
+function paymentKey(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value))
+    fail('Некорректный ключ сохранения.');
+  return value.toLowerCase();
+}
+function operationTime(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:00)?\+03:00$/.test(value) ||
+      !isCalendarDate(value.slice(0, 10)) || Number(value.slice(11, 13)) > 23 || Number(value.slice(14, 16)) > 59)
+    fail('Укажите корректные дату и время по Москве.');
+  if (value.slice(0, 4) < '2000' || value.slice(0, 4) > '2100') fail('Дата вне допустимого диапазона.');
+  return new Date(value).toISOString();
+}
+function paymentComment(value) {
+  if (value != null && (typeof value !== 'string' || value.length > 2000)) fail('Комментарий: не больше 2000 символов.');
+  return (value || '').trim();
+}
 function normalize(body) {
   const b = body || {};
-  if (typeof b.idempotencyKey !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(b.idempotencyKey)) fail('Некорректный ключ сохранения.');
-  const article = ARTICLES.find(a => a.id === b.articleId);
-  if (!article) fail('Выберите статью платежа.');
+  const idempotencyKey = paymentKey(b.idempotencyKey);
+  if (!ARTICLES.some(a => a.id === b.articleId) && !isCustomArticleId(b.articleId)) fail('Выберите статью платежа.');
   if (!['counterparty', 'client', 'staff'].includes(b.recipientType)) fail('Выберите тип получателя.');
-  // Explicit Moscow wall clock prevents host/browser timezone ambiguity and date rollover.
-  if (typeof b.occurredAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:00)?\+03:00$/.test(b.occurredAt) ||
-      !isCalendarDate(b.occurredAt.slice(0, 10)) || Number(b.occurredAt.slice(11, 13)) > 23 || Number(b.occurredAt.slice(14, 16)) > 59)
-    fail('Укажите корректные дату и время по Москве.');
-  if (b.occurredAt.slice(0, 4) < '2000' || b.occurredAt.slice(0, 4) > '2100') fail('Дата вне допустимого диапазона.');
-  if (b.comment != null && (typeof b.comment !== 'string' || b.comment.length > 2000)) fail('Комментарий: не больше 2000 символов.');
-  return { idempotencyKey: b.idempotencyKey.toLowerCase(), articleId: article.id,
-    accountId: positiveId(b.accountId), recipientType: b.recipientType, recipientId: positiveId(b.recipientId),
-    occurredAt: new Date(b.occurredAt).toISOString(), amount: amountDecimal(b.amount), comment: (b.comment || '').trim() };
+  return { idempotencyKey, articleId: b.articleId,
+    accountId: accountId(b.accountId), recipientType: b.recipientType, recipientId: positiveId(b.recipientId),
+    occurredAt: operationTime(b.occurredAt), amount: amountDecimal(b.amount), comment: paymentComment(b.comment) };
 }
 async function accounts(salonId, q) {
   // A transaction must never borrow a second pool connection for its lookup.
@@ -81,7 +97,15 @@ async function createCounterparty(salonId, name) {
 function result(d, operationId, replayed) {
   return { id: Number(d.id), documentNumber: `LP-${d.id}`, operationId: Number(operationId), replayed };
 }
-async function create(salonId, userId, body) {
+async function resolveArticle(salonId, articleId, q, includeArchived = false) {
+  const system = ARTICLES.find(article => article.id === articleId);
+  if (system) return system;
+  if (!isCustomArticleId(articleId)) return null;
+  const { rows } = await q(`SELECT code AS id,title,direction FROM finance_payment_articles
+    WHERE salon_id=$1 AND code=$2 AND ($3 OR is_active) FOR SHARE`, [salonId, articleId, includeArchived]);
+  return rows[0] || null;
+}
+async function create(salonId, userId, body, access) {
   positiveId(salonId); positiveId(userId);
   const input = normalize(body);
   const requestHash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -89,6 +113,10 @@ async function create(salonId, userId, body) {
     const q = client.query.bind(client);
     // Serialize only the same tenant/request key. The UNIQUE constraint is the final guard.
     await q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`finance:${salonId}:${input.idempotencyKey}`]);
+    const cashboxes = require('./finance-cashboxes');
+    await cashboxes.lockTenant(q, salonId);
+    await cashboxes.actor(q,salonId,userId,access,'manual');
+    cashboxes.assertScope(access,input.accountId,input.occurredAt);
     const existing = (await q('SELECT * FROM finance_manual_documents WHERE salon_id=$1 AND idempotency_key=$2', [salonId, input.idempotencyKey])).rows[0];
     if (existing) {
       if (existing.request_hash !== requestHash) fail('Этот ключ уже использован для другого платежа.', 409, 'idempotency_conflict');
@@ -96,14 +124,13 @@ async function create(salonId, userId, body) {
       if (!op) fail('Платёж требует проверки целостности.', 409, 'incomplete_document');
       return result(existing, op.id, true);
     }
-    const actor = (await q('SELECT id FROM users WHERE salon_id=$1 AND id=$2 AND is_active=TRUE AND role IN (\'owner\',\'admin\') FOR SHARE', [salonId, userId])).rows[0];
-    if (!actor) fail('Недостаточно прав для платежа.', 403, 'forbidden');
-    const account = (await accounts(salonId, q)).find(a => a.id === input.accountId);
-    if (!account) fail('Касса недоступна в этом салоне.');
+    const account = await cashboxes.find(salonId, input.accountId, q);
+    await cashboxes.assertCanPostAt(q,salonId,account.id,input.occurredAt);
     const def = RECIPIENTS[input.recipientType];
     const recipient = (await q(`SELECT id,name FROM ${def.table} WHERE salon_id=$1 AND id=$2${def.active} FOR SHARE`, [salonId, input.recipientId])).rows[0];
     if (!recipient) fail('Получатель не найден в этом салоне.');
-    const article = ARTICLES.find(a => a.id === input.articleId);
+    const article = await resolveArticle(salonId, input.articleId, q);
+    if (!article) fail('Статья платежа недоступна в этом салоне.');
     const signedAmount = article.direction === 'expense' ? `-${input.amount}` : input.amount;
     const d = (await q(`INSERT INTO finance_manual_documents
       (salon_id,idempotency_key,request_hash,article_code,account_id,account_title,method,recipient_type,
@@ -115,4 +142,4 @@ async function create(salonId, userId, body) {
     return result(d, op.id, false);
   });
 }
-module.exports = { ARTICLES, FinanceInputError, positiveId, amountDecimal, normalize, accounts, recipients, createCounterparty, create };
+module.exports = { ARTICLES, isCustomArticleId, resolveArticle, FinanceInputError, positiveId, accountId, amountDecimal, operationTime, paymentKey, paymentComment, RECIPIENTS, normalize, accounts, recipients, createCounterparty, create };

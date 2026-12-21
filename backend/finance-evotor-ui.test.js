@@ -36,7 +36,7 @@ function setup(result) {
     Option: function (text, value) { Object.assign(this, { text, value }); },
     api,
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/pages/finance-evotor.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/pages/finance-fiscal.js'), 'utf8'), context);
   context.finEvotorSettings();
   return { api, form, fieldset, status, terminalStatus, terminalSettings, terminalSelect, saveTerminal };
 }
@@ -107,4 +107,13 @@ test('legacy connection responses keep the existing status and hide the terminal
   await flush();
   expect(status.textContent).toBe('Касса найдена: Тестовая касса');
   expect(terminalSettings.hidden).toBe(true);
+});
+
+test('Evotor settings render without a disconnected KKM Server warning', async () => {
+  const panel = { isConnected: true, append: jest.fn() };
+  const ctx = vm.createContext({ api: async () => ({ evotorEnabled: true, configured: false, rows: [] }) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/pages/finance-fiscal.js'), 'utf8'), ctx);
+  ctx.finEvotorSettings = () => 'Evotor settings';
+  await ctx.finFiscalRender(panel);
+  expect(panel.append.mock.calls).toEqual([['Evotor settings']]);
 });

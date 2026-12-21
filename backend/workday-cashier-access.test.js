@@ -16,3 +16,10 @@ test.each([['GET','/records'],['GET','/paper-folders/day'],['PATCH','/clients/5/
 test.each([['POST','/records'],['GET','/clients'],['GET','/clients/5'],['POST','/clients/5/bonus'],['PATCH','/clients/5'],['PATCH','/clients/5/paper-folder/other']])('cashier no broader access %s %s',(method,path)=>{
  const result=check('admin_cashier',method,path);expect(result.next).not.toHaveBeenCalled();expect(result.res.status).toHaveBeenCalledWith(403);
 });
+
+test.each(['specialist','admin_cashier'])('%s reaches the finance permission guard', role => {
+  for (const path of ['/finance/access','/finance/operations']) {
+    expect(check(role,'GET',path).next).toHaveBeenCalled();
+  }
+  expect(check(role,'GET','/finance-other').res.status).toHaveBeenCalledWith(403);
+});

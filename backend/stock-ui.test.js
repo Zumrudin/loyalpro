@@ -305,13 +305,17 @@ test('late payment retries with the same payment id and snapshot after a refresh
   h.ctx.stockPaymentUuid = () => '00000000-0000-4000-8000-000000000002';
   h.ctx.stockApi = jest.fn()
     .mockResolvedValueOnce({ payment: {} })
-    .mockResolvedValueOnce({ id: 4, kind: 'sale', origin: 'loyalpro', status: 'posted', total_cost: 10, lines: [], payments: [], outstandingAmount: 7 });
+    .mockResolvedValueOnce({ id: 4, kind: 'sale', origin: 'loyalpro', status: 'posted', total_cost: 10, lines: [], payments: [], outstandingAmount: 7 })
+    .mockResolvedValueOnce({ cash:true,card:true });
   h.ctx.stockRefreshAfterWrite = jest.fn().mockRejectedValueOnce(new Error('refresh failed')).mockResolvedValueOnce();
   await h.ctx.stockPaySale(4);
   expect(h.run('_stockDoc.salePayment')).toMatchObject({ documentId: 4, paymentId: '00000000-0000-4000-8000-000000000002', method: 'card', amount: 3 });
-  h.ctx.stockApi.mockResolvedValueOnce({ payment: {} }).mockResolvedValueOnce({ id: 4, kind: 'sale', origin: 'loyalpro', status: 'posted', total_cost: 10, lines: [], payments: [], outstandingAmount: 7 });
+  h.ctx.stockApi.mockResolvedValueOnce({ payment: {} }).mockResolvedValueOnce({ id: 4, kind: 'sale', origin: 'loyalpro', status: 'posted', total_cost: 10, lines: [], payments: [], outstandingAmount: 7 })
+    .mockResolvedValueOnce({ cash:true,card:true });
   await h.ctx.stockPaySale(4);
-  expect(h.ctx.stockApi).toHaveBeenNthCalledWith(3, '/sales/4/payments', { paymentId: '00000000-0000-4000-8000-000000000002', method: 'card', amount: 3 });
+  const writes = h.ctx.stockApi.mock.calls.filter(([url]) => url === '/sales/4/payments');
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
   expect(h.run('_stockDoc.salePayment')).toBeNull();
 });
 test('invalid inventory count blocks posting rather than using the previous persisted value', async () => {

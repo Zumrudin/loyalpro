@@ -12,8 +12,14 @@ jest.mock('./services/evotor-connection', () => ({
   check: jest.fn(),
   selectTerminal: jest.fn(),
 }));
+jest.mock('./services/finance-fiscal', () => ({
+  history: jest.fn(), submit: jest.fn(), reconcile: jest.fn(), review: jest.fn(),
+}));
+
 const { db } = require('./db');
 const evotor = require('./services/evotor-connection');
+const fiscal = require('./services/finance-fiscal');
+const policy = require('./services/finance-access-policy');
 const router = require('./routes/finance');
 
 function call({ user = { userId: 4, salonId: 7, role: 'owner' }, body = { terminalId: 'synthetic-terminal' }, query = {} } = {}) {
@@ -31,6 +37,8 @@ function call({ user = { userId: 4, salonId: 7, role: 'owner' }, body = { termin
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Even an explicit unrestricted financial grant cannot authorize a non-owner.
+  db.oneOrNone.mockResolvedValue({ policy: { actions: policy.ALL_ACTIONS, accounts: null, historyDays: null } });
   evotor.selectTerminal.mockResolvedValue({ connected: true, terminalId: 'synthetic-terminal' });
 });
 
@@ -58,6 +66,7 @@ test.each([7, 12])('owner selection exclusively uses authenticated salon %s', as
   expect(evotor.selectTerminal).toHaveBeenCalledTimes(1);
   expect(evotor.selectTerminal).toHaveBeenCalledWith(salonId, 'synthetic-terminal');
   expect(evotor.check).not.toHaveBeenCalled();
+  expect(fiscal.submit).not.toHaveBeenCalled();
   expect(db.query).not.toHaveBeenCalled();
 });
 

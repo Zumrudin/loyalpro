@@ -258,6 +258,11 @@ router.post('/openings/reset', requireRole('owner'), wrap('opening-reset', async
   res.json(await documents.openingReset(salon, req.user.userId, bodyOf(req)));
 }));
 
+router.get('/sales/payment-methods', wrap('sale-payment-methods', async (req, res) => {
+  const { get } = require('../services/finance-payment-defaults');
+  const settings = await get(req.user.salonId);
+  res.json({ cash: settings.sale?.cash?.enabled !== false, card: settings.sale?.card?.enabled !== false });
+}));
 router.post('/sales', wrap('sale-create', async (req, res) => {
   res.status(201).json({ document: await sales.create(req.user.salonId, req.user.userId, bodyOf(req)) });
 }));

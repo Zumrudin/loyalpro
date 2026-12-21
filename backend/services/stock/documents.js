@@ -153,6 +153,13 @@ async function cancel(salonId, userId, id, reason) {
     if (d.status === 'cancelled') m.fail('Документ уже отменён.', 409, 'already_cancelled');
     // Opening меняет снимок: обычной отмены движений недостаточно.
     if (!['receipt', 'writeoff', 'move', 'inventory', 'sale'].includes(d.kind)) m.fail('Для этого вида нужна отдельная отмена.', 409, 'kind');
+    if (d.kind === 'sale') {
+      try { await require('../finance-refunds').assertUnrefunded(q, salonId, { documentId: id }); }
+      catch (error) {
+        if (error.code === 'refund_unavailable') m.fail(error.message, error.status, error.code);
+        throw error;
+      }
+    }
     await store.cancelDocument(q, salonId, Number(id), reason.trim());
     await store.softDeleteDocumentMovements(q, salonId, Number(id));
     if (['sale','receipt'].includes(d.kind)) await finOps.cancelByStockDocument(q, salonId, Number(id));

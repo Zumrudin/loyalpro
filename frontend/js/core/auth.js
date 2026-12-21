@@ -77,6 +77,7 @@ async function doChangePw() {
     document.getElementById('app').style.display = 'flex';
     // Диспатч по роли — для specialist главного дашборда нет (403),
     // ему нужен loadStaffDashboard(). Та же логика, что в launchApp.
+    if (typeof refreshFinanceAccess === 'function') await refreshFinanceAccess();
     const startPage = applyRoleNav(ME.role);
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     document.getElementById('page-' + startPage)?.classList.add('active');

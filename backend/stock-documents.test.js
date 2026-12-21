@@ -228,6 +228,7 @@ test.each(['opening'])('generic cancellation cannot partially undo %s', async ki
 test('sale cancellation cancels finance operations in the movement transaction', async () => {
   const fin = require('./services/finance-ops');
   store.documentById.mockResolvedValue({ id: 30, kind: 'sale', origin: 'loyalpro', status: 'posted' });
+  query.mockImplementation(async sql => ({ rows: sql.includes('finance_refunds') ? [] : [{ id: 1 }] }));
   await docs.cancel(1, 9, 30, 'test');
   const tx = store.cancelDocument.mock.calls[0][0];
   expect(store.softDeleteDocumentMovements).toHaveBeenCalledWith(tx, 1, 30);

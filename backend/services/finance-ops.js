@@ -571,7 +571,8 @@ async function recordStockSalePayment(q, p) {
     step_op_id: p.opId, kind, method: p.method, amount,
     status: 'confirmed', origin: 'loyalpro', client_id: p.clientId, yclients_client_id: p.ycClientId,
     occurred_at: p.occurredAt, op_date: mskDate(p.occurredAt), user_id: p.userId,
-    title: `${label} #${p.stockDocumentId}` }, { q });
+    title: `${label} #${p.stockDocumentId}`, account_id: p.account?.id, account_title: p.account?.title }, { q });
+  await require('./finance-acquiring').sync(q, result.row);
   return result.row;
 }
 async function recordStockPurchase(q, salonId, doc, account, userId) {
@@ -581,8 +582,10 @@ async function recordStockPurchase(q, salonId, doc, account, userId) {
   [salonId,doc.id,doc.doc_date,account.method,-Number(doc.total_cost),account.id,account.title,userId,doc.comment]);
 }
 async function cancelByStockDocument(q, salonId, docId) {
-  return q(`UPDATE finance_operations SET status='cancelled', updated_at=NOW()
-    WHERE salon_id=$1 AND stock_document_id=$2 AND status<>'cancelled'`, [salonId, docId]);
+  const result = await q(`UPDATE finance_operations SET status='cancelled', updated_at=NOW()
+    WHERE salon_id=$1 AND stock_document_id=$2 AND status<>'cancelled' RETURNING *`, [salonId, docId]);
+  for (const row of result.rows) await require('./finance-acquiring').sync(q, row, { changed: true });
+  return result;
 }
 Object.assign(module.exports, { recordStockSalePayment, recordStockPurchase, cancelByStockDocument });
 
@@ -595,6 +598,7 @@ async function recordManualPayment(q, d, title) {
      $7,$8,$9,$10,$11,$12) RETURNING *`,
   [d.salon_id,d.id,d.occurred_at,Number(d.amount)<0 ? 'manual_expense' : 'manual_income',d.method,d.amount,
     d.account_id,d.account_title,d.client_id,d.user_id,title,d.comment]);
+  await require('./finance-acquiring').sync(q, result.rows[0]);
   return result.rows[0];
 }
 module.exports.recordManualPayment = recordManualPayment;
@@ -674,3 +678,46 @@ async function reconcileExternalOperation(q, { external, payload, revenue, clien
   return { action: cancelled ? 'cancelled' : 'inserted', operationId: Number(row.id), ...(cancelled ? { created: true } : {}) };
 }
 module.exports.reconcileExternalOperation = reconcileExternalOperation;
+
+// Both legs use the caller's transaction and retain a common document ID.
+async function recordCashboxTransfer(q, transfer) {
+  const { salonId, transferId, occurredAt, amount, from, to, userId, comment } = transfer;
+  return q(`INSERT INTO finance_operations
+    (salon_id,transfer_id,occurred_at,op_date,kind,method,amount,status,origin,account_id,account_title,user_id,title,comment)
+    VALUES
+      ($1,$2,$3,($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date,'manual_expense',$4,-($5::numeric),'confirmed','staff',$6,$7,$8,'Перевод между кассами',$9),
+      ($1,$2,$3,($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date,'manual_income',$10,$5,'confirmed','staff',$11,$12,$8,'Перевод между кассами',$9)`,
+  [salonId,transferId,occurredAt,from.method,amount,from.id,from.title,userId,comment,to.method,to.id,to.title]);
+}
+module.exports.recordCashboxTransfer = recordCashboxTransfer;
+
+async function updateManualPayment(q, id, doc, articleTitle) {
+  const kind = Number(doc.amount) < 0 ? 'manual_expense' : 'manual_income';
+  const result = await q(`UPDATE finance_operations SET occurred_at=$3,op_date=($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date,
+    kind=$4,method=$5,amount=$6,account_id=$7,account_title=$8,client_id=$9,title=$10,comment=$11,
+    revision=revision+1,updated_at=NOW() WHERE salon_id=$1 AND id=$2 AND manual_document_id=$12 RETURNING *`,
+  [doc.salon_id,id,doc.occurred_at,kind,doc.method,doc.amount,doc.account_id,doc.account_title,doc.client_id,articleTitle,doc.comment,doc.id]);
+  await require('./finance-acquiring').sync(q, result.rows[0], { changed: true });
+  return result;
+}
+async function cancelStaffOperations(q, salonId, ids) {
+  const result = await q(`UPDATE finance_operations SET status='cancelled',revision=revision+1,updated_at=NOW()
+    WHERE salon_id=$1 AND id=ANY($2::bigint[]) RETURNING *`, [salonId,ids]);
+  for (const row of result.rows) await require('./finance-acquiring').sync(q, row, { changed: true });
+  return result;
+}
+Object.assign(module.exports, { updateManualPayment, cancelStaffOperations });
+
+async function updateCashboxTransfer(q, transfer) {
+  const { salonId, transferId, ids, occurredAt, amount, from, to, comment } = transfer;
+  // Release the two account keys before reattaching so reversing the direction
+  // of a transfer cannot violate the live pair uniqueness constraint.
+  await q('UPDATE finance_operations SET transfer_id=NULL WHERE salon_id=$1 AND transfer_id=$2', [salonId,transferId]);
+  for (const [index,account] of [from,to].entries()) {
+    await q(`UPDATE finance_operations SET transfer_id=$3,occurred_at=$4,op_date=($4::timestamptz AT TIME ZONE 'Europe/Moscow')::date,
+      method=$5,amount=$6,account_id=$7,account_title=$8,comment=$9,revision=revision+1,updated_at=NOW()
+      WHERE salon_id=$1 AND id=$2`,
+    [salonId,ids[index],transferId,occurredAt,account.method,index === 0 ? '-' + amount : amount,account.id,account.title,comment]);
+  }
+}
+module.exports.updateCashboxTransfer = updateCashboxTransfer;
