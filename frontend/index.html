@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-<script src="js/core/static-events.js?v=2026-11-16-csp"></script>
+<script src="js/core/static-events.js?v=20261220-access-rights"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=2026-11-13">
@@ -26,7 +26,7 @@
 <script src="js/core/api.js?v=20261220-finance"></script>
 <script src="js/core/theme.js?v=2026-11-08p"></script>
 <script src="js/core/auth.js?v=20261220-finance"></script>
-<script src="js/core/nav.js?v=20261220-finance"></script>
+<script src="js/core/nav.js?v=20261220-access-rights"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=2026-11-16-sidebar"></script>
 <link rel="stylesheet" href="css/journal.css?v=20261213-comment-cards">
@@ -722,6 +722,7 @@
         <div class="stg-sep"></div>
         <div class="stg-group">
           <div class="stg-group-lbl">👥 Сотрудники</div>
+          <button type="button" class="stg-item" data-sec="access-rights" style="display:none" data-static-onclick="accessRights"><span class="stg-ic">🔐</span>Права доступа</button>
           <div class="stg-item" data-sec="staff-profiles" data-static-onclick="s98"><span class="stg-ic">👤</span>Карточки сотрудников</div>
         </div>
         <div class="stg-sep"></div>
@@ -734,6 +735,10 @@
 
       <!-- ═══ CONTENT ═══ -->
       <div class="stg-content">
+        <div class="stg-section" id="stg-access-rights">
+          <div class="stg-hdr">Права доступа</div>
+          <div class="card"><h2>Финансовые операции</h2><div id="settingsFinancePermissions"></div></div>
+        </div>
         <div class="stg-section" id="stg-agent-model">
           <div class="stg-hdr">Модель Милы</div>
           <p id="agent-model-current" role="status">Загрузка состояния…</p>
@@ -2716,7 +2721,7 @@
 <script src="js/pages/journal-loyalty.js?v=20261115-client-sections"></script>
 <script src="js/pages/journal-chat.js?v=2026-11-17-private-attachments"></script>
 <script src="js/pages/records.js?v=2026-11-08p"></script>
-<script src="js/pages/settings.js"></script>
+<script src="js/pages/settings.js?v=20261220-access-rights"></script>
 <script src="js/pages/portfolio.js"></script>
 <script src="js/pages/chat-dialog-sort.js?v=2026-07-31a"></script>
 <script src="js/pages/chat-wait-status.js?v=2026-08-12c"></script>
@@ -2760,7 +2765,7 @@
 <script src="js/pages/finance-directory.js"></script>
 <script src="js/pages/finance-reports.js"></script>
 <script src="js/pages/finance-exchange-ui.js"></script>
-<script src="js/pages/finance-workspace.js?v=20261220-finance-nav"></script>
+<script src="js/pages/finance-workspace.js?v=20261220-access-rights"></script>
 <script src="js/pages/finance-fiscal.js"></script>
 <script src="js/pages/finance-receipt.js"></script>
 <script src="js/pages/finance-cashboxes.js"></script>

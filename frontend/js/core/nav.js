@@ -181,6 +181,12 @@ async function refreshFinanceAccess() {
   catch (_) { /* Existing role defaults remain available. */ }
 }
 function applyRoleNav(role) {
+  const rightsItem = document.querySelector('.stg-item[data-sec="access-rights"]');
+  if (rightsItem) rightsItem.style.display = role === 'owner' ? '' : 'none';
+  if (role !== 'owner') {
+    document.getElementById('settingsFinancePermissions')?.replaceChildren();
+    if (rightsItem?.classList.contains('active')) navStg('loyalty-levels', document.querySelector('.stg-item[data-sec="loyalty-levels"]'));
+  }
   // покрываем оба набора пунктов: десктопное меню (#mainNav) и мобильный drawer (#mnavList)
   const navItems = document.querySelectorAll('#mainNav .tn, #mnavList .tn');
   navItems.forEach(item => {
@@ -260,6 +266,7 @@ document.addEventListener('click', async event => {
 
 // ── SETTINGS SIDEBAR NAV ──
 function navStg(id, el) {
+  if (id === 'access-rights' && ME?.role !== 'owner') return;
   document.querySelectorAll('.stg-item').forEach(e => e.classList.remove('active'));
   if (el) el.classList.add('active');
   document.querySelectorAll('.stg-section').forEach(e => e.classList.remove('active'));
@@ -269,6 +276,7 @@ function navStg(id, el) {
   if (id === 'loyalty-birthday') loadBdList();
   if (id === 'sync-logs') loadSyncLogs();
   if (id === 'app-settings') loadAppSettings();
+  if (id === 'access-rights') finAccessSettings(document.getElementById('settingsFinancePermissions'));
   if (id === 'staff-profiles') loadStaffProfiles();
   if (id === 'agent-model') loadAgentModel();
   if (id === 'messengers') loadMessagingAccounts();

@@ -1,7 +1,7 @@
 const financeMenuGroups = {
   cashboxes:['cashboxes'], online:['online'], counterparties:['counterparties'], articles:['articles'],
   operations:['operations','import','files'], documents:['documents'], kkm:['kkm'], payments:['payments'],
-  report:['report','pnl','day-report'], settings:['receipt','permissions']
+  report:['report','pnl','day-report'], settings:['receipt']
 };
 const financeMenuActions = {
   cashboxes:['accounts'], online:['kkm'], counterparties:['directory'], articles:['directory'],
@@ -9,7 +9,7 @@ const financeMenuActions = {
   report:['reports'], pnl:['reports'], 'day-report':['reports'], receipt:['receipts'], import:['import'], files:['export']
 };
 function financeTabVisible(key) {
-  if (key === 'permissions' || key === 'payments') return ME?.role === 'owner';
+  if (key === 'payments') return ME?.role === 'owner';
   if (window.financeGrants?.restricted && ['import','files','kkm','online','receipt'].includes(key)) return false;
   return (financeMenuActions[key] || []).some(finCan);
 }
@@ -48,12 +48,11 @@ function financeWorkspaceNav(page) {
     if (key === 'online') return financeOnlineDevices(panel);
     if (key === 'payments') return financePaymentMethods(panel);
     if (key === 'kkm') return finFiscalRender(panel);
-    if (key === 'permissions') return finAccessSettings(panel);
     if (key === 'receipt') return finReceiptSettings(panel);
     return fnReportsLoad(key);
   }
   const labels = { operations:'Журнал', import:'Импорт из Excel', files:'Выгрузки Excel', report:'Отчёт за период',
-    pnl:'P&L', 'day-report':'Касса за день', receipt:'Нефискальный чек', permissions:'Права доступа' };
+    pnl:'P&L', 'day-report':'Касса за день', receipt:'Нефискальный чек' };
   const sections = Object.keys(financeMenuGroups);
   window.financeShowRoute = async function(arg) {
     const file = /^export\/([1-9]\d{0,14})$/.exec(arg || '');
@@ -131,30 +130,4 @@ function finDirectoryFilter(filters, label) {
     select.value = value;
   }
   finReadFilters(true);
-}
-
-async function finAccessSettings(panel) {
-  const {rows,actions} = await api('GET','/api/finance/permissions');
-  if (panel.hidden) return;
-  const labels = {view:'Просмотр',export:'Выгрузка','branch-opening':'Входящий остаток',manual:'Создание платежей',edit:'Изменение',cancel:'Отмена',transfer:'Переводы',accounts:'Кассы',directory:'Справочники',reports:'Отчёты',receipts:'Нефискальные чеки',refund:'Возвраты',import:'Импорт',kkm:'Операции ККМ'};
-  panel.innerHTML = '<h2>Права сотрудников</h2>';
-  for (const row of rows) {
-    const form = document.createElement('form');
-    form.innerHTML = '<h3></h3>' + actions.map(action => '<label><input type="checkbox" name="grant" value="'+finEsc(action)+'"> '+finEsc(labels[action]||action)+'</label> ').join('') +
-      '<p><label>Доступные кассы (ID через запятую, пусто — все) <input name="accounts"></label></p><label>Глубина истории в днях (пусто — вся) <input name="days" type="number" min="1" max="36500"></label> <button class="btn btn-sec">Сохранить</button>';
-    form.querySelector('h3').textContent = row.name + ' · ' + (NAV_ROLE_LBL[row.role] || row.role || '');
-    for (const el of form.querySelectorAll('[name=grant]')) el.checked = (row.policy?.actions || (row.role === 'admin' ? actions : [])).includes(el.value);
-    form.elements.accounts.value = row.policy?.accounts?.join(', ') || '';
-    form.elements.days.value = row.policy?.historyDays || '';
-    form.onsubmit = async e => {
-      e.preventDefault();
-      const grants = [...form.querySelectorAll('[name=grant]:checked')].map(el=>el.value);
-      try {
-        await api('PUT','/api/finance/permissions/'+encodeURIComponent(row.id),{actions:grants,accounts:form.elements.accounts.value.trim()?form.elements.accounts.value.split(',').map(v=>v.trim()):null,historyDays:form.elements.days.value||null});
-        notify('Права сохранены');
-      } catch(error){notify(error.message,'err');}
-    };
-    panel.append(form);
-  }
-  if (!rows.length) panel.append('В филиале нет сотрудников, которым можно назначить права.');
 }
