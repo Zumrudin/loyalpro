@@ -64,6 +64,7 @@ function finBuild() {
       <div class="fin-head-actions"><button class="btn btn-sec btn-sm" type="button" id="finExport">Скачать CSV</button>
       <button class="btn btn-pri" type="button" id="finNewPayment">＋ Новый платёж</button></div>
     </div>
+    <details id="finEvotor" hidden><summary>Касса Эвотор</summary></details>
     <form class="fin-filter-form" id="finFilterForm">
       <div class="fin-filters">
         <label class="fin-date"><span>С</span><input type="date" id="finFrom" required aria-label="С"></label>
@@ -97,6 +98,14 @@ function finBuild() {
       <label>Общий остаток филиала, ₽ <input name="amount" type="number" step="0.01" required></label>
       <button class="btn btn-sec">Сохранить начальный остаток</button></form>
     <div class="fin-disc" id="finDisc" style="display:none"></div>`;
+
+  const evotorPanel = el.querySelector('#finEvotor');
+  if (typeof ME !== 'undefined' && ME?.role === 'owner') {
+    evotorPanel.hidden = false;
+    evotorPanel.addEventListener('toggle', () => {
+      if (evotorPanel.open && !evotorPanel.querySelector('form')) evotorPanel.append(finEvotorSettings());
+    });
+  }
 
   el.querySelector('#finOpening').addEventListener('submit', async e => {
     e.preventDefault();

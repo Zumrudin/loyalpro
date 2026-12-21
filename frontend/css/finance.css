@@ -97,3 +97,24 @@ html[data-theme="dark"]:not([data-skin="ivory"]) #page-finance{--t3:#9ba6b2;colo
   #page-finance .fin-table th{height:52px;color:#687589;background:white}
   #page-finance .fin-table tbody tr:nth-child(even){background:#f7f9fc}
 }
+.fin-evotor-card {
+  box-sizing: border-box;
+  width: min(100%, 680px);
+  margin: 16px 0;
+  padding: clamp(16px, 3vw, 26px);
+  background: var(--card);
+  border: 1px solid var(--bd);
+  border-radius: 16px;
+  color: var(--t1);
+}
+.fin-evotor-card fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
+.fin-evotor-card header, .fin-evotor-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.fin-evotor-card header { justify-content: space-between; }
+.fin-evotor-card h3 { margin: 0; font-size: 19px; }
+.fin-evotor-card p { margin: 8px 0; overflow-wrap: anywhere; }
+.fin-evotor-status { color: var(--t3); font-size: 14px; }
+.fin-evotor-card details { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--bd); }
+.fin-evotor-card summary { cursor: pointer; font-weight: 600; }
+.fin-evotor-row { align-items: flex-end; margin-top: 12px; }
+.fin-evotor-row label { display: grid; flex: 1 1 220px; min-width: 0; gap: 5px; font-size: 14px; }
+.fin-evotor-row :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; }

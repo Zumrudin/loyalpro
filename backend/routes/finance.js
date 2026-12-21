@@ -236,6 +236,7 @@ function toCsv(rows) {
 
 router.use(auth, requireRole('owner', 'admin'));
 router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+router.use('/kkm/evotor', requireRole('owner'), require('./finance-evotor'));
 router.use(require('./finance-manual'));
 
 const handle = fn => async (req, res) => {
