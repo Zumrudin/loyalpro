@@ -65,7 +65,7 @@ async function finFiscalRender(panel) {
       }
     };
     panel.append(form);
-  } else panel.append('ККМ-Сервер для этого филиала не подключён.');
+  } else if (!cfg.evotorEnabled) panel.append('ККМ-Сервер для этого филиала не подключён.');
   if (cfg.rows.length) {
     const table = document.createElement('table');
     table.className = 'fin-table';
@@ -128,10 +128,23 @@ async function finFiscalRender(panel) {
 
 function finEvotorSettings() {
   const form = document.createElement('form');
-  form.className = 'fin-filter-form';
-  form.innerHTML =
-    '<fieldset><legend>Эвотор</legend><label>Токен филиала <input type="password" name="token" autocomplete="off" maxlength="2048" required></label> <button type="submit" class="btn btn-sec">Проверить и сохранить</button> <button type="button" name="checkConnection" class="btn btn-sec">Проверить подключение</button><p role="status"></p>' +
-    '<div data-terminal-settings hidden><p data-terminal-status role="status"></p><label>Касса филиала <select name="terminalId"></select></label> <button type="button" name="saveTerminal" class="btn btn-sec" disabled>Сохранить кассу</button></div></fieldset>';
+  form.className = 'card fin-evotor-card';
+  form.innerHTML = `
+    <fieldset aria-label="Подключение Эвотора">
+      <header><h3>Эвотор</h3><button type="button" name="checkConnection" class="btn btn-sec">Проверить связь</button></header>
+      <p role="status" class="fin-evotor-status"></p>
+      <div data-terminal-settings hidden>
+        <p data-terminal-status role="status"></p>
+        <details data-picker><summary>Выбор кассы филиала</summary>
+          <div class="fin-evotor-row"><label>Касса<select name="terminalId"></select></label>
+          <button type="button" name="saveTerminal" class="btn btn-pri" disabled>Сохранить кассу</button></div>
+        </details>
+      </div>
+      <details data-secret><summary>Настроить токен</summary>
+        <div class="fin-evotor-row"><label>Токен филиала<input type="password" name="token" autocomplete="off" maxlength="2048" required></label>
+        <button type="submit" class="btn btn-pri">Проверить и сохранить</button></div>
+      </details>
+    </fieldset>`;
   const fieldset = form.querySelector('fieldset');
   const status = form.querySelector('[role=status]');
   const terminalSettings = form.querySelector('[data-terminal-settings]');
@@ -171,6 +184,7 @@ function finEvotorSettings() {
         ? 'Касса филиала: ' + label(selected)
         : 'Сохранённая касса «' + selected.name + '» недоступна.' +
           (result.terminals.length ? ' Выберите другую кассу.' : '');
+    form.querySelector('[data-picker]').open = !selected?.available;
     terminalSettings.hidden = false;
     updateSaveButton();
   }
@@ -183,12 +197,16 @@ function finEvotorSettings() {
       const result = save
         ? await api('PUT', '/api/finance/kkm/evotor', { token })
         : await api('POST', '/api/finance/kkm/evotor/check', {});
-      status.textContent = (save ? 'Токен сохранён. ' : '') + (result.devices.length === 1
+      if (save) form.querySelector('[data-secret]').open = false;
+      status.textContent = result.selectedTerminal?.available
+        ? (save ? 'Токен сохранён. Связь подтверждена.' : 'Связь подтверждена')
+        : (save ? 'Токен сохранён. ' : '') + (result.devices.length === 1
         ? 'Касса найдена: ' + result.devices[0]
         : 'Найдено касс: ' + result.devices.length + (result.devices.length ? '. ' + result.devices.join(', ') : '.'));
       renderTerminals(result);
     } catch (error) {
       status.textContent = error.message;
+      if (error.status === 409) form.querySelector('[data-secret]').open = true;
     } finally {
       form.elements.token.value = '';
       fieldset.disabled = false;

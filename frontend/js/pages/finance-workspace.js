@@ -111,7 +111,14 @@ async function financeOnlineDevices(panel) {
   const cfg = await api('GET','/api/finance/kkm');
   if (!panel.isConnected) return;
   panel.innerHTML = '<h2>Онлайн-кассы</h2><p></p><a class="btn btn-sec" href="#finance/kkm">Операции с ККМ</a>';
-  panel.querySelector('p').textContent = cfg.configured ? 'Касса филиала подключена через ' + cfg.provider : 'Для филиала онлайн-касса не настроена.';
+  const status = panel.querySelector('p');
+  if (cfg.evotorEnabled) {
+    if (cfg.configured) status.textContent = 'Подключён ' + cfg.provider;
+    else status.remove();
+    panel.querySelector('a').before(finEvotorSettings());
+  } else {
+    status.textContent = cfg.configured ? 'Подключён ' + cfg.provider : 'ККМ-Сервер для этого филиала не подключён.';
+  }
 }
 
 async function financePaymentMethods(panel) {
