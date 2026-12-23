@@ -160,8 +160,9 @@ function parseDraft(body, action) {
       out.clientName = typeof body.clientName === 'string' ? body.clientName.trim() : '';
       if (!out.clientName || out.clientName.length > 120) fail('Укажите имя клиента (до 120 символов).');
       out.clientPhone = String(body.clientPhone || '').replace(/[\s()+-]/g, '');
-      if (!/^\d{11,15}$/.test(out.clientPhone)) fail('Укажите телефон с кодом страны.');
-      if (out.clientPhone.length === 11 && out.clientPhone[0] === '8') out.clientPhone = '7' + out.clientPhone.slice(1);
+      const international = /^\+[1-9][\d ()-]*$/.test(String(body.clientPhone).trim());
+      if (!(international ? /^\d{7,15}$/ : /^\d{11,15}$/).test(out.clientPhone)) fail('Укажите телефон с кодом страны.');
+      if (!international && out.clientPhone.length === 11 && out.clientPhone[0] === '8') out.clientPhone = '7' + out.clientPhone.slice(1);
       out.comment = typeof body.comment === 'string' ? body.comment.trim() : '';
       if (out.comment.length > 1000) fail('Комментарий слишком длинный.');
       if (body.notifyClient !== undefined) {

@@ -53,18 +53,37 @@ function jrClose(force) {
   journal.scheduleForm = null;
   jrEl('jrModal').close();
 }
+function jrCountryOptions() {
+  const names = new Intl.DisplayNames(['ru'], { type: 'region' });
+  return libphonenumber.getCountries().sort((a,b) => names.of(a).localeCompare(names.of(b), 'ru'))
+    .map(country => `<option value="${country}" ${country === 'RU' ? 'selected' : ''}>+${libphonenumber.getCountryCallingCode(country)} · ${names.of(country)}</option>`).join('');
+}
+function jrManualPhone() {
+  const value = jrEl('jrPhone').value.trim();
+  const country = jrEl('jrCountry').value;
+  if (!country || !/^[+\d ()-]+$/.test(value)) return '';
+  const phone = libphonenumber.parsePhoneNumberFromString(value, {defaultCountry: country, extract: false});
+  return phone?.country === country && phone.isValid() ? phone.number : '';
+}
+function jrValidateManualPhone() {
+  const input = jrEl('jrPhone');
+  const error = input.value && !input.readOnly && !jrManualPhone() ? 'Проверьте номер для выбранной страны.' : '';
+  input.setCustomValidity(error);
+  jrEl('jrPhoneHint').textContent = error;
+}
 function jrCreateClientPanel() {
   return `<aside class="jr-booking-client jr-booking-panel jr-create-client"><div class="jr-fields">
-    <label ${jrCanSearchClients() ? '' : 'hidden'}>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label>
+    <div id="jrClientLookup" class="jr-client-lookup" ${jrCanSearchClients() ? '' : 'hidden'}><label>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label>
+      <div id="jrLookupPopup" class="jr-lookup-popup" hidden><strong id="jrClientsTitle">Последние клиенты</strong><div id="jrClientResults" aria-live="polite"></div></div></div>
     <button type="button" class="btn btn-sec" id="jrClearClient" hidden>Другой / новый клиент</button>
     <label>Фамилия<input id="jrSurname" maxlength="60" autocomplete="off" placeholder="Фамилия"></label>
     <label>Имя<input id="jrName" required maxlength="120" autocomplete="off" placeholder="Имя"></label>
     <label>Отчество<input id="jrPatronymic" maxlength="60" autocomplete="off" placeholder="Отчество"></label>
-    <label>Телефон<input id="jrPhone" required type="tel" maxlength="24" autocomplete="off" placeholder="+7 …"></label>
+    <div><label for="jrPhone">Телефон</label><div class="jr-phone-row"><select id="jrCountry" aria-label="Страна и телефонный код">${jrCountryOptions()}</select><input id="jrPhone" required type="tel" maxlength="24" autocomplete="off" aria-describedby="jrPhoneHint" placeholder="Номер без кода страны"></div><small id="jrPhoneHint" class="jr-hint" aria-live="polite"></small></div>
     <label>Email<input id="jrEmail" type="email" readonly placeholder="Из карточки выбранного клиента"><small>Редактирование — в разделе «Клиенты»</small></label>
     </div><label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя <small>Скоро</small></label>
     <label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>
-    <div id="jrClientSummary" class="jr-hint"></div><h4 id="jrClientsTitle" ${jrCanSearchClients() ? '' : 'hidden'}>Последние клиенты</h4><div id="jrClientResults" aria-live="polite"></div></aside>`;
+    <div id="jrClientSummary" class="jr-hint"></div></aside>`;
 }
 async function jrLoadClients(query = '', onPick = jrSelectClient) {
   if (!jrCanEditJournal()) return false;
@@ -96,9 +115,14 @@ function jrSelectClient(client) {
   jrEl('jrName').value = split ? parts[1] : client?.name || '';
   jrEl('jrPatronymic').value = split ? parts[2] : '';
   jrEl('jrPhone').value = client?.phone || '';
+  jrEl('jrCountry').hidden = !!client?.phone;
+  jrEl('jrCountry').value = 'RU';
+  jrEl('jrLookupPopup').hidden = true;
+  jrEl('jrClientSearch').value = '';
   jrEl('jrEmail').value = client?.email || '';
   ['jrSurname','jrName','jrPatronymic','jrPhone'].forEach(id => { jrEl(id).readOnly = !!client; });
   jrEl('jrPhone').readOnly = !!client?.phone;
+  jrValidateManualPhone();
   jrEl('jrClearClient').hidden = !client;
   const hasStats = client && (client.visits_count !== undefined || client.bonus_balance !== undefined);
   jrEl('jrClientSummary').textContent = hasStats ? `Визитов: ${Number(client.visits_count) || 0} · Бонусы: ${Number(client.bonus_balance) || 0}. Данные из карточки LoyalPro.` : '';
@@ -269,9 +293,24 @@ function jrForm(record, preset = {}) {
       invalidate(); jrRenderServiceChoices();
       if (jrEl('jrServices').selectedOptions.length) jrFindSlots();
     };
-    jrEl('jrClientSearch').oninput = () => jrLoadClients(jrEl('jrClientSearch').value.trim());
+    const search = jrEl('jrClientSearch');
+    const lookup = jrEl('jrClientLookup');
+    const popup = jrEl('jrLookupPopup');
+    search.onfocus = search.oninput = () => {
+      popup.hidden = false;
+      jrLoadClients(search.value.trim());
+    };
+    lookup.onfocusout = e => { if (!lookup.contains(e.relatedTarget)) popup.hidden = true; };
+    lookup.onkeydown = e => {
+      if (e.key === 'Escape' && !popup.hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        search.focus();
+        popup.hidden = true;
+      }
+    };
+    jrEl('jrCountry').onchange = jrEl('jrPhone').oninput = jrValidateManualPhone;
     jrEl('jrClearClient').onclick = () => jrSelectClient(null);
-    jrLoadClients();
     if (preset.client?.phone) jrSelectClient(preset.client);
   }
   jrEl('jrTime').onchange = () => { jrEl('jrApply').disabled = !journal.slots.includes(jrEl('jrTime').value); jrUpdateEndTime(); };
@@ -287,7 +326,7 @@ function jrForm(record, preset = {}) {
 }
 function jrFormDraft(record) {
   const draft = { date: jrEl('jrFormDate').value, time: jrEl('jrTime').value, staffId: Number(jrEl('jrStaff').value) };
-  if (!record) Object.assign(draft, { serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: journal.selectedClient?.phone || jrEl('jrPhone').value, comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
+  if (!record) Object.assign(draft, { serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: journal.selectedClient?.phone || jrManualPhone(), comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
   return draft;
 }
 async function jrFindSlots() {

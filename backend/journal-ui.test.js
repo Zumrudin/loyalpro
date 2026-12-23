@@ -8,16 +8,18 @@ const JR_FILES = ['journal.js', 'journal-toolbar.js', 'journal-grid.js', 'journa
 const readJr = file => fs.readFileSync(path.join(__dirname, '../frontend/js/pages', file), 'utf8');
 const JR_SOURCES = JR_FILES.map(file => ({ file, code: readJr(file) }));
 const JR_ALL = JR_SOURCES.map(s => s.code).join('\n');
+const phoneBundle = fs.readFileSync(path.join(__dirname, '../frontend/vendor/libphonenumber-1.13.19.js'), 'utf8');
 function harness() {
   const nodes = new Map();
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, { value: '', textContent: '', innerHTML: '', hidden: false, disabled: false, open: false,
       get options() { return Array.from({ length: (this.innerHTML.match(/<option/g) || []).length }); }, selectedOptions: [],
-      addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
+      setCustomValidity(message) { this.validationMessage = message; }, addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
     return nodes.get(id);
   };
   let uuid = 0;
   const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get }, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
+  vm.runInContext(phoneBundle, context);
   for (const s of JR_SOURCES) vm.runInContext(s.code, context, { filename: s.file });
   // Financial request races are covered separately; these tests isolate grid/card APIs.
   context.jrSummaryLoad = jest.fn();
@@ -233,7 +235,7 @@ test('selected existing client keeps exact full name and phone on booking submis
 test('new client name fields compose full name without blank components', () => {
   const h=harness();
   h.run(`journal.data={staff:[],services:[]};jrForm(null)`);
-  h.get('jrSurname').value=' Synthetic '; h.get('jrName').value=' Test '; h.get('jrPhone').value='70000000000';
+  h.get('jrSurname').value=' Synthetic '; h.get('jrName').value=' Test '; h.get('jrCountry').value='US'; h.get('jrPhone').value='2025550100';
   h.context.jrSave=jest.fn();h.get('jrForm').onsubmit({preventDefault(){}});
   expect(h.context.jrSave.mock.calls[0][0].create.clientName).toBe('Synthetic Test');
 });
@@ -343,7 +345,7 @@ function createForm(h) {
  h.run(`journal.data={serviceSource:'internal',staff:[{id:1,name:'Synthetic'}],services:[{id:70,title:'Synthetic',staffIds:[1],priceMin:100,duration:30}]};jrForm(null,{staffId:1,date:'2030-04-01'})`);
  h.get('jrServices').selectedOptions=[{value:'70'}];h.context.jrRenderServiceChoices();
  h.get('jrTime').value='09:15';h.run(`journal.slots=['09:15']`);
- h.get('jrName').value='Synthetic';h.get('jrPhone').value='70000000000';
+ h.get('jrName').value='Synthetic';h.get('jrCountry').value='US'; h.get('jrPhone').value='2025550100';
  h.context.loadJournal=jest.fn();
 }
 function createOptions(extra={}) {
@@ -360,7 +362,7 @@ test('create without payment sends exactly one session and closes the form at on
  const [url,body]=h.context.jrApi.mock.calls[0];
  expect(url).toBe('sessions');
  expect(body.sessionId).toEqual(expect.any(String));
- expect(body.create).toMatchObject({date:'2030-04-01',time:'09:15',staffId:1,clientName:'Synthetic',clientPhone:'70000000000',serviceIds:[70]});
+ expect(body.create).toMatchObject({date:'2030-04-01',time:'09:15',staffId:1,clientName:'Synthetic',clientPhone:'+12025550100',serviceIds:[70]});
  expect(body).not.toHaveProperty('payments');expect(body).not.toHaveProperty('recordId');
  expect(h.get('jrModal').open).toBe(false);
  expect(h.context.loadJournal).toHaveBeenCalledWith({silent:true});
@@ -2000,4 +2002,16 @@ test('desktop appointment card caps its size and type on wide screens', () => {
   expect(rule).toContain('width:min(94vw,1204px)');
   expect(rule).toContain('height:min(96dvh,832px)');
   expect(rule).toContain('font-size:15px');
+});
+
+test('manual phone is checked again after changing the country', () => {
+  const h = harness();
+  createForm(h);
+  h.get('jrPhone').oninput();
+  expect(h.get('jrPhone').validationMessage).toBe('');
+  expect(h.context.jrManualPhone()).toBe('+12025550100');
+  h.get('jrCountry').value = 'FR';
+  h.get('jrCountry').onchange();
+  expect(h.get('jrPhone').validationMessage).toBeTruthy();
+  expect(h.context.jrManualPhone()).toBe('');
 });

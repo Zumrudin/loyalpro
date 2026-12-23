@@ -1206,3 +1206,14 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
   #jrModal.jr-dialog-payment .jr-payment-layout{grid-template-columns:minmax(0,1fr);gap:9px}
   #jrModal.jr-dialog-payment :is(.jr-payment-bill,.jr-payment-content){border:0;border-radius:22px;padding:17px 15px}
 }
+
+.jr-client-lookup {position:relative}
+.jr-lookup-popup {position:absolute;inset:calc(100% + 4px) 0 auto;z-index:5;max-height:min(35vh,280px);overflow:auto;overscroll-behavior:contain;padding:8px;background:var(--card,#fff);border:1px solid var(--bd,#ddd);border-radius:10px;box-shadow:0 6px 20px #0002}
+.jr-lookup-popup strong {display:block;padding:4px 7px;font-size:12px}
+.jr-phone-row {display:flex;gap:6px;margin-top:6px}
+.jr-phone-row select {width:44%;min-width:0}
+.jr-phone-row input {flex:1}
+@media (prefers-reduced-motion:no-preference) {
+  .jr-lookup-popup:not([hidden]) {animation:jrLookupIn .14s ease-out}
+  @keyframes jrLookupIn {from {opacity:0;transform:translateY(-4px)}}
+}
