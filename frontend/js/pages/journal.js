@@ -13,15 +13,41 @@ function jrCapability(name) {
   return ['owner', 'admin', 'admin_cashier'].includes(jrRole()) && journal.data?.capabilities?.[name] !== false;
 }
 function jrCanEditJournal() { return jrCapability('canEdit'); }
-function jrCanViewPhones() { return jrCapability('canViewPhones'); }
+function jrAppointmentAllows(key, record) {
+  const access = record?.appointmentAccess ?? journal.data?.appointmentAccess;
+  if (jrRole() === 'specialist') return access?.[key] === true;
+  return jrCanEditJournal() && (!access || access[key] === true);
+}
+function jrCanViewPrescription(record) {
+  return ['owner', 'admin', 'admin_cashier', 'specialist'].includes(jrRole()) && jrAppointmentAllows('viewPrescription', record);
+}
+function jrCanViewPhones(record) {
+  const caps = record?.capabilities ?? journal.data?.capabilities;
+  return caps?.canViewPhones !== false && jrAppointmentAllows('viewPhone', record);
+}
+function jrCanCreateAppointment() {
+  return jrCanEditJournal() && jrAppointmentAllows('editComposition');
+}
+function jrSpecialistLineSession(body) {
+  const session = journal.session;
+  return jrRole() === 'specialist' && session?.specialistLines === true && body?.recordId === session.recordId &&
+    body.sessionId === session.sessionId && Object.keys(body).every(key => ['sessionId', 'recordId', 'edit'].includes(key)) &&
+    Array.isArray(body.edit?.lines) && Object.keys(body.edit).every(key => ['lines', 'servicesVersion'].includes(key)) &&
+    body.edit.lines.every(line => line && Object.keys(line).every(key => ['serviceId','quantity','unitPrice','discount','total','mode'].includes(key)));
+}
+function jrLineEditable(field, record) {
+  const rights = { quantity: 'editComposition', unitPrice: 'editPrice', discount: 'editDiscount', total: 'editDiscount' };
+  return jrAppointmentAllows(rights[field], record);
+}
 function jrCanUseClientTools() { return jrCapability('canUseClientTools'); }
 function jrCanManageSchedule() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()) && journal.data?.capabilities?.canManageSchedule !== false; }
-function jrCanOpenClientCard() { return jrCanUseClientTools() && ['owner', 'admin'].includes(jrRole()); }
+function jrCanOpenClientCard(record) { return jrCanViewPhones(record) && jrCanUseClientTools() && ['owner', 'admin'].includes(jrRole()); }
 function jrCanUseStock() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()); }
 function jrApplyPermissions() {
   for (const id of ['jrNew', 'jrSummaryPlus', 'jrDispatch']) {
     const el = jrEl(id);
-    if (el) { el.hidden = !jrCanEditJournal(); el.disabled = !jrCanEditJournal(); }
+    const allowed = id === 'jrDispatch' ? jrCanEditJournal() : jrCanCreateAppointment();
+    if (el) { el.hidden = !allowed; el.disabled = !allowed; }
   }
   for (const id of ['jrScheduleAdd', 'jrScheduleChanges']) {
     const el = jrEl(id);
@@ -42,7 +68,8 @@ const jrStatus = r => r.deleted ? 'Удалена' : ({ '-1': 'Не пришёл
 async function jrApi(path, body) {
   const readPath = String(path).split('?')[0];
   const readAllowed = /^(?:day|day-summary|week|month|records\/-?\d+(?:\/history)?)$/.test(readPath);
-  if (!jrCanEditJournal() && (body || !['owner', 'admin', 'admin_cashier', 'specialist'].includes(jrRole()) || !readAllowed)) {
+  const lineWrite = ['sessions', 'sessions/validate'].includes(readPath) && jrSpecialistLineSession(body);
+  if (!jrCanEditJournal() && !lineWrite && (body || !['owner', 'admin', 'admin_cashier', 'specialist'].includes(jrRole()) || !readAllowed)) {
     const error = new Error('Это действие недоступно вашей роли.');
     error.status = 403;
     throw error;
@@ -101,7 +128,7 @@ async function loadJournal(opts = {}) {
     if (typeof jrToolbarSync === 'function') jrToolbarSync();
     jrEl('jrState').textContent = jrFreshnessText(data);
     jrEl('jrState').classList?.toggle('jr-state-ready', true);
-    jrEl('jrNew').disabled = !jrCanEditJournal() || !data.staff.length;
+    jrEl('jrNew').disabled = !jrCanCreateAppointment() || !data.staff.length;
     jrUpdateDispatchButton(data.unsent);
     jrRender();
     if (silent) { if (scroll[0] != null) grid.scrollTop = scroll[0]; if (scroll[1] != null) grid.scrollLeft = scroll[1]; }
@@ -216,7 +243,7 @@ function jrSectionActive() {
 }
 function jrSectionOpen(title, className = '') {
   const body = jrEl('jrModalBody'), modal = jrEl('jrModal');
-  if (!body?.querySelector?.('.jr-booking-layout') || journal.busy) return null;
+  if (!(body?.querySelector?.('.jr-booking-layout') || body?.querySelector?.('.jr-readonly-card .jr-booking-client')) || journal.busy) return null;
   if (journal.section?.closing) journal.section.finish();
   const previous = journal.section;
   if (previous) {
@@ -358,12 +385,12 @@ function jrSessionBody() {
 // Journal and local stock are separate transactions. Remember an acknowledged
 // journal package while stock is retried; never submit that mutation twice.
 async function jrSave(body) {
-  if (!jrCanEditJournal()) return false;
+  if (!jrCanEditJournal() && !jrSpecialistLineSession(body)) return false;
   let ok = false, used = false, res = null;
   await jrWithBusy('Сохраняем…', async () => {
     let stage = 'journal';
     const session = journal.session;
-    const hasGoods = () => typeof jrStockHasDirtyGoods === 'function' && jrStockHasDirtyGoods();
+    const hasGoods = () => jrCanEditJournal() && typeof jrStockHasDirtyGoods === 'function' && jrStockHasDirtyGoods();
     try {
       const needsJournal = !!(body.create || body.edit || body.status || body.move || body.payments?.length || body.removePayments?.length || body.dropPayments?.length);
       const signature = JSON.stringify({ ...body, sessionId: undefined });

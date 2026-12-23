@@ -1,0 +1,266 @@
+'use strict';
+
+// Opt in with a private, disposable PostgreSQL Unix socket. Never load the
+// application connection settings. HTTP middleware supplies synthetic sessions.
+jest.mock('./db', () => {
+  const { Pool } = require('pg');
+  const host = process.env.STAFF_PERMISSIONS_TEST_SOCKET;
+  if (!/^\/tmp\/staff-permissions-pg-[\w-]+$/.test(host || '')) throw new Error('Isolated test socket required');
+  const pool = new Pool({ host, port: 55437, database: 'postgres', user: 'postgres',
+    options: '-c search_path=staff_permissions_test_' + process.pid });
+  const query = (...args) => pool.query(...args);
+  const any = async (...args) => (await query(...args)).rows;
+  const one = async (...args) => (await any(...args))[0] || null;
+  return { pool, db: { any, many: any, one, oneOrNone: one, query }, withTransaction: async fn => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally { client.release(); }
+  } };
+});
+const isolated = process.env.STAFF_PERMISSIONS_TEST_SOCKET ? describe : describe.skip;
+isolated('staff permission editor against PostgreSQL', () => {
+  let pool, server, origin;
+  const previousSalons = process.env.STAFF_PERMISSION_SALONS;
+  const schema = 'staff_permissions_test_' + process.pid;
+  const templatePolicy = { actions: ['view', 'export'], accounts: [-2], historyDays: 15 };
+  const employeePolicy = { actions: ['view'], accounts: [-2], historyDays: 7 };
+  async function request(method, path, body, session = 'owner') {
+    const response = await fetch(origin + path, { method, headers: {
+      'content-type': 'application/json', 'x-test-session': session
+    }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await response.text();
+    return { status: response.status, data: response.headers.get('content-type')?.includes('application/json') ? JSON.parse(text) : text };
+  }
+  async function ok(method, path, body) {
+    const result = await request(method, path, body);
+    expect([200, 201, 204]).toContain(result.status);
+    return result.data;
+  }
+  const staff = '/api/staff-permissions';
+  beforeAll(async () => {
+    process.env.STAFF_PERMISSION_SALONS = '1,2';
+    const express = require('express');
+    pool = require('./db').pool;
+    const ddl = require('./migrations');
+    await pool.query('CREATE SCHEMA ' + schema);
+    await pool.query(`CREATE TABLE salons(id INTEGER PRIMARY KEY);
+      CREATE TABLE users(id INTEGER PRIMARY KEY,salon_id INTEGER REFERENCES salons(id),
+        role TEXT,name TEXT,is_active BOOLEAN DEFAULT TRUE,UNIQUE(salon_id,id));
+      CREATE TABLE journal_reference_cache(salon_id INTEGER,kind TEXT,payload JSONB);
+      CREATE TABLE finance_counterparties(salon_id INTEGER,id BIGINT,name TEXT,is_active BOOLEAN);
+      CREATE TABLE finance_cashboxes(salon_id INTEGER,account_id BIGINT,title TEXT,method TEXT,
+        is_active BOOLEAN DEFAULT TRUE,sort_order INTEGER DEFAULT 0,starts_at TIMESTAMPTZ,opening_amount NUMERIC,
+        acquiring_percent NUMERIC,acquiring_bank TEXT,acquiring_counterparty_id BIGINT);
+      INSERT INTO salons VALUES(1),(2);
+      INSERT INTO finance_cashboxes(salon_id,account_id,title,method) VALUES(1,-2,'Desk','cash'),(2,-3,'Foreign','cash');
+      INSERT INTO users(id,salon_id,role,name) VALUES (10,1,'owner','Owner'),(11,1,'admin','Administrator'),
+        (12,1,'specialist','A'),(13,1,'admin_cashier','B'),(20,2,'owner','Owner B'),(21,2,'admin','Other salon');
+    `);
+    await pool.query(ddl.FINANCE_SETTINGS_DDL);
+    await pool.query(ddl.STAFF_PERMISSIONS_DDL);
+    await pool.query(ddl.STAFF_PERMISSIONS_DDL);
+    const app = express();
+    app.use(express.json());
+    const sessions = {
+      owner: { role: 'owner', salonId: 1, userId: 10 },
+      admin: { role: 'admin', salonId: 1, userId: 11 },
+      specialist: { role: 'specialist', salonId: 1, userId: 12 },
+      other: { role: 'owner', salonId: 2, userId: 20 },
+    };
+    app.use((req, res, next) => { req.user = sessions[req.get('x-test-session')]; next(); });
+    app.use(staff, require('./routes/staff-permissions'));
+    const finance = require('./routes/finance-access');
+    app.use('/api/finance', finance.guard, finance.router);
+    server = await new Promise(resolve => {
+      const http = app.listen(0, '127.0.0.1', () => resolve(http));
+    });
+    origin = 'http://127.0.0.1:' + server.address().port;
+  });
+  afterAll(async () => {
+    if (previousSalons === undefined) delete process.env.STAFF_PERMISSION_SALONS;
+    else process.env.STAFF_PERMISSION_SALONS = previousSalons;
+    if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+    if (pool) { try { await pool.query('DROP SCHEMA ' + schema + ' CASCADE'); } finally { await pool.end(); } }
+  });
+
+  test('catalog preserves category order and limits account choices to the current salon', async () => {
+    const catalog = await ok('GET', staff + '/catalog');
+    expect(catalog.categories.map(c => c.title)).toEqual([
+      'Журнал записей','Окно записи','Финансы','Склад','Настройки','Клиентская база',
+      'Раздел «Обзор»','Медицинские документы','Лояльность','Лицензия','Чаевые','Онлайн-запись'
+    ]);
+    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Окно записи','Финансы']);
+    expect(catalog.categories.find(c => c.key === 'appointment').actions.map(a => a.key)).toEqual([
+      'viewPrescription', 'editPrescription', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount'
+    ]);
+    expect(catalog.accounts.map(a => Number(a.id))).toContain(-2);
+    expect(catalog.accounts.map(a => Number(a.id))).not.toContain(-3);
+    const target = staff + '/users/12';
+    const current = await ok('GET', target);
+    const rejected = await request('PUT', target, {
+      version: current.version, policy: { actions: ['view'], accounts: [-3], historyDays: null }
+    });
+    expect([400,409,422]).toContain(rejected.status);
+    expect((await ok('GET', target)).policy).toEqual(current.policy);
+  });
+  test('template snapshot, personal override, copy, subsequent template edit and legacy revocation', async () => {
+    const tpl = await ok('POST', staff + '/templates', { name: 'Desk', policy: templatePolicy });
+    const target = staff + '/users/12';
+    const initial = await ok('GET', target);
+    const source = { type: 'template', id: tpl.id, version: tpl.version };
+    const draft = await ok('POST', target + '/preview', { version: initial.version, source });
+    expect(draft.policy).toEqual(templatePolicy);
+    expect((await ok('GET', target)).policy.actions).toEqual(['viewPrescription', 'editPrescription']);
+    const assigned = await ok('PUT', target, { version: initial.version, source, policy: employeePolicy });
+    expect(assigned.baseline).toEqual(templatePolicy);
+    expect(assigned.policy).toEqual(employeePolicy);
+
+    const other = staff + '/users/13';
+    const recipient = await ok('GET', other);
+    const copied = await ok('PUT', other, { version: recipient.version, source: {
+      type: 'user', id: 12, version: assigned.version
+    } });
+    expect(copied.policy).toEqual(employeePolicy);
+    await ok('PUT', staff + '/templates/' + tpl.id, { name: 'Desk', version: tpl.version,
+      policy: { actions: [], accounts: [], historyDays: 1 } });
+    expect((await ok('GET', target)).baseline).toEqual(templatePolicy);
+
+    await ok('PUT', '/api/finance/permissions/12', { actions: [], accounts: [], historyDays: 1 });
+    const revoked = await request('GET', '/api/finance/access', undefined, 'specialist');
+    expect(revoked.data.granted).toBe(false);
+    expect((await request('PUT', target, { version: assigned.version, policy: employeePolicy })).status).toBe(409);
+    expect((await ok('GET', other)).policy).toEqual(employeePolicy);
+  });
+  test('template updates and deletion leave assignments intact and reject stale previews', async () => {
+    const tpl = await ok('POST', staff + '/templates', { name: 'Temporary', policy: employeePolicy });
+    const target = staff + '/users/13';
+    const current = await ok('GET', target);
+    const source = { type: 'template', id: tpl.id, version: tpl.version };
+    const draft = await ok('POST', target + '/preview', { version: current.version, source });
+    const assigned = await ok('PUT', target, { version: current.version, source });
+    const edited = await ok('PUT', staff + '/templates/' + tpl.id, {
+      version: tpl.version, name: tpl.name, policy: templatePolicy
+    });
+    expect((await request('PUT', target, { version: assigned.version, policy: draft.policy, source })).status).toBe(409);
+    await ok('DELETE', staff + '/templates/' + tpl.id, { version: edited.version });
+    const persisted = await ok('GET', target);
+    expect(persisted.baseline).toEqual(employeePolicy);
+    expect(persisted.source.name).toBe(tpl.name);
+    expect((await request('PUT', staff + '/templates/role-admin', {
+      version: 1, name: 'Invalid', policy: templatePolicy
+    })).status).toBe(403);
+  });
+  test('salon rollout limits management routes while the finance guard still runs', async () => {
+    process.env.STAFF_PERMISSION_SALONS = '2';
+    try {
+      expect(await ok('GET', staff + '/status')).toEqual({ enabled: false });
+      expect((await request('GET', staff + '/catalog')).status).toBe(404);
+      expect((await request('GET', '/api/finance/access', undefined, 'specialist')).data.granted).toBe(false);
+    } finally { process.env.STAFF_PERMISSION_SALONS = '1,2'; }
+  });
+  test('applying an administrator snapshot preserves cashbox visibility and freezes explicit grants', async () => {
+    const target = staff + '/users/11';
+    const current = await ok('GET', target);
+    const before = await request('GET', '/api/finance/access', undefined, 'admin');
+    expect(before.data.cashboxesWrite).toBe(false);
+    expect(before.data.actions).toContain('accounts');
+    const saved = await ok('PUT', target, {
+      version: current.version, source: { type: 'template', id: 'role-admin', version: 2 }
+    });
+    const after = await request('GET', '/api/finance/access', undefined, 'admin');
+    expect(after.data.cashboxesWrite).toBe(false);
+    expect(after.data.actions).toContain('accounts');
+    expect(saved.policy.actions).toContain('cashbox-view');
+    expect(saved.policy.actions).not.toContain('accounts');
+    const row = await pool.query('SELECT policy FROM finance_user_permissions WHERE salon_id=$1 AND user_id=$2', [1,11]);
+    expect(row.rows[0]?.policy.actions).toEqual(expect.any(Array));
+  });
+  test('only an existing editor snapshot opts out of newly introduced appointment keys', async () => {
+    const { getAppointmentAccess } = require('./services/appointment-access');
+    const session = { salonId: 2, userId: 21, role: 'admin' };
+    await pool.query(`INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline)
+      VALUES(2,21,1,$1)`, [employeePolicy]);
+    expect((await getAppointmentAccess(session)).viewPhone).toBe(true);
+    await pool.query(`INSERT INTO staff_permission_audit(salon_id,actor_id,subject_type,subject_id,event,version,changed_keys)
+      VALUES(2,20,'user',21,'save',1,'{}')`);
+    expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(6).fill(false));
+  });
+  test('appointment overrides are salon scoped and survive independent finance edits', async () => {
+    const { getAppointmentAccess } = require('./services/appointment-access');
+    const session = { salonId: 1, userId: 11, role: 'admin' };
+    const target = staff + '/users/11';
+    const current = await ok('GET', target);
+    const policy = { ...employeePolicy, actions: ['viewPhone', 'editDiscount'] };
+    const inconsistent = { ...employeePolicy, actions: ['editPrescription'] };
+    expect((await request('PUT', target, { version: current.version, policy: inconsistent })).status).toBe(400);
+    expect((await request('POST', staff + '/templates', { name: 'Invalid prescription', policy: inconsistent })).status).toBe(400);
+    const saved = await ok('PUT', target, { version: current.version, policy });
+    expect(saved.policy.actions).toEqual(policy.actions);
+    await ok('PUT', '/api/finance/permissions/11', employeePolicy);
+    expect(await getAppointmentAccess(session)).toEqual({
+      viewPhone: true, editDiscount: true, viewPrescription: false,
+      editPrescription: false, editComposition: false, editPrice: false
+    });
+    expect((await ok('GET', target)).policy.actions).toEqual(['view', ...policy.actions]);
+    expect((await getAppointmentAccess({ ...session, salonId: 2, userId: 21 })).viewPhone).toBe(false);
+  });
+
+  test('a specialist can receive all appointment rights directly, by template, and by employee copy', async () => {
+    const { getAppointmentAccess, labels } = require('./services/appointment-access');
+    const session = { role: 'specialist', salonId: 1, userId: 12 };
+    const target = staff + '/users/12';
+    const none = { ...employeePolicy, actions: [] };
+    const all = { ...employeePolicy, actions: Object.keys(labels) };
+    const template = await ok('POST', staff + '/templates', { name: 'Appointment', policy: all });
+    const copied = await ok('PUT', staff + '/users/13', {
+      version: (await ok('GET', staff + '/users/13')).version, policy: all
+    });
+    let { version } = await ok('GET', target);
+    for (const grant of [
+      { policy: all },
+      { source: { type: 'template', id: template.id, version: template.version } },
+      { source: { type: 'user', id: 13, version: copied.version } }
+    ]) {
+      const preview = await ok('POST', target + '/preview', { version, ...grant });
+      expect(preview.policy).toEqual(all);
+      expect(preview.excluded).toEqual([]);
+      const assigned = await ok('PUT', target, { version, ...grant });
+      expect(await getAppointmentAccess(session)).toEqual(Object.fromEntries(all.actions.map(key => [key, true])));
+      const revoked = await ok('PUT', target, { version: assigned.version, policy: none });
+      expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(6).fill(false));
+      version = revoked.version;
+    }
+  });
+  test('role changes invalidate a previously previewed copy', async () => {
+    const target = staff + '/users/13';
+    const current = await ok('GET', target);
+    const draft = await ok('POST', target + '/preview', {
+      version: current.version, source: { type: 'user', id: 12 }
+    });
+    await pool.query('UPDATE users SET role=$1 WHERE salon_id=$2 AND id=$3', ['admin',1,12]);
+    const result = await request('PUT', target, {
+      version: current.version, source: { type: 'user', id: 12, version: draft.source.version },
+      policy: draft.policy
+    });
+    expect(result.status).toBe(409);
+    expect((await ok('GET', target)).version).toBe(current.version);
+  });
+  test('owner and tenant boundaries and conflicting concurrent saves', async () => {
+    const target = staff + '/users/11';
+    expect((await request('GET', target, undefined, 'admin')).status).toBe(403);
+    expect((await request('GET', target, undefined, 'other')).status).toBe(404);
+    const current = await ok('GET', target);
+    expect((await request('PUT', target, { version: current.version,
+      source: { type: 'user', id: 21, version: 0 } })).status).toBe(404);
+    const writes = await Promise.all([employeePolicy,templatePolicy].map(policy =>
+      request('PUT', target, { version: current.version, policy })));
+    expect(writes.map(r => r.status).sort()).toEqual([200,409]);
+  });
+});

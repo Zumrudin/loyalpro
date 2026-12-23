@@ -166,14 +166,14 @@ async function createServices(salon, draft, available, src) {
 }
 const busy = () => m.fail('Время уже занято. Выберите другое.', 409, 'slot_taken');
 
-async function validate(salonId, session) {
+async function validate(salonId, session, appointmentAccess) {
   const salon = await salonFor(salonId);
   // Local when local-first is on and the cache is warm, else live (rollback).
   const src = await sources.forSalon(salon);
   let overlay, ctx, attendance, droppedPayments = [];
   if (session.create) {
     const d = session.create;
-    const available = await index.availability(salon, d, null, src);
+    const available = await index.availability(salon, d, null, src, appointmentAccess);
     if (!available.slots.includes(d.time)) busy();
     overlay = {
       kind: 'create', date: d.date, time: d.time, staffId: d.staffId, duration: available.duration,
@@ -239,7 +239,7 @@ async function validate(salonId, session) {
       const moved = session.move ? { ...record, datetime: patch.datetime, staff_id: patch.staff_id } : record;
       const localPayment = paymentsLocal.localOptions(ctx);
       const paid = localPayment.paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
-      Object.assign(patch, await require('./record-edit').patch(salon, moved, session.edit, src, index.availability, paid));
+      Object.assign(patch, await require('./record-edit').patch(salon, moved, session.edit, src, index.availability, paid, appointmentAccess));
       // Display only: the worker builds the YClients body itself; the flag goes
       // to journal_record_prefs (task 5), never into PUT /record.
       if (session.edit.notifyClient !== undefined) patch.notify_client = session.edit.notifyClient;
@@ -288,11 +288,20 @@ async function validate(salonId, session) {
     else overlay.patch.attendance = 1;
   }
   const steps = buildSteps(session);
+  // Restricted line edits are checked again against the live visit at dispatch.
+  if (appointmentAccess && (!appointmentAccess.editComposition || !appointmentAccess.editPrice || !appointmentAccess.editDiscount)) {
+    const { editComposition, editPrice, editDiscount } = appointmentAccess;
+    for (const step of steps) {
+      if (step.kind === 'create' || (step.kind === 'edit' && step.params.lines)) {
+        step.appointmentAccess = { editComposition, editPrice, editDiscount };
+      }
+    }
+  }
   return { steps, overlay, options: paymentsLocal.localOptions(state()), drops: session.dropPayments || [],
     audit: audit.build({ session, overlay, beforeRecord: session.create ? null : ctx.record, droppedPayments, accounts: ctx.accounts, steps }) };
 }
 
-const OUTBOX_BY_SESSION = 'SELECT id, request_hash, status FROM journal_outbox WHERE salon_id=$1 AND session_id=$2';
+const OUTBOX_BY_SESSION = 'SELECT id, user_id, request_hash, status FROM journal_outbox WHERE salon_id=$1 AND session_id=$2';
 function replay(row, session, hash) {
   if (row.request_hash !== hash) m.fail('Ключ формы уже использован.', 409, 'session_used');
   return { outboxId: Number(row.id), recordId: session.recordId ?? -Number(row.id), status: row.status, duplicate: true };
@@ -326,7 +335,10 @@ async function reconcilePaperOutbox(salonId, outboxId) {
   await folders.safely(() => folders.reconcileOutbox(salonId, Number(outboxId)));
 }
 
-async function replayWithPaper(salonId, row, session, hash) {
+async function replayWithPaper(salonId, userId, row, session, hash) {
+  if (row.user_id == null || Number(row.user_id) !== Number(userId)) {
+    m.fail('Ключ формы уже использован.', 409, 'session_used');
+  }
   const result = replay(row, session, hash);
   await reconcilePaperOutbox(salonId, row.id);
   return result;
@@ -401,13 +413,13 @@ async function applyDrops(client, salonId, drops) {
       WHERE salon_id=$1 AND id=$2`, [salonId, outboxId, JSON.stringify(next), next.length === 0]);
   }
 }
-async function enqueue(salonId, userId, session) {
+async function enqueue(salonId, userId, session, appointmentAccess) {
   const hash = m.fingerprint(session);
   try {
     // Idempotency first: a replay of a queued session must get the same answer
     // even though its own overlay now occupies the slot.
     const prior = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
-    if (prior) return replayWithPaper(salonId, prior, session, hash);
+    if (prior) return replayWithPaper(salonId, userId, prior, session, hash);
     let parent = await parentOf(salonId, session);
     const uid = Number(userId);
     const owner = Number.isSafeInteger(uid) && uid > 0 ? uid : null;
@@ -417,10 +429,10 @@ async function enqueue(salonId, userId, session) {
     // Lost the race to «Отправить» (or same session concurrently): regular path.
     if (session.status === 'delete' && parent) {
       const again = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
-      if (again) return replayWithPaper(salonId, again, session, hash);
+      if (again) return replayWithPaper(salonId, userId, again, session, hash);
       parent = await parentOf(salonId, session);
     }
-    const { steps, overlay, drops, audit: auditDraft } = await validate(salonId, session);
+    const { steps, overlay, drops, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
     const storedOverlay = audit.attach(overlay, auditDraft, actor);
     const recordId = parent ? (parent.yclients_record_id != null ? Number(parent.yclients_record_id) : null) : (session.recordId ?? null);
     const onlyDrops = drops.length > 0 && !steps.length;
@@ -446,7 +458,7 @@ async function enqueue(salonId, userId, session) {
     if (!row) {
       const raced = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
       if (!raced) m.fail('Не удалось сохранить изменения. Повторите.', 409);
-      return replayWithPaper(salonId, raced, session, hash);
+      return replayWithPaper(salonId, userId, raced, session, hash);
     }
     await reconcilePaperOutbox(salonId, row.id);
     await reconcilePaperClient(salonId, storedOverlay, recordId);

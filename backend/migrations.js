@@ -109,6 +109,7 @@ async function runMigrations(client) {
   await client.query(FINANCE_EXTERNAL_DDL);
   await client.query(FINANCE_CASHBOX_DDL);
   await client.query(FINANCE_SETTINGS_DDL);
+  await client.query(STAFF_PERMISSIONS_DDL);
   await client.query(FINANCE_EXCHANGE_DDL);
   await client.query(PAYROLL_ABONEMENT_DDL);
   await client.query(SERVICE_CATEGORY_PHOTOS_DDL);
@@ -4110,3 +4111,54 @@ END $$;
 module.exports.FINANCE_REFUND_DDL = FINANCE_REFUND_DDL;
 
 module.exports.STOCK_DDL = STOCK_DDL;
+
+const STAFF_PERMISSIONS_DDL = `
+CREATE TABLE IF NOT EXISTS staff_permission_templates (
+  id SERIAL,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  name VARCHAR(100) NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  policy JSONB NOT NULL,
+  PRIMARY KEY(salon_id,id),
+  UNIQUE(salon_id,name)
+);
+CREATE TABLE IF NOT EXISTS staff_permission_assignments (
+  salon_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  version INTEGER NOT NULL CHECK(version > 0),
+  baseline JSONB,
+  source JSONB,
+  PRIMARY KEY(salon_id,user_id),
+  FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id) ON DELETE CASCADE
+);
+ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS appointment_actions TEXT[];
+CREATE OR REPLACE FUNCTION bump_staff_permission_role_version() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  INSERT INTO staff_permission_assignments(salon_id,user_id,version)
+  VALUES(NEW.salon_id,NEW.id,1)
+  ON CONFLICT(salon_id,user_id) DO UPDATE SET version=staff_permission_assignments.version+1;
+  RETURN NEW;
+END; $fn$;
+DO $ddl$
+BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='users'::regclass
+                AND tgname='staff_permission_role_changed') THEN
+    CREATE TRIGGER staff_permission_role_changed AFTER UPDATE OF role,is_active ON users
+    FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role OR OLD.is_active IS DISTINCT FROM NEW.is_active)
+    EXECUTE FUNCTION bump_staff_permission_role_version();
+  END IF;
+END; $ddl$;
+CREATE TABLE IF NOT EXISTS staff_permission_audit (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  id BIGSERIAL,
+  actor_id INTEGER NOT NULL,
+  subject_type TEXT NOT NULL CHECK(subject_type IN ('user','template')),
+  subject_id INTEGER NOT NULL,
+  event TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  changed_keys TEXT[] NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(salon_id,id)
+);`;
+module.exports.STAFF_PERMISSIONS_DDL = STAFF_PERMISSIONS_DDL;

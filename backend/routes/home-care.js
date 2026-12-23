@@ -20,7 +20,28 @@ const { persistWhatsappOutgoing } = require('../services/chat-persist');
 const hcSend = require('../services/home-care-send');
 const { applyOverlay } = require('../services/journal/overlay');
 
-const journalRole = requireRole('owner', 'admin');
+const { getAppointmentAccess } = require('../services/appointment-access');
+const { redactPhones } = require('../services/journal/access');
+
+function prescriptionAccess(edit = false) {
+  return async (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      req.appointmentAccess = await getAppointmentAccess(req.user);
+      if (!req.appointmentAccess.viewPrescription || (edit && !req.appointmentAccess.editPrescription)) {
+        return res.status(403).json({ error: 'Нет права на это действие с листом назначения.' });
+      }
+    } catch {
+      return res.status(503).json({ error: 'Не удалось проверить права сотрудника.' });
+    }
+    next();
+  };
+}
+const viewSheet = prescriptionAccess();
+const editSheet = prescriptionAccess(true);
+const forEmployee = (req, data) => req.appointmentAccess.viewPhone ? data : redactPhones(data);
+
+const journalRole = requireRole('owner', 'admin', 'admin_cashier', 'specialist');
 
 async function sendPrescriptionPush(salonId, clientId, prescriptionId) {
   try {
@@ -103,7 +124,7 @@ async function loadTemplateConfig(salonId, salonName) {
 // Аналог /api/clients?search=... но под /api/home-care/* — поэтому доступен
 // и роли specialist (в SPECIALIST_ALLOWED_PREFIXES /api/clients не входит).
 // ВАЖНО: маршрут объявлен ДО всех `/:id` (иначе Express уведёт сюда что угодно).
-router.get('/clients-search', auth, async (req, res) => {
+router.get('/clients-search', auth, viewSheet, async (req, res) => {
   try {
     const q = (req.query.search || req.query.q || '').trim();
     const limit = Math.min(parseInt(req.query.limit, 10) || 10, 50);
@@ -111,7 +132,7 @@ router.get('/clients-search', auth, async (req, res) => {
     const phoneDigits = q.replace(/\D/g, '');
     const params = [req.user.salonId, '%' + q + '%'];
     let where = `salon_id = $1 AND name ILIKE $2`;
-    if (phoneDigits.length >= 3) {
+    if (req.appointmentAccess.viewPhone && phoneDigits.length >= 3) {
       params.push('%' + phoneDigits + '%');
       where = `salon_id = $1 AND (name ILIKE $2 OR REGEXP_REPLACE(COALESCE(phone,''), '\\D', '', 'g') ILIKE $3)`;
     }
@@ -123,7 +144,7 @@ router.get('/clients-search', auth, async (req, res) => {
        LIMIT $${params.length}`,
       params
     );
-    res.json({ clients: rows });
+    res.json({ clients: forEmployee(req, rows) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -263,7 +284,7 @@ function parseOptionalId(value) {
   return Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : undefined;
 }
 
-router.get('/journal-context', auth, journalRole, async (req, res) => {
+router.get('/journal-context', auth, journalRole, viewSheet, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const rawId = req.query.record_id;
@@ -316,7 +337,7 @@ router.get('/journal-context', auth, journalRole, async (req, res) => {
       return res.status(409).json({ error: 'Клиент записи ещё не синхронизирован. Обновите карточку после синхронизации.' });
     }
     const { client_id, client_name, record_id } = record;
-    res.json({ client_id, client_name, record_id });
+    res.json(forEmployee(req, { client_id, client_name, record_id }));
   } catch {
     res.status(500).json({ error: 'Не удалось загрузить данные записи.' });
   }
@@ -327,7 +348,7 @@ function allowPrescriptionList(req, res, next) {
   next();
 }
 
-router.get('/', auth, allowPrescriptionList, async (req, res) => {
+router.get('/', auth, allowPrescriptionList, viewSheet, async (req, res) => {
   try {
     const { search = '', page = 1, limit = 20 } = req.query;
     const clientId = parseOptionalId(req.query.client_id);
@@ -344,7 +365,7 @@ router.get('/', auth, allowPrescriptionList, async (req, res) => {
         [salonId, recordId, clientId]);
       if (!record) return res.status(404).json({ error: 'Запись клиента не найдена.' });
     }
-    const where = `p.salon_id=$1 AND ($2='' OR c.name ILIKE '%'||$2||'%' OR c.phone ILIKE '%'||$2||'%')
+    const where = `p.salon_id=$1 AND ($2='' OR c.name ILIKE '%'||$2||'%' ${req.appointmentAccess.viewPhone ? "OR c.phone ILIKE '%'||$2||'%'" : ''})
                    AND ($3::int IS NULL OR c.id=$3)`;
     const offset = (parseInt(page) - 1) * parseInt(limit);
     const rows = await db.any(
@@ -398,11 +419,11 @@ router.get('/', auth, allowPrescriptionList, async (req, res) => {
        WHERE ${where}`,
       [salonId, search, clientId]
     );
-    res.json({ rows, total: parseInt(total.count) });
+    res.json({ rows: forEmployee(req, rows), total: parseInt(total.count) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.get('/:id/preview', auth, async (req, res) => {
+router.get('/:id/preview', auth, viewSheet, async (req, res) => {
   try {
     const p = await db.oneOrNone(
       `SELECT p.*, c.name as client_name, c.phone as client_phone, u.name as specialist_name, u.position as specialist_position, s.name as salon_name
@@ -414,13 +435,13 @@ router.get('/:id/preview', auth, async (req, res) => {
     const items = await db.any('SELECT * FROM home_care_items WHERE prescription_id=$1 ORDER BY time_of_day, sort_order', [req.params.id]);
     const tmpl = await loadTemplateConfig(req.user.salonId, p.salon_name);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(buildHomeCareHtml({ ...p, items }, tmpl));
+    res.send(buildHomeCareHtml(forEmployee(req, { ...p, items }), tmpl));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // Собирает PDF назначения салона. null — назначения нет (или чужой салон).
 // title — заголовок документа (вкладка браузера / свойства PDF).
-async function renderPrescriptionPdf(salonId, id, { title } = {}) {
+async function renderPrescriptionPdf(salonId, id, { title, viewPhone = true } = {}) {
   const p = await db.oneOrNone(
     `SELECT p.*, c.name as client_name, c.phone as client_phone, u.name as specialist_name, u.position as specialist_position, s.name as salon_name
      FROM home_care_prescriptions p LEFT JOIN clients c ON c.id=p.client_id AND c.salon_id=p.salon_id
@@ -429,7 +450,7 @@ async function renderPrescriptionPdf(salonId, id, { title } = {}) {
   );
   if (!p) return null;
   const items = await db.any('SELECT * FROM home_care_items WHERE prescription_id=$1 ORDER BY time_of_day, sort_order', [id]);
-  const prescription = { ...p, items };
+  const prescription = viewPhone ? { ...p, items } : redactPhones({ ...p, items });
   const tmpl = await loadTemplateConfig(salonId, prescription.salon_name);
   const html = buildHomeCareHtml(prescription, tmpl);
   let browser;
@@ -446,9 +467,9 @@ async function renderPrescriptionPdf(salonId, id, { title } = {}) {
   }
 }
 
-router.get('/:id/pdf', auth, async (req, res) => {
+router.get('/:id/pdf', auth, viewSheet, async (req, res) => {
   try {
-    const r = await renderPrescriptionPdf(req.user.salonId, req.params.id);
+    const r = await renderPrescriptionPdf(req.user.salonId, req.params.id, req.appointmentAccess);
     if (!r) return res.status(404).json({ error: 'Not found' });
     const clientName = (r.prescription.client_name || 'назначение').replace(/[^а-яёa-z0-9_\- ]/gi,'').slice(0,30);
     res.setHeader('Content-Type', 'application/pdf');
@@ -485,12 +506,12 @@ async function loadSendOptions(salonId, id) {
 }
 
 // GET /:id/send-options — какие мессенджеры доступны для клиента назначения.
-router.get('/:id/send-options', auth, async (req, res) => {
+router.get('/:id/send-options', auth, viewSheet, async (req, res) => {
   try {
     const o = await loadSendOptions(req.user.salonId, req.params.id);
     if (!o) return res.status(404).json({ error: 'Назначение не найдено' });
     res.json({
-      clientName: o.clientName, phone: o.phone, defaultChannel: o.defaultChannel,
+      clientName: forEmployee(req, o.clientName), phone: req.appointmentAccess.viewPhone ? o.phone : '***********', defaultChannel: o.defaultChannel,
       configured: transport.configured(),
       channels: o.channels.map(c => ({ channel: c.channel, label: c.label, available: c.available, reason: c.reason })),
     });
@@ -503,7 +524,7 @@ router.get('/:id/send-options', auth, async (req, res) => {
 // POST /:id/send {channel} — PDF назначения файлом «Лист назначения».
 // Авторство 'system' ДО отправки: эхо подписи иначе читалось бы ответом
 // администратора и ставило Милу на паузу (как у автоуведомлений).
-router.post('/:id/send', auth, async (req, res) => {
+router.post('/:id/send', auth, editSheet, async (req, res) => {
   try {
     const salonId = req.user.salonId;
     const channel = String((req.body && req.body.channel) || '').trim();
@@ -538,7 +559,7 @@ router.post('/:id/send', auth, async (req, res) => {
   }
 });
 
-router.get('/:id', auth, async (req, res) => {
+router.get('/:id', auth, viewSheet, async (req, res) => {
   try {
     const p = await db.oneOrNone(
       `SELECT p.*, c.name as client_name, c.phone as client_phone, u.name as specialist_name, u.position as specialist_position, s.name as salon_name
@@ -548,11 +569,11 @@ router.get('/:id', auth, async (req, res) => {
     );
     if (!p) return res.status(404).json({ error: 'Not found' });
     const items = await db.any('SELECT * FROM home_care_items WHERE prescription_id=$1 ORDER BY time_of_day, sort_order', [req.params.id]);
-    res.json({ ...p, items });
+    res.json(forEmployee(req, { ...p, items }));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.post('/', auth, async (req, res) => {
+router.post('/', auth, editSheet, async (req, res) => {
   try {
     const { client_id, face_procedures, body_procedures, hair_procedures, vitamins, notes, items = [], record_id, start_date, end_date } = req.body;
     const clientId = parseOptionalId(client_id);
@@ -614,7 +635,7 @@ router.post('/', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.put('/:id', auth, async (req, res) => {
+router.put('/:id', auth, editSheet, async (req, res) => {
   try {
     const { client_id, face_procedures, body_procedures, hair_procedures, vitamins, notes, items = [], record_id, start_date, end_date } = req.body;
     const clientId = parseOptionalId(client_id);
@@ -679,7 +700,7 @@ router.put('/:id', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.delete('/:id', auth, async (req, res) => {
+router.delete('/:id', auth, editSheet, async (req, res) => {
   try {
     await db.query('DELETE FROM home_care_prescriptions WHERE id=$1 AND salon_id=$2', [req.params.id, req.user.salonId]);
     res.json({ ok: true });
@@ -745,7 +766,7 @@ router.post('/template-settings/upload/:type', auth, (req, res) => {
 // GET /api/home-care/:id/adherence-history[?date=YYYY-MM-DD]
 // Heatmap data for admin: per-day expected/completed for the course range.
 // If `date` query is given, also returns items_for_day for that date.
-router.get('/:id/adherence-history', auth, async (req, res) => {
+router.get('/:id/adherence-history', auth, viewSheet, async (req, res) => {
   try {
     const presc = await db.oneOrNone(
       `SELECT id, salon_id, client_id, start_date, end_date
@@ -838,7 +859,7 @@ router.get('/:id/adherence-history', auth, async (req, res) => {
       );
     }
 
-    res.json({ success: true, ...response });
+    res.json(forEmployee(req, { success: true, ...response }));
   } catch (e) {
     console.error('[Adherence history error]', e.message);
     res.status(500).json({ error: e.message });

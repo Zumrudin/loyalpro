@@ -15,19 +15,31 @@ const clientLoyalty = require('../services/journal/client-loyalty');
 const staffSchedule = require('../services/journal/staff-schedule');
 const daySummary = require('../services/journal/day-summary');
 const access = require('../services/journal/access');
+const { getAppointmentAccess } = require('../services/appointment-access');
 router.use(auth, requireRole('owner', 'admin', 'admin_cashier', 'specialist'));
-router.use((req, res, next) => {
-  if (!access.allowed(req.user.role, req.method, req.path || req.url)) {
+router.use(async (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    req.appointmentAccess = await getAppointmentAccess(req.user);
+  } catch {
+    return res.status(502).json({ error: 'Не удалось проверить права сотрудника.', code: 'unavailable' });
+  }
+  if (!access.allowed(req.user.role, req.method, req.path || req.url, req.appointmentAccess, req.body)) {
     return res.status(403).json({ error: 'Доступен только просмотр журнала' });
   }
   next();
 });
-router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 const handle = fn => async (req, res) => {
-  try { res.json(access.present(await fn(req), req.user.role)); }
+  try {
+    const result = access.present(await fn(req), req.user.role, req.appointmentAccess);
+    if (/^\/(?:day|week|month|records\/-?\d+)\/?$/.test(req.path || req.url.split('?')[0])) {
+      result.appointmentAccess = req.appointmentAccess;
+    }
+    res.json(result);
+  }
   catch (e) {
     // Never return upstream messages (they can contain client data / credentials).
-    if (e instanceof m.JournalError) return res.status(e.status).json(access.present({ error: e.message, code: e.code }, req.user.role));
+    if (e instanceof m.JournalError) return res.status(e.status).json(access.present({ error: e.message, code: e.code }, req.user.role, req.appointmentAccess));
     res.status(502).json({ error: 'Не удалось загрузить данные. Обновите журнал.', code: 'unavailable' });
   }
 };
@@ -43,11 +55,11 @@ router.post('/payments', handle(req => payments.pay(req.user.salonId, req.user.u
 router.post('/payments/review', requireRole('owner'), handle(req => payments.review(req.user.salonId, req.user.userId || req.user.id, req.body)));
 // Local-first form sessions: validated on local data, executed by the outbox worker.
 router.post('/sessions/validate', handle(async req => {
-  const { options, overlay } = await sessions.validate(req.user.salonId, sessions.parseSession(req.body));
-  return { ok: true, options, overlay };
+  const { options, overlay } = await sessions.validate(req.user.salonId, sessions.parseSession(req.body), req.appointmentAccess);
+  return req.user.role === 'specialist' ? { ok: true } : { ok: true, options, overlay };
 }));
 // Saved locally only: YClients is updated by «Отправить в YClients» (dispatch).
-router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, sessions.parseSession(req.body))));
+router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, sessions.parseSession(req.body), req.appointmentAccess)));
 // Saved locally only; explicit dispatch executes the stored full-day snapshot.
 router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
 for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), handle(req =>
@@ -97,6 +109,6 @@ router.get('/slots', handle(req => {
   return service.slots(req.user.salonId, draft);
 }));
 for (const action of ['create', 'move', 'cancel', 'confirm']) {
-  router.post('/' + action, handle(req => service.mutate(req.user.salonId, req.user.userId || req.user.id, m.parseDraft(req.body, action))));
+  router.post('/' + action, handle(req => service.mutate(req.user.salonId, req.user.userId || req.user.id, m.parseDraft(req.body, action), { appointmentAccess: req.appointmentAccess })));
 }
 module.exports = router;

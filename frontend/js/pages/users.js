@@ -7,15 +7,20 @@ const ROLE_BG    = { owner: '#ede9fe', admin: '#dbeafe', specialist: '#d1fae5', 
 
 async function loadUsers() {
   try {
-    const d = await api('GET', '/api/users');
+    const [d, permissions] = await Promise.all([
+      api('GET', '/api/users'),
+      ME.role === 'owner'
+        ? api('GET', '/api/staff-permissions/status').catch(() => null)
+        : null,
+    ]);
     _usersData = d.users;
     document.getElementById('usersQuota').textContent =
       `Активных: ${d.active_count} из ${d.max_users} (тариф ${d.plan})`;
-    renderUsers(d.users);
+    renderUsers(d.users, permissions?.enabled === true);
   } catch(e) { notify('Ошибка загрузки: '+e.message, 'err'); }
 }
 
-function renderUsers(users) {
+function renderUsers(users, permissionsEnabled = false) {
   const tbody = document.getElementById('usersTbody');
   if (!users.length) { tbody.innerHTML = '<tr><td colspan="7" class="empty">Нет пользователей</td></tr>'; return; }
   tbody.innerHTML = users.map(u => `
@@ -30,6 +35,8 @@ function renderUsers(users) {
       <td>${u.is_active ? '<span style="color:#059669">Активен</span>' : '<span style="color:var(--t3)">Отключён</span>'}</td>
       <td style="color:var(--t3);font-size:12px">${u.last_login_at ? new Date(u.last_login_at).toLocaleDateString('ru') : '—'}</td>
       <td style="text-align:right">
+        ${permissionsEnabled && ME.role === 'owner' && u.is_active && ['admin', 'admin_cashier', 'specialist'].includes(u.role)
+          ? `<button class="btn btn-sec btn-sm" data-users-permissions="${Number(u.id)}">Права</button>` : ''}
         <button class="btn btn-sec btn-sm" data-users-edit="${u.id}">Изменить</button>
         ${u.is_active && u.role!=='owner' ? `<button class="btn btn-sm" style="color:var(--danger);border:1px solid var(--bd);margin-left:4px" data-users-deactivate="${u.id}">Отключить</button>` : ''}
       </td>
@@ -40,6 +47,8 @@ function renderUsers(users) {
   // quotes, opening XSS via stored names. Look up the row from _usersData by id.
   if (!tbody._usersDelegated) {
     tbody.addEventListener('click', (e) => {
+      const permissionsBtn = e.target.closest('[data-users-permissions]');
+      if (permissionsBtn) { openStaffPermissions(Number(permissionsBtn.dataset.usersPermissions)); return; }
       const editBtn = e.target.closest('[data-users-edit]');
       if (editBtn) { usersOpenEdit(parseInt(editBtn.dataset.usersEdit, 10)); return; }
       const deactBtn = e.target.closest('[data-users-deactivate]');

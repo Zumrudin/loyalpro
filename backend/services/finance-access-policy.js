@@ -50,7 +50,9 @@ function normalizePolicy(raw) {
     if (list.some(a => !ALL_ACTIONS.includes(a))) bad(`actions: известные действия — ${ALL_ACTIONS.join(', ')}.`);
     actions = list;
   }
-  return { granted: true, actions, accounts, historyDays };
+  if (raw.cashboxView !== undefined && typeof raw.cashboxView !== 'boolean') bad('cashboxView — логическое значение.');
+  return { granted: true, actions, accounts, historyDays,
+    ...(raw.cashboxView === undefined ? {} : { cashboxView: raw.cashboxView }) };
 }
 
 // Итоговый доступ пользователя: роль owner/admin даёт полный доступ, политика
@@ -58,13 +60,15 @@ function normalizePolicy(raw) {
 function resolveAccess(user, policies = []) {
   const roleOk = DEFAULT_ROLES.includes(user && user.role);
   const raw = Array.isArray(policies) ? policies.find(p => p && p.userId != null && p.userId === (user && user.userId)) : null;
-  if (!roleOk && (!EMPLOYEE_ROLES.includes(user?.role) || !Array.isArray(raw?.actions) || !raw.actions.length)) return DENIED;
+  if (!roleOk && (!EMPLOYEE_ROLES.includes(user?.role) || !Array.isArray(raw?.actions) ||
+      (!raw.actions.length && raw.cashboxView !== true))) return DENIED;
   const p = normalizePolicy(raw || {});
   return {
     granted: true,
     actions: p.actions === null ? [...ALL_ACTIONS] : p.actions,
     accounts: p.accounts,
     historyDays: p.historyDays,
+    cashboxView: p.cashboxView ?? (p.actions === null || p.actions.includes('accounts')),
   };
 }
 

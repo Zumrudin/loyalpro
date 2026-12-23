@@ -40,7 +40,7 @@ function setup(over = {}) {
     if (/FROM journal_record_prefs/.test(sql)) return state.prefs || null;
     if (/INSERT INTO journal_outbox/.test(sql)) {
       if (state.outbox) return null;
-      state.outbox = { id: 7, request_hash: args[3], status: 'queued' };
+      state.outbox = { id: 7, user_id: args[2], request_hash: args[3], status: 'queued' };
       state.inserted.push(args);
       return { id: 7, status: 'queued' };
     }
@@ -573,7 +573,7 @@ describe('delete review fixes (12.11.2026)', () => {
     expect(JSON.parse(state.inserted[0][6]).map(x => x.kind)).toEqual(['delete']);
   });
   test('replay of a local cancel answers the same', async () => {
-    state.outbox = { id: 9, request_hash: require('./services/journal/model').fingerprint(parse({ recordId: -5, status: 'delete' })), status: 'cancelled' };
+    state.outbox = { id: 9, user_id: 4, request_hash: require('./services/journal/model').fingerprint(parse({ recordId: -5, status: 'delete' })), status: 'cancelled' };
     expect(await s.enqueue(3, 4, parse({ recordId: -5, status: 'delete' }))).toEqual({ outboxId: 9, recordId: -5, status: 'cancelled', duplicate: true });
   });
 });
@@ -650,4 +650,32 @@ describe('unsent payment deleted in the journal (dropPayments, 13.11.2026)', () 
     expect(next[1]).toMatchObject({ params: { attendance: 1 }, state: 'pending' });
     expect(s.withoutDrops(steps, new Set([OP2])).next.map(x => x.kind)).toEqual(['create', 'pay']);
   });
+});
+
+describe('appointment line restrictions at save', () => {
+  const restricted = { editComposition: false, editPrice: false, editDiscount: false };
+  test.each([
+    [{ unitPrice: 2999 }, 'стоимость'],
+    [{ quantity: 2 }, 'состав'],
+    [{ mode: 'total', total: 2999 }, 'скидку'],
+  ])('denies protected changes on preview and enqueue', async (changes, reason) => {
+    const session = parse({ recordId: 42, edit: { lines: [{ serviceId: 900, unitPrice: 3000, quantity: 1, ...changes }] } });
+    await expect(s.validate(3, session, restricted)).rejects.toThrow(reason);
+    await expect(s.enqueue(3, 5, session, restricted)).rejects.toThrow(reason);
+    expect(state.inserted).toHaveLength(0);
+  });
+  test('queues allowed price edit with restrictions for the eventual live recheck', async () => {
+    const permissions = { ...restricted, editPrice: true };
+    const session = parse({ recordId: 42, edit: { lines: [{ serviceId: 900, unitPrice: 2999, quantity: 1 }] } });
+    await s.enqueue(3, 5, session, permissions);
+    expect(JSON.parse(state.inserted[0][6])).toEqual([expect.objectContaining({ kind: 'edit', appointmentAccess: permissions })]);
+  });
+});
+
+test('another employee cannot replay an accepted line edit by using the same session key and payload', async () => {
+  const edit = parse({ recordId: 42, edit: { lines: [{ serviceId: 900, unitPrice: 2999, quantity: 1 }] } });
+  const granted = { editComposition: false, editPrice: true, editDiscount: false };
+  await s.enqueue(3, 4, edit, granted);
+  await expect(s.enqueue(3, 5, edit, granted)).rejects.toMatchObject({ status: 409, code: 'session_used' });
+  expect(state.inserted).toHaveLength(1);
 });

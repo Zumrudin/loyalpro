@@ -76,6 +76,7 @@ function mountRoutes(app) {
   app.use('/api/service-catalog',   require('./service-catalog'));
   app.use('/api/journal',           require('./journal'));
   app.use('/api/economics',         require('./economics'));
+  app.use('/api/staff-permissions', require('./staff-permissions'));
   app.use('/api/finance',           require('./finance'));
   app.use('/api/stock',             require('./stock'));
   // «Документы»: admin-роутер ДО общего — иначе /api/edocs поймал бы и /api/edocs/admin/*.

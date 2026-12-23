@@ -85,7 +85,7 @@ function parse(input) {
   if (!Object.keys(out).some(k => k !== 'servicesVersion')) m.fail('Нет изменений для сохранения.');
   return out;
 }
-async function patch(salon, record, input, src, availability, paid = false) {
+async function patch(salon, record, input, src, availability, paid = false, appointmentAccess) {
   const edit = parse(input);
   const shortening = isDurationOnlyShortening(record, edit);
   if (edit.lines && edit.servicesVersion && edit.servicesVersion !== m.servicesRevision(record)) m.fail('Услуги визита изменились. Откройте карточку заново.', 409, 'edit_conflict');
@@ -122,7 +122,11 @@ async function patch(salon, record, input, src, availability, paid = false) {
     const policy = require('../service-catalog-policy');
     const managed = await policy.load(salon.id);
     const addedIds = edit.lines.filter(l => !existing.some(s => Number(s.id) === l.serviceId)).map(l => l.serviceId);
-    await require('./service-assignments').requireAssigned(salon.id, addedIds, record.staff_id);
+    const added = await require('./service-assignments').requireAssigned(salon.id, addedIds, record.staff_id);
+    require('./line-permissions').checkEdit(edit.lines, existing, appointmentAccess, id => {
+      const service = added.find(s => Number(s.yclientsId) === id);
+      return service?.staffDetails?.find(s => Number(s.id) === Number(record.staff_id))?.priceMin ?? service?.priceMin;
+    });
     out.services = edit.lines.map(l => {
       const old = existing.find(s => Number(s.id) === l.serviceId);
       const service = all.find(s => Number(s.id) === l.serviceId);
@@ -132,7 +136,9 @@ async function patch(salon, record, input, src, availability, paid = false) {
       // contradict the new cost (YClients recalculates them from cost).
       const { cost_to_pay, manual_cost, ...kept } = old || {};
       return { ...kept, id: l.serviceId, title: String(old?.title || service?.title || ''), amount: l.quantity,
-        cost_per_unit: l.unitPrice, first_cost: l.gross, discount: l.discount, cost: l.total };
+        cost_per_unit: l.unitPrice, first_cost: l.gross,
+        discount: appointmentAccess?.editDiscount === false && old?.discount != null ? Number(old.discount) : l.discount,
+        cost: l.total };
     });
     // Quantity/price changes cannot collide; only a different SET of services
     // (equipment) can.

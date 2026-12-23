@@ -1,5 +1,7 @@
 // Existing home-care sheets for the client on the current journal record.
 async function jrOpenPrescriptions(record) {
+  if (!jrCanViewPrescription(record)) return false;
+  const canEdit = jrAppointmentAllows('editPrescription', record);
   if (journal.session?.edit?.client) {
     jrMessage('Сохраните смену клиента, чтобы открыть его листы назначения.');
     return false;
@@ -20,7 +22,7 @@ async function jrOpenPrescriptions(record) {
     const page = section.page;
     page.innerHTML = `<div class="jr-prescription-head">
       <strong>${jrEscape(context.client_name || 'Клиент')}</strong>
-      <button type="button" class="btn btn-pri" id="jrPrescriptionNew">Новое назначение</button>
+      ${canEdit ? '<button type="button" class="btn btn-pri" id="jrPrescriptionNew">Новое назначение</button>' : ''}
     </div>
     <div class="tw jr-prescription-table"><table>
       <thead><tr><th>Дата</th><th>Специалист</th><th>Курс</th><th>Заметка</th><th>%</th><th>Действия</th></tr></thead>
@@ -30,14 +32,14 @@ async function jrOpenPrescriptions(record) {
     <p class="jr-error jr-prescription-error" role="alert" hidden></p>`;
 
     const scope = {
-      context, host: jrEl('jrModal'), body: section.body,
+      context, canEdit, canSend: canEdit && jrCanViewPhones(record), host: jrEl('jrModal'), body: section.body,
       editorHost: section.content, listPage: page, footer: section.footer,
       pageNumber: 1, load: loadPage,
     };
     section.closeOverlay = () => hcCloseJournalOverlay(scope);
     section.cleanup = () => hcLeaveJournal(scope);
     hcEnterJournal(scope);
-    jrEl('jrPrescriptionNew').onclick = () => hcOpenNew();
+    if (canEdit) jrEl('jrPrescriptionNew').onclick = () => hcOpenNew();
 
     const tbody = page.querySelector('tbody');
     const pager = page.querySelector('.jr-prescription-pager');

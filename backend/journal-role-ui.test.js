@@ -19,7 +19,7 @@ function harness(role) {
   for (const file of files) vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/pages', file), 'utf8'), context);
   return { context, get, run: code => vm.runInContext(code, context) };
 }
-const record = { id: 1, staffId: 1, clientName: 'Синтетический пациент', clientPhone: '70000000000',
+const record = { id: 1, servicesVersion: 'a'.repeat(64), staffId: 1, clientName: 'Синтетический пациент', clientPhone: '70000000000',
   date: '2030-04-02', time: '11:00', duration: 60, attendance: 0, services: [{ title: 'Услуга', cost: 100 }], comment: 'Синтетический комментарий' };
 
 test.each(['owner', 'admin', 'admin_cashier', 'specialist', 'unknown', undefined])('journal capabilities fail closed for role %s', role => {
@@ -35,7 +35,7 @@ test('server capabilities can restrict an otherwise authorized editor', () => {
   const h = harness('admin');
   h.run('journal.data = {capabilities:{canEdit:false,canViewPhones:false,canUseClientTools:false}}');
   expect(h.context.jrCanEditJournal()).toBe(false);
-  expect(h.context.jrPhoneHtml(record)).toBe('');
+  expect(h.context.jrPhoneHtml(record)).toContain('***********');
 });
 test('specialist card only renders detail and history without client tools, phone or mutations', () => {
   const h = harness('specialist');
@@ -76,9 +76,45 @@ test('cashier keeps phone but cannot open global client card, stock or staff sch
   const h = harness('admin_cashier');
   expect(h.context.jrPhoneHtml(record)).toContain('70000000000');
   expect(h.context.jrClientPanel(record, false, true)).not.toContain('id="jrClientLink"');
+  expect(h.context.jrClientPanel(record, false, true)).toContain('id="jrPrescriptionsOpen"');
   expect(h.context.jrStaffMenuButton({ id: 1, name: 'Сотрудник' }, record.date, 'Сотрудник')).not.toContain('data-staff-action');
   await h.context.jrOpenClientCard(record);
   await h.context.jrLoadClients('synthetic');
   expect(h.context.fetch).not.toHaveBeenCalled();
   expect(h.context.jrCanUseStock()).toBe(false);
+});
+
+test('appointment actions independently restrict the card and the client lookup', async () => {
+  const h = harness('admin');
+  h.context.jrRub = amount => String(amount);
+  const access = { viewPrescription: false, editPrescription: false, viewPhone: false, editComposition: false, editPrice: true, editDiscount: false };
+  h.run('journal.data = {appointmentAccess:' + JSON.stringify(access) + '}');
+  const html = h.context.jrAppointmentCard(record);
+  expect(html).toContain('***********');
+  expect(html).not.toContain('tel:');
+  expect(html).not.toContain('id="jrPrescriptionsOpen"');
+  expect(html).toContain('data-service-line');
+  expect(html).not.toContain('id="jrCardServiceSearch"');
+  expect(h.context.jrLineEditable('quantity', record)).toBe(false);
+  expect(h.context.jrLineEditable('unitPrice', record)).toBe(true);
+  expect(h.context.jrLineEditable('total', record)).toBe(false);
+  await h.context.jrLoadClients();
+  expect(h.context.fetch).not.toHaveBeenCalled();
+});
+
+test('specialist grants expose only service lines, phone and prescription for a saved visit', async () => {
+  const h = harness('specialist');
+  const access = { viewPrescription: true, editPrescription: true, viewPhone: true, editComposition: true, editPrice: true, editDiscount: false };
+  h.run('journal.data = {appointmentAccess:' + JSON.stringify(access) + '}');
+  const html = h.context.jrAppointmentCard(record);
+  for (const id of ['jrCopyPhone', 'jrSaveChanges', 'jrCardServiceSearch', 'jrPrescriptionsOpen']) expect(html).toContain(id);
+  for (const id of ['jrPaymentOpen', 'jrTabChat', 'jrMove', 'jrRebook', 'jrChangeClient']) expect(html).not.toContain(id);
+  expect(h.context.jrCanCreateAppointment()).toBe(false);
+  expect(h.context.jrLineEditable('total', record)).toBe(false);
+  h.context.jrRenderRecord(record);
+  const body = { sessionId: 'synthetic', recordId: record.id, edit: { servicesVersion: record.servicesVersion, lines: [{serviceId: 1, unitPrice: 125, quantity: 1, discount: 0, mode: 'discount'}] } };
+  await h.context.jrApi('sessions/validate', body);
+  await expect(h.context.jrApi('sessions', { ...body, move: {} })).rejects.toMatchObject({ status: 403 });
+  await expect(h.context.jrApi('sessions', { ...body, edit: { lines: [], attendance: 1 } })).rejects.toMatchObject({ status: 403 });
+  expect(h.context.fetch).toHaveBeenCalledTimes(1);
 });

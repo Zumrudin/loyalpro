@@ -132,7 +132,7 @@ function jrLineEditors(choices, selected) {
   }
   jrEl('jrServiceSelection').innerHTML = rows.map(s => {
     const line=journal.lines[s.id], calc=jrLineCalculation(line);
-    return `<section class="jr-line-editor"><div class="jr-line-heading"><strong>${jrEscape(s.title)}</strong><button type="button" data-remove-service="${s.id}" aria-label="Удалить услугу">×</button></div><div class="jr-line-fields"><label>Кол-во<input type="number" min="1" max="100" step="1" required data-line="${s.id}" data-field="quantity" value="${line.quantity}"></label><label>Цена, ₽<input type="number" min="0" max="1000000000" step="0.01" required data-line="${s.id}" data-field="unitPrice" value="${jrEscape(line.unitPrice)}"></label><label>Скидка, %<input type="number" min="0" max="100" step="0.01" required data-line="${s.id}" data-field="discount" value="${line.mode==='total' ? calc?.discount ?? 0 : line.discount}"></label><label>Итого, ₽<input type="number" min="0" step="0.01" required data-line="${s.id}" data-field="total" value="${calc?.total ?? ''}"></label></div>${calc ? '' : '<p class="jr-hint">Проверьте цену, количество и скидку.</p>'}</section>`;
+    return `<section class="jr-line-editor"><div class="jr-line-heading"><strong>${jrEscape(s.title)}</strong><button type="button" data-remove-service="${s.id}" aria-label="Удалить услугу">×</button></div><div class="jr-line-fields"><label>Кол-во<input type="number" min="1" max="100" step="1" required data-line="${s.id}" data-field="quantity" value="${line.quantity}"></label><label>Цена, ₽<input type="number" min="0" max="1000000000" step="0.01" required data-line="${s.id}" data-field="unitPrice"${jrLineEditable('unitPrice') ? '' : ' disabled'} value="${jrEscape(line.unitPrice)}"></label><label>Скидка, %<input type="number" min="0" max="100" step="0.01" required data-line="${s.id}" data-field="discount"${jrLineEditable('discount') ? '' : ' disabled'} value="${line.mode==='total' ? calc?.discount ?? 0 : line.discount}"></label><label>Итого, ₽<input type="number" min="0" step="0.01" required data-line="${s.id}" data-field="total"${jrLineEditable('total') ? '' : ' disabled'} value="${calc?.total ?? ''}"></label></div>${calc ? '' : '<p class="jr-hint">Проверьте цену, количество и скидку.</p>'}</section>`;
   }).join('');
   jrEl('jrServiceSelection').querySelectorAll('[data-line]').forEach(input => {input.onchange=()=>{
     const line=journal.lines[input.dataset.line],field=input.dataset.field;
@@ -212,7 +212,7 @@ function jrUpdateEndTime() {
   jrEl('jrEndTime').value = time && journal.duration ? jrTimeLabel(jrMinutes(time) + journal.duration) : '—';
 }
 function jrForm(record, preset = {}) {
-  if (!jrCanEditJournal()) return false;
+  if (!jrCanEditJournal() || !record && !jrAppointmentAllows('editComposition')) return false;
   if (!journal.data) return;
   journal.modalRequest++; journal.slotRequest++;
   journal.slots = []; journal.duration = null; journal.selectedClient = null; journal.lines = {}; journal.payAfterCreate = null;

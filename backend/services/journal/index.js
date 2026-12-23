@@ -171,10 +171,11 @@ async function notifyPref(salonId, id) {
 }
 // `src` defaults to live YClients: the write path (prepare) must verify against
 // the source of truth. Only slots() (a UI read) passes the local source.
-async function availability(salon, draft, record, src = sources.live(salon)) {
+async function availability(salon, draft, record, src = sources.live(salon), appointmentAccess) {
   const { staff, services } = await catalog(salon, src);
   if (!staff.some(s => Number(s.id) === draft.staffId)) m.fail('Сотрудник недоступен.', 409);
   const local = !record && draft.serviceSource === 'internal' ? await localCatalog.resolve(salon, draft.serviceIds) : null;
+  if (draft.action === 'create') require('./line-permissions').checkCreate(draft, appointmentAccess, local);
   if (local && local.some(s => !localCatalog.journalService(s).staffIds.includes(draft.staffId))) m.fail('Услуга не назначена сотруднику во внутреннем каталоге.',409);
   const ids = record ? (record.services || []).map(s => Number(s.id)) : local ? local.map(s => Number(s.yclients_id)) : draft.serviceIds;
   if (!ids?.length) m.fail('В записи нет услуг.', 409);
@@ -253,13 +254,13 @@ async function prepare(salon, draft, opts = {}) {
     if (draft.action !== 'edit') editable(record);
   }
   if (draft.action === 'edit') {
-    const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.live(salon), availability, opts.paid === true);
+    const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.live(salon), availability, opts.paid === true, opts.appointmentAccess);
     return { staff_id: record.staff_id, services: record.services, client: record.client,
       datetime: record.datetime, seance_length: record.seance_length, comment: record.comment || '',
       attendance: record.attendance, ...m.recordExtras(record), ...patch, save_if_busy: false, send_sms: false };
   }
   if (draft.action === 'create' || draft.action === 'move') {
-    const available = await availability(salon, draft, record, sources.live(salon));
+    const available = await availability(salon, draft, record, sources.live(salon), opts.appointmentAccess);
     if (!available.slots.includes(draft.time)) m.fail('Время уже занято или вне графика. Выберите другое.', 409, 'slot_taken');
     return {
       ...(record ? {

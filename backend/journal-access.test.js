@@ -1,4 +1,9 @@
 'use strict';
+jest.mock('./services/appointment-access', () => ({
+  ...jest.requireActual('./services/appointment-access'), getAppointmentAccess: jest.fn(),
+}));
+const appointment = require('./services/appointment-access');
+
 jest.mock('./config', () => ({ JWT_SECRET: 'synthetic-test-secret' }));
 jest.mock('./services/journal', () => ({ day: jest.fn(), week: jest.fn(), detail: jest.fn(), slots: jest.fn(), mutate: jest.fn(), pending: jest.fn(), review: jest.fn() }));
 jest.mock('./services/journal/payments', () => ({ options: jest.fn(), pay: jest.fn(), review: jest.fn(), parse: jest.fn(v => v) }));
@@ -36,7 +41,10 @@ const dto = () => ({
     _sync: { errorText: 'Ответ содержит 70000000001', status: 'failed' }, services: [{ id: 9, title: 'Услуга' }],
   }], history: [{ before: { phone: '70000000001' }, after: { comment: 'Телефон 70000000001' } }],
 });
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => { jest.clearAllMocks();
+  appointment.getAppointmentAccess.mockImplementation(async ({ role }) =>
+    Object.fromEntries(Object.keys(appointment.labels).map(k => [k, appointment.roleActions(role).includes(k)])));
+});
 
 test.each(['owner', 'admin', 'admin_cashier'])('%s may edit and see phones', role => {
   expect(access.canEdit(role)).toBe(true);
@@ -135,4 +143,16 @@ test.each([['GET', '/staff-schedule/changes'], ['POST', '/staff-schedule/81/retr
   expect((await call(method, path, { role: 'admin_cashier', query: { role: 'owner' }, body: { role: 'owner' } })).status).toBe(403);
   expect(schedule.changes).not.toHaveBeenCalled();
   expect(schedule.recover).not.toHaveBeenCalled();
+});
+
+test('phone permission is read again when opening a card after a calendar view', async () => {
+  service.day.mockResolvedValue(dto());
+  service.detail.mockResolvedValue(dto().records[0]);
+  const calendar = await call('GET', '/day', { role: 'admin', query: { date: '2030-04-01' } });
+  expect(calendar.body.appointmentAccess.viewPhone).toBe(true);
+  appointment.getAppointmentAccess.mockResolvedValueOnce({ viewPhone: false });
+  const result = await call('GET', '/records/81', { role: 'admin', query: { viewPhone: true } });
+  expect(result.body.appointmentAccess.viewPhone).toBe(false);
+  expect(result.body.capabilities.canViewPhones).toBe(false);
+  expect(JSON.stringify(result.body)).not.toContain('70000000001');
 });

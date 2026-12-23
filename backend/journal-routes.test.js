@@ -1,4 +1,9 @@
 'use strict';
+jest.mock('./services/appointment-access', () => ({
+  ...jest.requireActual('./services/appointment-access'), getAppointmentAccess: jest.fn(),
+}));
+const appointment = require('./services/appointment-access');
+
 jest.mock('./config', () => ({ JWT_SECRET: 'synthetic-test-secret' }));
 jest.mock('./services/journal/payments', () => ({options:jest.fn(),pay:jest.fn(),review:jest.fn(),parse:jest.fn(v=>v)}));
 jest.mock('./services/journal/payments-local', () => ({localPaymentOptions:jest.fn()}));
@@ -20,11 +25,25 @@ function call(method, url, { user = { role: 'owner', salonId: 3, userId: 4 }, qu
     router.handle({ method, url, query, body, headers: {}, __user: user }, res, () => resolve({ status: 404 }));
   });
 }
-beforeEach(() => jest.clearAllMocks());
-test.each(['specialist','admin_cashier','unknown'])('rejects %s on reads and writes', async role => {
+beforeEach(() => { jest.clearAllMocks();
+  appointment.getAppointmentAccess.mockImplementation(async ({ role }) =>
+    Object.fromEntries(Object.keys(appointment.labels).map(k => [k, appointment.roleActions(role).includes(k)])));
+});
+test.each(['unknown'])('rejects %s on reads and writes', async role => {
   expect((await call('GET', '/day', { user: { role } })).status).toBe(403);
   expect((await call('POST', '/create', { user: { role } })).status).toBe(403);
   expect(service.day).not.toHaveBeenCalled(); expect(service.mutate).not.toHaveBeenCalled();
+});
+test.each(['specialist','admin_cashier'])('%s can read the journal with role capabilities', async role => {
+  service.day.mockResolvedValue({ records: [] });
+  const result = await call('GET', '/day', { user: { role, salonId: 3 }, query: { date: '2030-04-01' } });
+  expect(result.status).toBe(200);
+  expect(result.body.capabilities).toMatchObject({ canEdit: role === 'admin_cashier', canViewPhones: role === 'admin_cashier' });
+  expect(service.day).toHaveBeenCalledWith(3, '2030-04-01');
+});
+test('specialist writes are denied before draft parsing or integration', async () => {
+  expect((await call('POST', '/create', { user: { role: 'specialist', salonId: 3 }, body: { role: 'owner' } })).status).toBe(403);
+  expect(service.mutate).not.toHaveBeenCalled();
 });
 test('requires auth', async () => expect((await call('GET', '/day', { user: null })).status).toBe(401));
 test('day summary scopes by JWT, validates date, restricts role, and sanitizes errors', async () => {
@@ -38,8 +57,9 @@ test('day summary scopes by JWT, validates date, restricts role, and sanitizes e
   summary.load.mockClear();
   expect((await call('GET','/day-summary',{query:{date:'2030-02-30'}})).status).toBe(400);
   expect((await call('GET','/day-summary',{query,user:null})).status).toBe(401);
-  expect((await call('GET','/day-summary',{query,user:{role:'specialist',salonId:3}})).status).toBe(403);
   expect(summary.load).not.toHaveBeenCalled();
+  expect((await call('GET','/day-summary',{query,user:{role:'specialist',salonId:3}})).status).toBe(200);
+  expect(summary.load).toHaveBeenCalledWith(3,'2030-04-02');
   summary.load.mockRejectedValue(new Error('synthetic-private-error'));
   const failed = await call('GET','/day-summary',{query});
   expect(failed.status).toBe(502);
@@ -91,7 +111,7 @@ test('payment form ?local=1 reads the local loader, accepts queued negative ids'
  const payments=require('./services/journal/payments');
  const local=require('./services/journal/payments-local');
  local.localPaymentOptions.mockResolvedValue({local:true});
- expect((await call('GET','/payments/-7',{query:{local:'1'}})).body).toEqual({local:true});
+ expect((await call('GET','/payments/-7',{query:{local:'1'}})).body).toEqual({local:true,capabilities:{canEdit:true,canViewPhones:true,canUseClientTools:true,canManageSchedule:true}});
  expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7);
  expect(payments.options).not.toHaveBeenCalled();
  expect((await call('GET','/payments/-7')).status).toBe(400);
@@ -108,7 +128,7 @@ test('week and month: validated input, tenant from JWT', async () => {
   expect((await call('GET', '/week', { query: { date: 'x' } })).status).toBe(400);
   expect((await call('GET', '/month', { query: { month: '2030-04' } })).status).toBe(200);
   expect(month.month).toHaveBeenCalledWith(3, '2030-04');
-  expect((await call('GET', '/week', { user: { role: 'specialist' }, query: { date: '2030-04-01' } })).status).toBe(403);
+  expect((await call('GET', '/week', { user: { role: 'specialist', salonId: 3 }, query: { date: '2030-04-01' } })).status).toBe(200);
 });
 
 test('record history: id validated, tenant from JWT', async () => {
@@ -121,12 +141,13 @@ test('record history: id validated, tenant from JWT', async () => {
   expect((await call('GET', '/records/abc/history')).status).toBe(400);
 });
 
-test('record history denies anonymous and specialist access and ignores a requested tenant', async () => {
+test('record history denies anonymous, permits specialist read, and ignores a requested tenant', async () => {
   const history = require('./services/journal/history');
   history.load.mockResolvedValue({ recordId: 8, events: [] });
   expect((await call('GET', '/records/8/history', { user: null })).status).toBe(401);
-  expect((await call('GET', '/records/8/history', { user: { role: 'specialist', salonId: 3 } })).status).toBe(403);
   expect(history.load).not.toHaveBeenCalled();
+  expect((await call('GET', '/records/8/history', { user: { role: 'specialist', salonId: 3 } })).status).toBe(200);
+  expect(history.load).toHaveBeenCalledWith(3, 8);
   expect((await call('GET', '/records/8/history', { query: { salonId: 999 } })).status).toBe(200);
   expect(history.load).toHaveBeenCalledWith(3, 8);
 });
@@ -137,7 +158,7 @@ test('client summary: tenant from JWT, query passed as is (validated in the modu
   const res = await call('GET', '/clients/summary', { query: { phone: '79200255591', salonId: 99 } });
   expect(res.status).toBe(200); expect(res.headers['Cache-Control']).toBe('no-store');
   expect(cs.summary).toHaveBeenCalledWith(3, expect.objectContaining({ phone: '79200255591' }));
-  expect((await call('GET', '/clients/summary', { user: { role: 'admin_cashier' }, query: { phone: '79200255591' } })).status).toBe(403);
+  expect((await call('GET', '/clients/summary', { user: { role: 'admin_cashier', salonId: 3 }, query: { phone: '79200255591' } })).status).toBe(200);
 });
 
 const schedule = require('./services/journal/staff-schedule');
@@ -168,4 +189,62 @@ test('schedule endpoints reject missing auth, other roles, invalid dates and IDs
   expect((await call('POST','/staff-schedule',{body:{sessionId:'12345678-1234-4123-8123-123456789012',staffId:5,date:'2030-02-30',action:'remove'}})).status).toBe(400);
   expect((await call('POST','/staff-schedule/invalid/dismiss')).status).toBe(400);
   expect(schedule.enqueue).not.toHaveBeenCalled(); expect(schedule.recover).not.toHaveBeenCalled();
+});
+
+describe('назначенные права в окне записи специалиста', () => {
+  const user = { role: 'specialist', salonId: 3, userId: 4 };
+  const granted = { editComposition: false, editPrice: true, editDiscount: false, viewPhone: false };
+  const body = {
+    sessionId: '01234567-abcd-4123-a012-345678912345', recordId: 8,
+    edit: { servicesVersion: 'a'.repeat(64), lines: [{ serviceId: 99, quantity: 1, unitPrice: 80, discount: 0 }] },
+  };
+  const sessions = require('./services/journal/sessions');
+  beforeEach(() => {
+    appointment.getAppointmentAccess.mockResolvedValue(granted);
+    jest.spyOn(sessions, 'validate').mockResolvedValue({ options: { accounts: ['private'] }, overlay: { services: [] } });
+    jest.spyOn(sessions, 'enqueue').mockResolvedValue({ recordId: 8, outboxId: 6, status: 'queued' });
+  });
+  afterEach(() => jest.restoreAllMocks());
+  test('phone grant applies to the card without granting journal edits or client tools', async () => {
+    service.detail.mockResolvedValue({ id: 8, clientPhone: 'private-test-field' });
+    expect((await call('GET', '/records/8', { user })).body).not.toHaveProperty('clientPhone');
+    appointment.getAppointmentAccess.mockResolvedValue({ ...granted, viewPhone: true });
+    const res = await call('GET', '/records/8', { user });
+    expect(res.body).toMatchObject({ clientPhone: 'private-test-field', capabilities: {
+      canEdit: false, canUseClientTools: false, canViewPhones: true,
+    } });
+    expect((await call('GET', '/clients/summary', { user })).status).toBe(403);
+  });
+  test('validates and saves only service lines using the authenticated employee and salon', async () => {
+    const preview = await call('POST', '/sessions/validate', { user, body });
+    expect(preview.status).toBe(200);
+    expect(preview.body).toEqual({ ok: true, capabilities: expect.objectContaining({ canEdit: false, canViewPhones: false }) });
+    expect((await call('POST', '/sessions', { user, body })).status).toBe(200);
+    expect(sessions.enqueue).toHaveBeenCalledWith(3, 4, expect.objectContaining({ recordId: 8 }), granted);
+    appointment.getAppointmentAccess.mockResolvedValue({ ...granted, editPrice: false });
+    expect((await call('POST', '/sessions', { user, body })).status).toBe(403);
+    expect(sessions.enqueue).toHaveBeenCalledTimes(1);
+  });
+  test.each([
+    { edit: { lines: body.edit.lines } }, { status: 'confirm' }, { create: {} }, { move: {} }, { removePayments: [] }, { payments: [] }, { dropPayments: [] },
+    { salonId: 77 }, { appointmentAccess: granted }, { edit: { ...body.edit, notifyClient: false } },
+    { edit: { ...body.edit, attendance: 1 } }, { edit: { ...body.edit, client: {} } },
+    { edit: { lines: [{ ...body.edit.lines[0], attendance: 1 }] } },
+  ])('rejects mixed or out-of-scope packages before validation and enqueue', async extra => {
+    for (const url of ['/sessions/validate', '/sessions']) {
+      expect((await call('POST', url, { user, body: { ...body, ...extra } })).status).toBe(403);
+    }
+    expect(sessions.validate).not.toHaveBeenCalled();
+    expect(sessions.enqueue).not.toHaveBeenCalled();
+  });
+});
+
+
+test('phone masking preserves the generated service revision for subsequent edits', async () => {
+  const servicesVersion = 'a'.repeat(51) + '123456789012' + 'b';
+  service.detail.mockResolvedValue({ id: 8, servicesVersion, comment: '123456789012' });
+  appointment.getAppointmentAccess.mockResolvedValue({ editComposition: true, viewPhone: false });
+  const result = await call('GET', '/records/8', { user: { role: 'specialist', salonId: 3, userId: 4 } });
+  expect(result.body.servicesVersion).toBe(servicesVersion);
+  expect(result.body.comment).not.toContain('123456789012');
 });

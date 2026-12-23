@@ -46,13 +46,13 @@ function jrDeleteRecord(r) {
 }
 // «Записать повторно»: the same client and services, the date is chosen anew.
 function jrRebook(r) {
-  if (!jrCanEditJournal()) return false;
+  if (!jrCanEditJournal() || !jrAppointmentAllows('editComposition', r)) return false;
   // Unsaved card edits are not dropped silently: ask first, as on close.
   const kind = journal.session?.edit ? jrUnsavedKind() : null;
   if (kind) return jrAskClose(kind);
   const ids = new Set((r.services || []).map(s => Number(s.id)));
   const serviceIds = (journal.data?.services || []).filter(s => ids.has(Number(s.yclientsId)) && (s.staffIds || []).includes(r.staffId)).map(s => s.id);
-  jrForm(null, { staffId: r.staffId, date: '', serviceIds, client: { name: r.clientName, phone: r.clientPhone || '' } });
+  jrForm(null, { staffId: r.staffId, date: '', serviceIds, client: { name: r.clientName, phone: jrCanViewPhones(r) ? r.clientPhone || '' : '' } });
   journal.formTouched = true; // a preset form counts as changed: closing asks
 }
 
@@ -87,36 +87,36 @@ function jrTools(record, card = false) {
   const live = !!record && Number.isFinite(Number(record.id)) && Number(record.id) !== 0;
   const ids = { 'Списание расходников': card && record ? 'jrConsumablesOpen' : null, 'История изменений': live ? 'jrHistoryOpen' : null,
     'Расширенные поля': card ? 'jrExtraOpen' : null,
-    'Повторение записи': card && record && !record.deleted ? 'jrRebook' : null };
+    'Повторение записи': card && record && !record.deleted && jrAppointmentAllows('editComposition', record) ? 'jrRebook' : null };
   return `<div class="jr-tools">${[['ЕГИСЗ','egisz'],['Текущий прием','plus'],['Расширенные поля','list'],['Повторение записи','repeat'],['Уведомления о визите','bell'],['Списание расходников','box'],['История изменений','receipt']]
     .map(([title, icon]) => jrTile(title, icon, ids[title])).join('')}</div>${live ? '<div id="jrHistory" class="jr-history-box" hidden></div>' : ''}`;
 }
 function jrPhoneHtml(r) {
-  if (!jrCanViewPhones() || r?.capabilities?.canViewPhones === false) return '';
+  if (!jrCanViewPhones(r)) return '<p class="jr-client-phone" aria-label="Телефон клиента скрыт">***********</p>';
   const digits = String(r?.clientPhone || '').replace(/\D/g, '');
   if (!digits) return '<p class="jr-hint">Телефон не указан</p>';
   const tel = '+' + digits;
   return `<p class="jr-client-phone"><a href="tel:${jrEscape(tel)}">${jrEscape(jrPhonePretty(digits))}</a><button type="button" class="jr-icon-btn" id="jrCopyPhone" data-phone="${jrEscape(tel)}" title="Копировать телефон" aria-label="Копировать телефон">${jrIcon('copy')}</button></p>`;
 }
 function jrClientPanel(record, creating = false, editable = false) {
-  const canSwap = jrCanOpenClientCard() && !creating && editable && record && jrCanReshape(record);
+  const canSwap = jrCanOpenClientCard(record) && !creating && editable && record && jrCanReshape(record);
   const name = jrEscape(record?.clientName || 'Клиент');
   return `<aside class="jr-booking-client jr-booking-panel">${canSwap
       ? `<button type="button" class="jr-back-link" id="jrChangeClient">${jrIcon('back')}Сменить клиента</button><div id="jrChangeClientBox" class="jr-fields jr-change-client" hidden><label>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label><h4 id="jrClientsTitle">Последние клиенты</h4><div id="jrClientResults" aria-live="polite"></div></div>`
       : `<button type="button" class="jr-back-link jr-placeholder" disabled title="Сменить клиента — недоступно для этой записи">${jrIcon('back')}<span>Сменить клиента</span></button>`}
     ${!creating && editable && record
-      ? '<div class="jr-client-tabs" role="tablist"><button type="button" role="tab" class="jr-tab is-active" id="jrTabClient" aria-selected="true">Клиент</button><button type="button" role="tab" class="jr-tab" id="jrTabChat" aria-selected="false">Чат</button></div><div id="jrChatPane" class="jr-chat-pane" hidden></div><div id="jrClientPane">'
+      ? '<div class="jr-client-tabs" role="tablist"><button type="button" role="tab" class="jr-tab is-active" id="jrTabClient" aria-selected="true">Клиент</button><button type="button" role="tab" class="jr-tab" id="jrTabChat" aria-selected="false"' + (jrCanViewPhones(record) ? '' : ' disabled') + '>Чат</button></div><div id="jrChatPane" class="jr-chat-pane" hidden></div><div id="jrClientPane">'
       : `<div class="jr-client-tabs"><span class="is-active">Клиент</span>${jrStub('Чат','chat','jr-tab-stub')}</div><div>`}${creating
     ? '<div class="jr-fields"><label>Имя клиента<input id="jrName" required maxlength="120" autocomplete="off" placeholder="Имя и фамилия"></label><label>Телефон с кодом страны<input id="jrPhone" required type="tel" maxlength="24" autocomplete="off" placeholder="Введите номер телефона"></label></div>'
-    : `<div class="jr-client-head"><div class="jr-client-identity">${editable && record && jrCanOpenClientCard()
+    : `<div class="jr-client-head"><div class="jr-client-identity">${editable && record && jrCanOpenClientCard(record)
       ? `<button type="button" class="jr-client-link" id="jrClientLink" title="Открыть карточку клиента"><span id="jrClientName">${name}</span></button>`
-      : `<h3 id="jrClientName">${name}</h3>`}</div><div class="jr-client-acts">${editable && record && jrCanOpenClientCard() ? `<button type="button" class="jr-icon-btn" id="jrClientIcon" title="Карточка клиента" aria-label="Карточка клиента">${jrIcon('user')}</button>` : ''}<button type="button" class="jr-icon-btn jr-placeholder" disabled title="Другие действия — скоро появятся в журнале" aria-label="Другие действия">${jrIcon('dots')}</button></div></div>${editable ? jrPhoneHtml(record) : ''}`}
+      : `<h3 id="jrClientName">${name}</h3>`}</div><div class="jr-client-acts">${editable && record && jrCanOpenClientCard(record) ? `<button type="button" class="jr-icon-btn" id="jrClientIcon" title="Карточка клиента" aria-label="Карточка клиента">${jrIcon('user')}</button>` : ''}<button type="button" class="jr-icon-btn jr-placeholder" disabled title="Другие действия — скоро появятся в журнале" aria-label="Другие действия">${jrIcon('dots')}</button></div></div>${editable ? jrPhoneHtml(record) : ''}`}
     <div class="jr-client-tools">${[['Лист назначения','file'],['Медкарта','medcard'],['История посещений','clock'],['Лояльность','loyalty'],['Счета клиента','wallet'],['История комментариев','file']].map(([title, icon]) => {
-      const live = !creating && editable && record && { 'Лист назначения': 'jrPrescriptionsOpen', 'Медкарта': 'jrMedicalCardOpen', 'История посещений': 'jrVisitsOpen', 'Лояльность': 'jrLoyaltyOpen', 'Счета клиента': 'jrClientAccountsOpen', 'История комментариев': 'jrCommentsOpen' }[title];
+      const live = !creating && editable && record && { 'Лист назначения': jrCanViewPrescription(record) && 'jrPrescriptionsOpen', 'Медкарта': 'jrMedicalCardOpen', 'История посещений': jrCanViewPhones(record) && 'jrVisitsOpen', 'Лояльность': jrCanViewPhones(record) && 'jrLoyaltyOpen', 'Счета клиента': 'jrClientAccountsOpen', 'История комментариев': 'jrCommentsOpen' }[title];
       return jrTile(title, icon, live || null);
     }).join('')}</div>
     <label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя</label>
-    ${editable ? '<div id="jrClientSummaryBox"><p class="jr-hint">Загрузка данных клиента…</p></div>'
+    ${editable && jrCanViewPhones(record) ? '<div id="jrClientSummaryBox"><p class="jr-hint">Загрузка данных клиента…</p></div>'
       : '<section class="jr-client-info"><h4>Дополнительно</h4><div class="jr-info-row"><small>Примечание о клиенте</small><span>—</span></div><div class="jr-info-row"><small>Дата рождения</small><span>—</span></div></section><section class="jr-client-info"><h4>Статистика</h4><div class="jr-client-stats"><p>Последний визит<span>—</span></p><p>Всего визитов<span>—</span></p></div></section>'}
   </div></aside>`;
 }
@@ -213,12 +213,21 @@ const jrCanReshape = record => jrCanChange(record) && record.attendance !== 1;
 // and payments: nothing about it has left LoyalPro (sessions.deleteUnsent).
 const jrCanDeleteUnsent = record => jrCanEditJournal() && !record.deleted && Number(record.id) < 0 && jrUnsent(record);
 const jrCanEdit = record => jrCanEditJournal() && !record.deleted && record.attendance !== -1 && record.attendance !== 1 && !record.paid && !jrLocked(record);
+function jrSpecialistCanEditLines(record) {
+  return jrRole() === 'specialist' && !record.deleted && !record.paid && !jrLocked(record) &&
+    ['editComposition', 'editPrice', 'editDiscount'].some(key => jrAppointmentAllows(key, record));
+}
 function jrReadonlyAppointmentCard(record) {
   const staff = journal.data?.staff?.find(item => item.id === record.staffId);
-  return `<section class="jr-booking-panel jr-readonly-card"><p class="jr-hint">Только просмотр</p>
-    <h3>${jrEscape(record.clientName || 'Клиент')}</h3>
+  const editLines = jrSpecialistCanEditLines(record);
+  const prescription = jrCanViewPrescription(record);
+  return `<section class="jr-booking-panel jr-readonly-card">${editLines ? '' : '<p class="jr-hint">Только просмотр записи</p>'}
+    <div class="jr-booking-client"><h3>${jrEscape(record.clientName || 'Клиент')}</h3>${jrPhoneHtml(record)}
+      ${prescription ? '<button type="button" class="btn btn-sec" id="jrPrescriptionsOpen">Лист назначения</button>' : ''}</div>
     <p>${jrEscape(record.date || '')} · ${jrEscape(jrTimeRange(record))} · ${jrEscape(staff?.name || record.staffName || 'Сотрудник')}</p>
-    <p>${jrEscape(jrStatus(record))}</p>${jrServicesPanel(record, false)}
+    <p>${jrEscape(jrStatus(record))}</p>${jrServicesPanel(record, editLines)}
+    ${editLines && jrAppointmentAllows('editComposition', record) ? jrServicePicker(record) : ''}
+    ${editLines ? '<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>Сохранить услуги</button>' : ''}
     ${record.comment ? '<h4>Комментарий к записи</h4><p>' + jrEscape(record.comment) + '</p>' : ''}
     <button type="button" class="btn btn-sec" id="jrHistoryOpen">История изменений</button><div id="jrHistory" class="jr-history-box" hidden></div></section>`;
 }
@@ -253,12 +262,14 @@ function jrAppointmentCard(record) {
         timeZone: "Europe/Moscow",
       })
     : "Дата не указана";
+  const canCompose = canChange && jrAppointmentAllows('editComposition', record);
+  const canEditLine = canCompose || canChange && (jrAppointmentAllows('editPrice', record) || jrAppointmentAllows('editDiscount', record));
   return `${jrSyncAlert(record)}<div class="jr-booking-layout"><aside class="jr-booking-side"><div class="jr-visit-summary"><div class="jr-staff-identity">${avatar}<div><strong>${jrEscape(staffName)}</strong><small>${jrEscape(staff?.specialization||"Специалист")}</small></div></div><div class="jr-visit-date"><span class="jr-date-icon">${jrIcon("calendar")}</span><div><strong>${jrEscape(day)}</strong><small>${jrEscape(jrTimeRange(record))}</small></div></div>
       <div class="jr-move-row">${canEdit?`<button type="button" class="btn btn-sec jr-move-btn" id="jrMove">${jrIcon("move")}Перенести запись</button>`:`<button type="button" class="btn btn-sec jr-move-btn" disabled title="${jrEscape(editNote)}">${jrIcon("move")}Перенести запись</button>`}<button type="button" class="btn btn-sec jr-pencil" id="jrExtraToggle" title="Длительность, перерыв, цвет, метки" aria-label="Длительность, перерыв, цвет, метки" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon("pencil")}</button></div></div>
     <div id="jrExtraBox" class="jr-extra-box" hidden>${jrExtraFields(record)}</div>
     <h4 class="jr-pinned">${jrIcon("pin")}Закрепленные поля</h4>
     <label class="jr-side-label">Комментарий к записи<textarea id="jrCommentEdit" rows="4" maxlength="1000" placeholder="Комментарий не указан"${canChange?"":" readonly"}>${jrEscape(record.comment||"")}</textarea></label>${jrTools(record,true)}</aside>
-    <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canChange)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-catalog"><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canChange?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+jrServicePicker(record):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div></div>${jrPaymentPanel(record,true)}</section>${jrClientPanel(record,false,true)}</div>
+    <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canEditLine)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-catalog"><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canEditLine?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+(canCompose ? jrServicePicker(record) : ''):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div></div>${jrPaymentPanel(record,true)}</section>${jrClientPanel(record,false,true)}</div>
     <footer class="jr-booking-footer">${canEdit?'<button type="button" class="btn btn-sec" id="jrCancel">Отменить запись</button>':""}${jrCanReshape(record)||jrCanDeleteUnsent(record)?'<button type="button" class="btn btn-sec" id="jrDelete">Удалить запись</button>':""}${canChange?'<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>Сохранить запись</button>':jrStub("Сохранить запись","check","jr-stub-inline")}</footer>`;
 }
 
@@ -290,7 +301,23 @@ function jrRenderRecord(r) {
     jrEl('jrModal').classList?.add('jr-dialog-card');
     jrSetCardStatus(r.deleted ? null : r.attendance);
     if (jrEl('jrModal')?.dataset) { if (r.paidFull) jrEl('jrModal').dataset.paidFull = '1'; else delete jrEl('jrModal').dataset.paidFull; }
-    if (!jrCanEditJournal() || r.capabilities?.canEdit === false) { jrBindHistory(r); return; }
+    const copy = jrEl('jrCopyPhone');
+    if (copy) copy.onclick = () => {
+      const clip = typeof navigator !== 'undefined' && navigator.clipboard;
+      (clip ? clip.writeText(copy.dataset?.phone || '') : Promise.reject(new Error('no clipboard')))
+        .then(() => notify('Телефон скопирован.'))
+        .catch(() => notify('Не удалось скопировать — выделите номер вручную.', 'err'));
+    };
+    if (!jrCanEditJournal() || r.capabilities?.canEdit === false) {
+      jrBindHistory(r);
+      if (jrCanViewPrescription(r) && jrEl('jrPrescriptionsOpen')) jrEl('jrPrescriptionsOpen').onclick = () => jrOpenPrescriptions(r);
+      if (jrSpecialistCanEditLines(r)) {
+        journal.session = jrNewSession({ recordId: r.id, servicesVersion: r.servicesVersion, specialistLines: true });
+        jrEl('jrSaveChanges').onclick = () => jrSave(jrSessionBody());
+        jrBindServiceLines(r, () => { jrEl('jrSaveChanges').disabled = false; });
+      }
+      return;
+    }
     if (!r.deleted && r.attendance !== -1) {
       jrEl('jrPaymentOpen').onclick = () => jrPayFromCard(r.id);
       // Quick payment preselects the method in the payment form.
@@ -314,13 +341,6 @@ function jrRenderRecord(r) {
 
       jrEl('jrCancel').onclick = () => jrConfirmAction(r, 'cancel');
     }
-    const copy = jrEl('jrCopyPhone');
-    if (copy) copy.onclick = () => {
-      const clip = typeof navigator !== 'undefined' && navigator.clipboard;
-      (clip ? clip.writeText(copy.dataset?.phone || '') : Promise.reject(new Error('no clipboard')))
-        .then(() => notify('Телефон скопирован.'))
-        .catch(() => notify('Не удалось скопировать — выделите номер вручную.', 'err'));
-    };
     if ((jrCanReshape(r) || jrCanDeleteUnsent(r)) && jrEl('jrDelete')) jrEl('jrDelete').onclick = () => jrDeleteRecord(r);
     if (!r.deleted && jrEl('jrRebook')) jrEl('jrRebook').onclick = () => jrRebook(r);
     if (jrEl('jrCommentsOpen')) jrEl('jrCommentsOpen').onclick = () => jrOpenCardComments(r);
@@ -333,7 +353,7 @@ function jrRenderRecord(r) {
     if (jrEl('jrClientLink')) jrEl('jrClientLink').onclick = () => jrOpenClientCard(r);
     if (jrEl('jrClientIcon')) jrEl('jrClientIcon').onclick = () => jrOpenClientCard(r);
     // «Клиент / Чат»: the chat pane loads our conversation with this client.
-    if (jrEl('jrTabChat')) {
+    if (jrCanViewPhones(r) && jrEl('jrTabChat')) {
       jrEl('jrTabChat').onclick = () => jrChatShowTab(r, 'chat');
       jrEl('jrTabClient').onclick = () => jrChatShowTab(r, 'client');
     }
@@ -496,6 +516,9 @@ function jrBindRecordEdit(record) {
     jrEl('jrClientSearch').oninput = () => jrLoadClients(jrEl('jrClientSearch').value.trim(), pickClient);
     jrLoadClients('', pickClient);
   };
+  jrBindServiceLines(record, changed);
+}
+function jrBindServiceLines(record, changed) {
   // Services editor: the lines box turns into editors of quantity and cost;
   // the picker below adds services (an existing one gets +1 to its quantity).
   const choices = (journal.data?.services || []).filter(s => s.yclientsId > 0 && (s.staffIds || []).includes(record.staffId));
@@ -509,7 +532,7 @@ function jrBindRecordEdit(record) {
     const box = jrEl('jrLinesBox');
     box.innerHTML = lines.map((l, i) => {
       const calc = jrLineCalculation(l);
-      return `<section class="jr-line-editor"><div class="jr-line-heading"><strong>${jrEscape(l.title)}</strong><button type="button" data-remove="${i}" aria-label="Удалить услугу">×</button></div><div class="jr-line-fields">${[['quantity','Кол-во'],['unitPrice','Цена, ₽'],['discount','Скидка, %'],['total','Итого, ₽']].map(([key,label]) => `<label>${label}<input type="number" min="${key === 'quantity' ? 1 : 0}" step="${key === 'quantity' ? 1 : '0.01'}" data-edit-line="${i}" data-field="${key}" value="${jrEscape(key === 'total' ? calc?.total ?? l.total : key === 'discount' && l.mode === 'total' ? calc?.discount ?? 0 : l[key])}"></label>`).join('')}</div></section>`;
+      return `<section class="jr-line-editor"><div class="jr-line-heading"><strong>${jrEscape(l.title)}</strong><button type="button" data-remove="${i}"${jrAppointmentAllows('editComposition', record) ? '' : ' disabled'} aria-label="Удалить услугу">×</button></div><div class="jr-line-fields">${[['quantity','Кол-во'],['unitPrice','Цена, ₽'],['discount','Скидка, %'],['total','Итого, ₽']].map(([key,label]) => `<label>${label}<input type="number" min="${key === 'quantity' ? 1 : 0}" step="${key === 'quantity' ? 1 : '0.01'}" data-edit-line="${i}" data-field="${key}"${jrLineEditable(key, record) ? '' : ' disabled'} value="${jrEscape(key === 'total' ? calc?.total ?? l.total : key === 'discount' && l.mode === 'total' ? calc?.discount ?? 0 : l[key])}"></label>`).join('')}</div></section>`;
     }).join('') + '<p class="jr-hint">Длительность визита сохраняется. Добавить услугу — в блоке «Услуги» ниже.</p>';
     // «К оплате» follows the draft (until saved it is the draft total).
     const totals = lines.map(jrLineCalculation), due = jrEl('jrPayDue');
@@ -544,7 +567,7 @@ function jrBindRecordEdit(record) {
     mark(); renderLines();
     notify(`Добавлено: ${s.title}. Сохраните запись.`);
   };
-  jrEl('jrEditServices').onclick = startEdit;
+  if (jrEl('jrEditServices')) jrEl('jrEditServices').onclick = startEdit;
   jrEl('jrModalBody').querySelectorAll('[data-service-line]').forEach(line => { line.onclick = startEdit; });
   const renderPicker = () => {
     const quick = jrEl('jrCardQuick'), all = jrEl('jrCardAll');
@@ -671,7 +694,7 @@ function jrClientSummaryHtml(s) {
   return `${extra}<section class="jr-client-info"><h4>Статистика</h4><div class="jr-client-stats"><p>Последний визит<span>${lastVisit ? jrEscape(lastVisit) : '—'}</span></p><p>Всего визитов<span>${v(s.visits?.success)}</span></p><p>Неявок<span>${v(s.visits?.fail)}</span></p><p>Бонусы<span>${v(s.bonusBalance)}</span></p><p>Уровень<span>${v(s.loyaltyLevel)}</span></p><p>Потрачено<span>${s.totalSpent == null ? '—' : jrEscape(Number(s.totalSpent).toLocaleString('ru-RU') + ' ₽')}</span></p></div>${source ? `<small class="jr-hint">Бонусы ${source}</small>` : ''}<h5>Абонементы</h5>${abonements}${last}</section>`;
 }
 async function jrLoadClientSummary(r) {
-  if (!jrCanUseClientTools()) return;
+  if (!jrCanUseClientTools() || !jrCanViewPhones(r)) return;
   const box = jrEl('jrClientSummaryBox');
   if (!box) return;
   const phone = String(r?.clientPhone || '').replace(/\D/g, '');
@@ -702,7 +725,7 @@ async function jrLoadClientSummary(r) {
 // The client name opens the LoyalPro client card (clients.js openCD). The journal
 // dialog is modal (top layer), so it is closed first; unsaved edits ask as on ✕.
 async function jrOpenClientCard(r) {
-  if (!jrCanOpenClientCard()) return false;
+  if (!jrCanOpenClientCard(r)) return false;
   const kind = jrUnsavedKind();
   if (kind) return jrAskClose(kind);
   const phone = String(r?.clientPhone || '').replace(/\D/g, '');

@@ -31,6 +31,8 @@ async function hcFetch() {
 
 function hcRenderRows(tbody, rows, currentRecordId = null) {
   const journalList = currentRecordId !== null;
+  const canEdit = !journalList || hcJournal?.canEdit !== false;
+  const canSend = !journalList || hcJournal?.canSend !== false;
   if (!rows.length) {
     tbody.innerHTML = `<tr><td colspan="${journalList ? 6 : 8}" class="empty">Назначений не найдено</td></tr>`;
     return;
@@ -49,7 +51,7 @@ function hcRenderRows(tbody, rows, currentRecordId = null) {
           : '—';
         const adhDisabled = (adh === null || adh === undefined) ? 'disabled' : '';
         return `
-        <tr${current ? ' class="jr-prescription-current"' : ''} ${UIEvents.attrs("click","home-care-1",[UIEvents.value(r.id)])}>
+        <tr${current ? ' class="jr-prescription-current"' : ''} ${UIEvents.attrs("click",canEdit ? "home-care-1" : "home-care-4",[UIEvents.value(r.id)])}>
           <td>${new Date(r.created_at).toLocaleDateString('ru')}${current ? '<strong class="jr-prescription-visit">Текущий визит</strong>' : ''}</td>
           ${journalList ? '' : `<td><b>${esc(r.client_name||'—')}</b></td><td style="color:var(--t3)">${esc(r.client_phone||'—')}</td>`}
           <td style="color:var(--t2)">${esc(r.specialist_name||'—')}${r.specialist_position?`<br><span style="font-size:11px;color:var(--t3)">${esc(r.specialist_position)}</span>`:''}</td>
@@ -60,9 +62,9 @@ function hcRenderRows(tbody, rows, currentRecordId = null) {
             <button class="btn btn-sec btn-sm" ${UIEvents.attrs("click","home-care-3",[UIEvents.value(r.id)])} title="Heatmap выполнения" ${adhDisabled}>Подробно</button>
             <button class="btn btn-sec btn-sm" style="margin-left:4px" ${UIEvents.attrs("click","home-care-4",[UIEvents.value(r.id)])} title="Открыть превью">👁</button>
             <button class="btn btn-sec btn-sm" style="margin-left:4px" ${UIEvents.attrs("click","home-care-5",[UIEvents.value(r.id)])} title="Скачать PDF">PDF</button>
-            <button class="btn btn-sec btn-sm hc-send-btn" style="margin-left:4px" ${UIEvents.attrs("click","home-care-6",[UIEvents.value(r.id)])} title="Отправить клиенту в мессенджер" aria-label="Отправить клиенту в мессенджер">✈</button>
-            <button class="btn btn-sec btn-sm" style="margin-left:4px" ${UIEvents.attrs("click","home-care-7",[UIEvents.value(r.id)])}>Изм.</button>
-            <button class="btn btn-sec btn-sm btn-dng" style="margin-left:4px" ${UIEvents.attrs("click","home-care-8",[UIEvents.value(r.id)])}>Удалить</button>
+            ${canSend ? `<button class="btn btn-sec btn-sm hc-send-btn" style="margin-left:4px" ${UIEvents.attrs("click","home-care-6",[UIEvents.value(r.id)])} title="Отправить клиенту в мессенджер" aria-label="Отправить клиенту в мессенджер">✈</button>` : ''}
+            ${canEdit ? `<button class="btn btn-sec btn-sm" style="margin-left:4px" ${UIEvents.attrs("click","home-care-7",[UIEvents.value(r.id)])}>Изм.</button>
+            <button class="btn btn-sec btn-sm btn-dng" style="margin-left:4px" ${UIEvents.attrs("click","home-care-8",[UIEvents.value(r.id)])}>Удалить</button>` : ''}
           </td>
         </tr>`;
   }).join('');

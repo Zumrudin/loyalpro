@@ -22,7 +22,7 @@ function actionFor(method, path) {
 }
 function restrictedRead(path) {
   return ['/operations','/operations/export.csv','/accounts','/references','/recipients','/filter-options','/cashboxes'].includes(path) ||
-    /^\/operations\/\d+(?:\/sale)?$/.test(path) || /^\/cashboxes\/-?\d+\/activity$/.test(path) ||
+    /^\/operations\/\d+$/.test(path) || /^\/cashboxes\/-?\d+\/activity$/.test(path) ||
     /^\/reports\/(?:options|drilldown(?:\/export\.xlsx)?|(?:documents|period|pnl|day|day-summary|day-visits)(?:\/export\.(?:csv|xlsx))?)$/.test(path) ||
     /^\/exchange\/(?:operations\/)?export\.xlsx$/.test(path);
 }
@@ -47,7 +47,10 @@ async function guard(req, res, next) {
     const access = policy.resolveAccess(req.user,row?.policy ? [{...row.policy,userId:req.user.userId}] : []);
     const path = (req.path || req.url.split('?')[0]).toLowerCase().replace(/\/+$/, '');
     if (path === '/access' && req.method === 'GET') {
-      return res.json({ granted: access.granted && access.actions.length > 0, actions: access.actions,
+      const actions = access.cashboxView && !access.actions.includes('accounts')
+        ? [...access.actions, 'accounts']
+        : access.actions.filter(action => action !== 'accounts' || access.cashboxView);
+      return res.json({ granted: access.granted && (access.actions.length > 0 || access.cashboxView === true), actions,
         restricted: policy.scoped(access), accountRestricted: access.accounts !== null,
         cashboxesWrite: !!row?.policy && policy.can(access,'accounts') });
     }
@@ -55,8 +58,11 @@ async function guard(req, res, next) {
     if (!row?.policy) return next();
     const action = actionFor(req.method,path);
     const lookup = req.method === 'GET' && ['/accounts','/references','/recipients','/filter-options'].includes(path);
-    const canLookup = lookup && ['view','manual','edit','transfer','accounts','reports'].some(a => policy.can(access,a));
-    if ((!policy.can(access,action) && !canLookup) ||
+    const canLookup = lookup && (['view','manual','edit','transfer','accounts','reports'].some(a => policy.can(access,a)) ||
+        (path === '/accounts' && access.cashboxView));
+    const cashboxRead = ['GET','HEAD'].includes(req.method) && /^\/cashboxes(?:\/|$)/.test(path);
+    const allowed = cashboxRead ? access.cashboxView : policy.can(access,action);
+    if ((!allowed && !canLookup) ||
         (/export\.(xlsx|csv)$/.test(path) && !policy.can(access,'export')) ||
         (policy.scoped(access) && !(req.method === 'GET' ? restrictedRead(path) : restrictedWrite(req.method,path,access,req.body)))) {
       return res.status(403).json({error:'Недостаточно прав для этого раздела'});
@@ -70,8 +76,10 @@ router.get('/access', (req,res) => res.json({ granted:true,actions:policy.ALL_AC
 router.get('/permissions', async (req,res) => {
   if (req.user.role !== 'owner') return res.sendStatus(403);
   try {
-    const rows = await db.any(`SELECT u.id,u.name,u.role,p.policy FROM users u LEFT JOIN finance_user_permissions p
-      ON p.salon_id=u.salon_id AND p.user_id=u.id WHERE u.salon_id=$1 AND u.role=ANY($2::text[]) AND u.is_active ORDER BY u.name,u.id`,[req.user.salonId,policy.GRANTABLE_ROLES]);
+    const rows = await db.any(`SELECT u.id,u.name,u.role,p.policy,COALESCE(a.version,0) AS version
+      FROM users u LEFT JOIN finance_user_permissions p ON p.salon_id=u.salon_id AND p.user_id=u.id
+      LEFT JOIN staff_permission_assignments a ON a.salon_id=u.salon_id AND a.user_id=u.id
+      WHERE u.salon_id=$1 AND u.role=ANY($2::text[]) AND u.is_active ORDER BY u.name,u.id`,[req.user.salonId,policy.GRANTABLE_ROLES]);
     res.json({rows,actions:policy.ALL_ACTIONS});
   } catch {res.status(503).json({error:'Не удалось получить настройки доступа'});}
 });
@@ -79,12 +87,19 @@ router.put('/permissions/:id', async(req,res) => {
   if(req.user.role!=='owner') return res.sendStatus(403);
   try {
     if (!/^\d{1,9}$/.test(req.params.id) || !Array.isArray(req.body?.actions)) return res.status(400).json({error:'Проверьте параметры доступа'});
-    const {actions,accounts,historyDays}=policy.normalizePolicy(req.body);
-    const saved=await db.oneOrNone(`INSERT INTO finance_user_permissions(salon_id,user_id,policy)
-      SELECT salon_id,id,$3::jsonb FROM users WHERE salon_id=$1 AND id=$2 AND role=ANY($4::text[]) AND is_active
-      ON CONFLICT(salon_id,user_id) DO UPDATE SET policy=EXCLUDED.policy RETURNING user_id`,
-      [req.user.salonId,req.params.id,JSON.stringify({actions,accounts,historyDays}),policy.GRANTABLE_ROLES]);
-    res.status(saved?200:404).json({saved:!!saved});
-  } catch(e){res.status(e instanceof policy.PolicyError?400:503).json({error:'Не удалось сохранить права. Проверьте параметры.'});}
+    const { actions, accounts, historyDays, cashboxView } = policy.normalizePolicy(req.body);
+    const version = await require('../services/staff-permissions').saveLegacyFinance({
+      salonId: req.user.salonId, actorId: req.user.userId, userId: Number(req.params.id),
+      policy: { actions, accounts, historyDays, ...(cashboxView === undefined ? {} : { cashboxView }) },
+      expectedVersion: req.body.version,
+    });
+    res.json({ saved: true, version });
+  } catch (error) {
+    const status = error instanceof policy.PolicyError ? 400 : error.status;
+    if (status === 404) return res.status(404).json({ saved: false });
+    if (status === 409) return res.status(409).json({ error: 'Права уже изменены. Загрузите актуальные настройки.' });
+    if (status === 400 || status === 422) return res.status(status).json({ error: 'Проверьте параметры доступа и доступность касс.' });
+    res.status(503).json({ error: 'Не удалось сохранить финансовые права.' });
+  }
 });
 module.exports = {router,guard};

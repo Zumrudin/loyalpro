@@ -6,15 +6,32 @@ const READERS = new Set([...EDITORS, 'specialist']);
 const VIEW_PATHS = new Set(['/day', '/day-summary', '/week', '/month']);
 const canEdit = role => EDITORS.has(role);
 const canViewPhones = role => EDITORS.has(role);
-function capabilities(role) {
-  return { canEdit: canEdit(role), canViewPhones: canViewPhones(role),
+function capabilities(role, appointment) {
+  const phones = appointment ? READERS.has(role) && appointment.viewPhone === true : canViewPhones(role);
+  return { canEdit: canEdit(role), canViewPhones: phones,
     canUseClientTools: EDITORS.has(role), canManageSchedule: ['owner','admin'].includes(role) };
 }
-function allowed(role, method, path) {
+const sessionFields = ['sessionId', 'recordId', 'edit'];
+const editFields = ['lines', 'servicesVersion'];
+const lineFields = ['serviceId', 'quantity', 'unitPrice', 'discount', 'mode', 'total'];
+const hasOnly = (value, fields) => !!value && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).every(key => fields.includes(key));
+
+function specialistLineEdit(body, appointment) {
+  return !!(appointment?.editComposition || appointment?.editPrice || appointment?.editDiscount)
+    && hasOnly(body, sessionFields) && body.recordId != null
+    && hasOnly(body.edit, editFields) && typeof body.edit.servicesVersion === 'string'
+    && /^[a-f0-9]{64}$/.test(body.edit.servicesVersion) && Array.isArray(body.edit.lines)
+    && body.edit.lines.length > 0 && body.edit.lines.length <= 10
+    && body.edit.lines.every(line => hasOnly(line, lineFields));
+}
+
+function allowed(role, method, path, appointment, body) {
   if (!READERS.has(role)) return false;
   if (canEdit(role)) return true;
-  if (method !== 'GET') return false;
   const p = String(path || '').split('?')[0].replace(/\/$/, '');
+  if (method === 'POST' && (p === '/sessions' || p === '/sessions/validate')) return specialistLineEdit(body, appointment);
+  if (method !== 'GET') return false;
   return VIEW_PATHS.has(p) || /^\/records\/-?[1-9]\d*(?:\/history)?$/.test(p);
 }
 // Explicit phone fields never leave the server. Phone-like text can also be in
@@ -35,9 +52,15 @@ function clean(value, key = '') {
   if (!value || typeof value !== 'object' || value instanceof Date) return value;
   return Object.fromEntries(Object.entries(value).filter(([k]) => !PHONE_KEY.test(k)).map(([k,v]) => [k,clean(v,k)]));
 }
-function present(data, role) {
-  const result = canViewPhones(role) ? data : clean(data);
+function present(data, role, appointment) {
+  const caps = capabilities(role, appointment);
+  const result = caps.canViewPhones ? data : clean(data);
   if (!result || typeof result !== 'object' || Array.isArray(result) || result instanceof Date) return result;
-  return { ...result, capabilities: capabilities(role) };
+  // A generated revision can contain a phone-length digit sequence.
+  // Keep the record's optimistic lock intact when masking client text.
+  if (!caps.canViewPhones && /^[a-f0-9]{64}$/.test(data.servicesVersion || '')) {
+    result.servicesVersion = data.servicesVersion;
+  }
+  return { ...result, capabilities: caps };
 }
-module.exports = { canEdit, canViewPhones, capabilities, allowed, present };
+module.exports = { canEdit, canViewPhones, capabilities, allowed, present, redactPhones: clean };
