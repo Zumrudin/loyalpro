@@ -1217,3 +1217,6 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
   .jr-lookup-popup:not([hidden]) {animation:jrLookupIn .14s ease-out}
   @keyframes jrLookupIn {from {opacity:0;transform:translateY(-4px)}}
 }
+
+#jrDraftClientCard:not([hidden]) {display:contents}
+#jrCreateLookupPanel[hidden], #jrDraftClientCard[hidden] {display:none}

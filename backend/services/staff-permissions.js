@@ -118,7 +118,7 @@ function effective(role, raw, assignment) {
 const systemTemplates = Object.entries(roles).map(([role, name]) => ({
   id: 'role-' + role,
   name,
-  version: 2,
+  version: 3,
   system: true,
   policy: effective(role, null),
 }));
@@ -154,7 +154,7 @@ async function readUser(client, salonId, userId) {
   const user = { id: row.id, name: row.name, role: row.role };
   return {
     user,
-    allowedAppointmentActions: Object.keys(appointment.labels),
+    allowedAppointmentActions: appointment.grantable(row.role),
     version: row.version,
     policy: effective(row.role, row.policy, row),
     baseline: row.baseline || effective(row.role, null),
@@ -283,6 +283,13 @@ async function assignment(salonId, actorId, userId, body, save) {
     } = body.source ? await readSource(client, salonId, body.source) : current;
     const policy =
       body.policy === undefined ? (body.source ? baseline : current.policy) : normalizeDraft(body.policy);
+    const grantable = appointment.grantable(current.user.role);
+    const restricted = policy.actions.filter(k => Object.hasOwn(appointment.labels,k) && !grantable.includes(k));
+    if (restricted.length) {
+      if (body.policy && save) badPolicy();
+      excluded.push(...restricted);
+      policy.actions = policy.actions.filter(k => !restricted.includes(k));
+    }
     const stale = await staleAccounts(client, salonId, policy);
     const next = { ...publicState(current), source, baseline, policy, excluded, staleAccounts: stale };
     if (!save) return next;

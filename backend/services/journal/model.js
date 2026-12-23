@@ -157,6 +157,7 @@ function parseDraft(body, action) {
         try { out.lines = pricing.quote(body.lines, out.serviceIds).lines; }
         catch (e) { fail(e.message); }
       }
+      if (body.selectedClientId != null) out.selectedClientId = positiveId(body.selectedClientId);
       out.clientName = typeof body.clientName === 'string' ? body.clientName.trim() : '';
       if (!out.clientName || out.clientName.length > 120) fail('Укажите имя клиента (до 120 символов).');
       out.clientPhone = String(body.clientPhone || '').replace(/[\s()+-]/g, '');

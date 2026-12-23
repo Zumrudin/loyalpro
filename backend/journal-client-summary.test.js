@@ -26,7 +26,7 @@ beforeEach(() => { jest.clearAllMocks(); cs._cache.clear(); config.BONUS_LEDGER_
 
 test('summary by phone: card, counts from the mirror, last visits, abonements', async () => {
   const out = await cs.summary(3, { phone: '8 920 025-55-91' });
-  expect(out).toEqual({ clientId: 10, name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 650.5, loyaltyLevel: 'Золото', totalSpent: 42000,
+  expect(out).toEqual({ profile:{id:CLIENT.id, name:CLIENT.name, phone:CLIENT.phone}, clientId: 10, name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 650.5, loyaltyLevel: 'Золото', totalSpent: 42000,
     birthday: null, note: null, contractNo: null, lastVisitDate: '2026-11-01',
     lastVisits: [{ date: '2026-11-01', staffName: 'Юлия', services: ['Чистка'], attendance: 1 }],
     abonements: [{ title: 'Чистка ×5', balance: 3, expires: '2027-01-01', status: null, frozen: false }], bonusesSource: 'card' });

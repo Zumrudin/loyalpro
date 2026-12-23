@@ -71,19 +71,54 @@ function jrValidateManualPhone() {
   input.setCustomValidity(error);
   jrEl('jrPhoneHint').textContent = error;
 }
+async function jrCheckBookingPhone() {
+  const input = jrEl('jrPhone');
+  const box = jrEl('jrPhoneMatches');
+  const hint = jrEl('jrPhoneHint');
+  const ticket = journal.phoneRequest = (journal.phoneRequest || 0) + 1;
+  const modal = journal.modalRequest;
+  box.textContent = '';
+  jrValidateManualPhone();
+  const phone = !input.readOnly && jrManualPhone();
+  if (!phone || !jrCanSearchClients()) return;
+  const message = text => { input.setCustomValidity(text); hint.textContent = text; };
+  const current = () => ticket === journal.phoneRequest && modal === journal.modalRequest && !input.readOnly;
+  message('Проверяем телефон…');
+  try {
+    const { clients } = await jrApi('clients/phone-match', {phone});
+    if (!current()) return;
+    message(clients.length ? 'Этот телефон уже есть в базе. Выберите карточку клиента.' : '');
+    for (const client of clients) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'jr-client-result';
+      button.textContent = [client.name || 'Без имени', client.phone].filter(Boolean).join(' · ');
+      button.onclick = () => jrSelectClient(client);
+      box.append(button);
+    }
+  } catch {
+    if (!current()) return;
+    message('Не удалось проверить телефон.');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Повторить проверку';
+    retry.onclick = jrCheckBookingPhone;
+    box.append(retry);
+  }
+}
 function jrCreateClientPanel() {
-  return `<aside class="jr-booking-client jr-booking-panel jr-create-client"><div class="jr-fields">
+  return `<aside id="jrCreateLookupPanel" class="jr-booking-client jr-booking-panel jr-create-client"><div class="jr-fields">
     <div id="jrClientLookup" class="jr-client-lookup" ${jrCanSearchClients() ? '' : 'hidden'}><label>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label>
       <div id="jrLookupPopup" class="jr-lookup-popup" hidden><strong id="jrClientsTitle">Последние клиенты</strong><div id="jrClientResults" aria-live="polite"></div></div></div>
     <button type="button" class="btn btn-sec" id="jrClearClient" hidden>Другой / новый клиент</button>
     <label>Фамилия<input id="jrSurname" maxlength="60" autocomplete="off" placeholder="Фамилия"></label>
     <label>Имя<input id="jrName" required maxlength="120" autocomplete="off" placeholder="Имя"></label>
     <label>Отчество<input id="jrPatronymic" maxlength="60" autocomplete="off" placeholder="Отчество"></label>
-    <div><label for="jrPhone">Телефон</label><div class="jr-phone-row"><select id="jrCountry" aria-label="Страна и телефонный код">${jrCountryOptions()}</select><input id="jrPhone" required type="tel" maxlength="24" autocomplete="off" aria-describedby="jrPhoneHint" placeholder="Номер без кода страны"></div><small id="jrPhoneHint" class="jr-hint" aria-live="polite"></small></div>
-    <label>Email<input id="jrEmail" type="email" readonly placeholder="Из карточки выбранного клиента"><small>Редактирование — в разделе «Клиенты»</small></label>
+    <div id="jrCreatePhoneField"><label for="jrPhone">Телефон</label><div class="jr-phone-row"><select id="jrCountry" aria-label="Страна и телефонный код">${jrCountryOptions()}</select><input id="jrPhone" required type="tel" maxlength="24" autocomplete="off" aria-describedby="jrPhoneHint" placeholder="Номер без кода страны"></div><small id="jrPhoneHint" class="jr-hint" aria-live="polite"></small><div id="jrPhoneMatches"></div></div>
+    <label id="jrCreateEmailField">Email<input id="jrEmail" type="email" readonly placeholder="Из карточки выбранного клиента"><small>Редактирование — в разделе «Клиенты»</small></label>
     </div><label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя <small>Скоро</small></label>
-    <label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>
-    <div id="jrClientSummary" class="jr-hint"></div></aside>`;
+
+    <div id="jrClientSummary" class="jr-hint"></div></aside><div id="jrDraftClientCard" hidden></div>`;
 }
 async function jrLoadClients(query = '', onPick = jrSelectClient) {
   if (!jrCanEditJournal()) return false;
@@ -106,6 +141,8 @@ async function jrLoadClients(query = '', onPick = jrSelectClient) {
   }
 }
 function jrSelectClient(client) {
+  journal.phoneRequest = (journal.phoneRequest || 0) + 1;
+  jrEl('jrPhoneMatches').textContent = '';
   journal.selectedClient = client || null;
   // Local names may already contain the full name. Preserve that exact value
   // when submitting: POST /records can rename the upstream client by phone.
@@ -124,6 +161,40 @@ function jrSelectClient(client) {
   jrEl('jrPhone').readOnly = !!client?.phone;
   jrValidateManualPhone();
   jrEl('jrClearClient').hidden = !client;
+  const card = jrEl('jrDraftClientCard');
+  const lookup = jrEl('jrCreateLookupPanel');
+  const phoneField = jrEl('jrCreatePhoneField');
+  if (phoneField.parentElement && !lookup.contains(phoneField)) jrEl('jrCreateEmailField').before(phoneField);
+  const showCard = !!client?.id;
+  lookup.hidden = showCard;
+  card.hidden = !showCard;
+  card.innerHTML = '';
+  journal.clientSummary = null;
+  jrChatStop();
+  journal.chat = null;
+  if (showCard && card.querySelector) {
+    const record = { clientName: client.name, clientPhone: client.phone, localClientId: client.id, ycClientId: client.yclients_client_id };
+    card.innerHTML = jrClientPanel(record, false, true, true);
+    if (!client.phone) card.querySelector('#jrClientPane').prepend(phoneField);
+    jrBindCopyPhone();
+    jrBindClientPanel(record);
+    if (typeof jrBindMobileRecord === 'function') jrBindMobileRecord(record);
+    jrLoadClientSummary(record);
+    const editor = cBindProfileEditor(card.querySelector('#jrClientPane'), client, {
+      name:jrAppointmentAllows('editClientName'), phone:['admin','owner'].includes(jrRole()) && jrAppointmentAllows('editClientPhone')
+    }, () => {
+      if (journal.section) jrSectionClose(true);
+      jrSelectClient(client);
+    });
+    for (const id of ['jrClientLink','jrClientIcon']) {
+      if (editor && jrEl(id)) jrEl(id).onclick = () => { editor.open = true; editor.querySelector('input').focus(); };
+    }
+    jrEl('jrDraftChangeClient').onclick = () => {
+      if (journal.section) jrSectionClose(true);
+      jrSelectClient(null);
+      jrEl('jrClientSearch').focus();
+    };
+  }
   const hasStats = client && (client.visits_count !== undefined || client.bonus_balance !== undefined);
   jrEl('jrClientSummary').textContent = hasStats ? `Визитов: ${Number(client.visits_count) || 0} · Бонусы: ${Number(client.bonus_balance) || 0}. Данные из карточки LoyalPro.` : '';
 }
@@ -247,7 +318,7 @@ function jrForm(record, preset = {}) {
   jrEl('jrModalBody').innerHTML = `<form id="jrForm"><div class="jr-booking-layout"><aside class="jr-booking-side"><div class="jr-visit-summary jr-fields"><label>${jrIcon('user')} Сотрудник<select id="jrStaff" required><option value="">Выберите сотрудника</option>${journal.data.staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('')}</select></label><label>${jrIcon('calendar')} Дата<input id="jrFormDate" type="date" required min="${jrToday()}"></label><label>${jrIcon('clock')} Начало визита<select id="jrTime" required disabled><option value="">Выберите услуги</option></select></label><label>Окончание<input id="jrEndTime" readonly value="—"></label><label>Длительность<input id="jrDuration" readonly value="По выбранным услугам"></label><button type="button" class="btn btn-sec" id="jrFindSlots">Показать свободное время</button><p id="jrSlotInfo" class="jr-hint" role="status"></p>${record ? '' : jrStub('Технический перерыв','plus','jr-stub-inline')}</div>
     ${record ? `<label class="jr-side-label">Комментарий к записи<textarea readonly rows="3">${jrEscape(record.comment || '')}</textarea></label>` : '<label class="jr-side-label">Комментарий к записи<textarea id="jrComment" maxlength="1000" rows="3" placeholder="Добавить комментарий"></textarea></label>'}${record ? jrTools() : '<div class="jr-tools">' + [['Расширенные поля','list'],['Повторение записи','repeat'],['Уведомления о визите','bell']].map(([label,icon]) => jrStub(label,icon)).join('') + '</div>'}</aside>
     <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record && preset.carry?.edit?.attendance !== undefined ? { ...record, attendance: preset.carry.edit.attendance } : record)}${record && preset.carry?.edit ? '<p class="jr-hint" role="status">Изменения статуса и услуг из карточки сохранятся вместе с переносом.</p>' : ''}${record ? jrServicesPanel(record) : `<div id="jrServiceSelection" class="jr-selected-services" aria-live="polite"></div><section class="jr-service-panel"><div class="jr-service-tabs"><span class="is-active">${jrIcon('list')} Услуги</span>${jrStub('Товары','box','jr-tab-stub')}</div><label class="jr-service-search">Поиск по услугам<input id="jrServiceSearch" type="search" placeholder="Название услуги" autocomplete="off"></label><select id="jrServices" multiple hidden aria-label="Выбранные услуги"></select><p id="jrServicesHint" class="jr-hint">Услуги специалиста · нажмите, чтобы выбрать</p><div id="jrQuickServices" class="jr-service-choices"></div><details class="jr-all-services"><summary>Все услуги</summary><div id="jrAllServices" class="jr-service-tree"></div></details></section>`}${record ? jrPaymentPanel(record) : jrCreatePaymentPanel()}</section>${record ? jrClientPanel(record) : jrCreateClientPanel()}</div>
-    <footer class="jr-booking-footer"><span class="jr-hint">Запись сохранится в журнале.</span><div><button type="button" class="btn btn-sec" id="jrFormClose">Закрыть</button><button type="submit" class="btn btn-pri" id="jrApply" disabled>${record ? 'Сохранить перенос' : 'Создать запись'}</button></div></footer></form>`;
+    <footer class="jr-booking-footer">${record ? '' : '<label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>'}<span class="jr-hint">Запись сохранится в журнале.</span><div><button type="button" class="btn btn-sec" id="jrFormClose">Закрыть</button><button type="submit" class="btn btn-pri" id="jrApply" disabled>${record ? 'Сохранить перенос' : 'Создать запись'}</button></div></footer></form>`;
   jrEl('jrFormClose').onclick = jrClose;
   journal.formTouched = false;
   { const form = jrEl('jrForm'); if (form?.addEventListener) {
@@ -309,9 +380,19 @@ function jrForm(record, preset = {}) {
         popup.hidden = true;
       }
     };
-    jrEl('jrCountry').onchange = jrEl('jrPhone').oninput = jrValidateManualPhone;
+    jrEl('jrCountry').onchange = jrEl('jrPhone').oninput = jrCheckBookingPhone;
     jrEl('jrClearClient').onclick = () => jrSelectClient(null);
-    if (preset.client?.phone) jrSelectClient(preset.client);
+    if (preset.client?.phone) {
+      if (preset.client.id) jrSelectClient(preset.client);
+      else {
+        jrEl('jrName').value = preset.client.name || '';
+        const digits = preset.client.phone.replace(/\D/g,'');
+        const parsed = libphonenumber.parsePhoneNumberFromString('+' + digits);
+        if (parsed?.country) jrEl('jrCountry').value = parsed.country;
+        jrEl('jrPhone').value = parsed?.nationalNumber || digits;
+        jrCheckBookingPhone();
+      }
+    }
   }
   jrEl('jrTime').onchange = () => { jrEl('jrApply').disabled = !journal.slots.includes(jrEl('jrTime').value); jrUpdateEndTime(); };
   jrEl('jrFindSlots').onclick = jrFindSlots;
@@ -324,9 +405,20 @@ function jrForm(record, preset = {}) {
     return jrSave(record ? { sessionId: session.sessionId, recordId: record.id, move: draft, ...(session.edit ? { edit: { ...session.edit, ...(session.servicesVersion ? { servicesVersion: session.servicesVersion } : {}) } } : {}) } : { sessionId: session.sessionId, create: draft });
   };
 }
+function jrBookingPhone(client) {
+  if (!client?.phone) return jrManualPhone();
+  if (!client.id || client.phone.trim().startsWith('+')) return client.phone;
+  const digits = client.phone.replace(/\D/g,'');
+  // Local legacy rows may store a Russian number without +7 or with trunk 8.
+  if (/^\d{10}$|^8\d{10}$/.test(digits)) {
+    const ru = libphonenumber.parsePhoneNumberFromString(digits,'RU');
+    if (ru?.isValid() && ru.country === 'RU') return ru.number;
+  }
+  return '+' + digits;
+}
 function jrFormDraft(record) {
   const draft = { date: jrEl('jrFormDate').value, time: jrEl('jrTime').value, staffId: Number(jrEl('jrStaff').value) };
-  if (!record) Object.assign(draft, { serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: journal.selectedClient?.phone || jrManualPhone(), comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
+  if (!record) Object.assign(draft, { serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), ...(journal.selectedClient?.id ? {selectedClientId:journal.selectedClient.id} : {}), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: jrBookingPhone(journal.selectedClient), comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
   return draft;
 }
 async function jrFindSlots() {

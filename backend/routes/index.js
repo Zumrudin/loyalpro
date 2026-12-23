@@ -17,7 +17,7 @@ function apiAuthGuard(req, res, next) {
       // unrestricted client access (which also exposes manual bonus writes).
       const cashierWorkday = req.user.role === 'admin_cashier' && (
         (req.method === 'GET' && fullPath === '/api/records') ||
-        (req.method === 'PATCH' && /^\/api\/clients\/[1-9]\d*\/paper-folder$/.test(fullPath))
+        (req.method === 'PATCH' && /^\/api\/clients\/[1-9]\d*\/(?:paper-folder|profile)$/.test(fullPath))
       );
       // The finance router enforces each employee's salon-specific grants.
       const financeRoute = fullPath === '/api/finance' || fullPath.startsWith('/api/finance/');

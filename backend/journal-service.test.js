@@ -18,7 +18,7 @@ const record = { id: 8, staff_id: 1, datetime: '2030-04-01T10:00:00+03:00', sean
 let conn, prior, unresolved;
 const draft = () => ({ operationId, action: 'confirm', recordId: 8, version: m.revision(record) });
 beforeEach(() => {
-  jest.clearAllMocks(); localCatalog.forJournal.mockResolvedValue({categories:[],services:[{id:70,yclientsId:7,title:'Local',duration:60,priceMin:500,staffIds:[1]}]}); prior = null; unresolved = null;
+  jest.clearAllMocks(); db.any.mockResolvedValue([]); localCatalog.forJournal.mockResolvedValue({categories:[],services:[{id:70,yclientsId:7,title:'Local',duration:60,priceMin:500,staffIds:[1]}]}); prior = null; unresolved = null;
   conn = { release: jest.fn(), query: jest.fn(async sql => {
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
     if (sql.includes('SELECT request_hash')) return { rows: prior ? [prior] : [] };

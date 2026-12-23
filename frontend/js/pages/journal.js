@@ -279,7 +279,7 @@ function jrSectionOpen(title, className = '') {
   content.innerHTML = `<header class="jr-section-head"><h2>${jrEscape(title)}</h2><button type="button" class="btn btn-sec jr-section-close">Закрыть</button></header>`;
   const page = document.createElement('div'); page.className = 'jr-section-content-body';
   page.innerHTML = '<p class="jr-hint">Загрузка…</p>'; content.appendChild(page);
-  const clientNode = card.querySelector('.jr-booking-client');
+  const clientNode = card.querySelector('#jrDraftClientCard:not([hidden]) > .jr-booking-client') || card.querySelector('.jr-booking-client');
   // A noninteractive snapshot fills the outgoing card during the transition.
   const placeholder = clientNode.cloneNode(true);
   placeholder.removeAttribute('id');
@@ -326,7 +326,7 @@ function jrSectionClose(force = false) {
     }
     if (journal.section === state) journal.section = null;
     const modal = jrEl('jrModal'); modal.classList.remove('jr-dialog-section');
-    jrEl('jrModalTitle').textContent = 'Карточка записи';
+    jrEl('jrModalTitle').textContent = journal.draft?.action === 'create' ? 'Новая запись' : 'Карточка записи';
     jrMessage(state.error);
     modal.scrollTop = state.scroll;
     if (!force) {
@@ -421,6 +421,9 @@ async function jrSave(body) {
       }
       ok = true;
     } catch (e) {
+      if (e.code === 'select_existing_client' && body.create && !journal.selectedClient && jrCanSearchClients()) {
+        void jrCheckBookingPhone();
+      }
       if (e.code === 'session_used') {
         if (hasGoods()) {
           jrMessage('Предыдущие изменения записи уже сохранены с другим составом. Товары остались в черновике; проверьте запись перед повтором.');

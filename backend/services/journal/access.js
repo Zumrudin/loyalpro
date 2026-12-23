@@ -29,6 +29,7 @@ function specialistLineEdit(body, appointment) {
 function allowed(role, method, path, appointment, body) {
   if (!READERS.has(role)) return false;
   const p = String(path || '').split('?')[0].replace(/\/$/, '').toLowerCase();
+  if (p === '/clients/phone-match') return method === 'POST' && canEdit(role) && appointment?.viewPhone === true && appointment.editComposition === true;
   if (p === '/clients/search') {
     return method === 'GET' && canEdit(role) && appointment?.viewPhone === true && appointment.editComposition === true;
   }

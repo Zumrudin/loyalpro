@@ -29,8 +29,7 @@ async function hcFetch() {
   } catch(e) { notify('Ошибка: ' + e.message, 'err'); }
 }
 
-function hcRenderRows(tbody, rows, currentRecordId = null) {
-  const journalList = currentRecordId !== null;
+function hcRenderRows(tbody, rows, currentRecordId = null, journalList = currentRecordId !== null) {
   const canEdit = !journalList || hcJournal?.canEdit !== false;
   const canSend = !journalList || hcJournal?.canSend !== false;
   if (!rows.length) {
@@ -38,7 +37,7 @@ function hcRenderRows(tbody, rows, currentRecordId = null) {
     return;
   }
   tbody.innerHTML = rows.map(r => {
-        const current = journalList && String(r.record_id) === String(currentRecordId);
+        const current = currentRecordId != null && String(r.record_id) === String(currentRecordId);
         const adh = r.adherence_pct;
         const adhText  = (adh === null || adh === undefined) ? '—' : `${adh}%`;
         const adhColor = (adh === null || adh === undefined) ? 'var(--t3)'

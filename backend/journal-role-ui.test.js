@@ -13,7 +13,7 @@ function harness(role) {
     return nodes.get(id);
   };
   const context = vm.createContext({ document: { getElementById: get, addEventListener() {}, readyState: 'loading' },
-    UIEvents, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, crypto: { randomUUID: () => 'synthetic' },
+    libphonenumber: require('../frontend/vendor/libphonenumber-1.13.19.js'), UIEvents, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, crypto: { randomUUID: () => 'synthetic' },
     TOKEN: 'synthetic', ...(role === undefined ? {} : { ME: { role } }),
     fetch: jest.fn(async () => ({ ok: true, json: async () => ({}) })), notify: jest.fn() });
   for (const file of files) vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/pages', file), 'utf8'), context);

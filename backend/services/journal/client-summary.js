@@ -108,6 +108,7 @@ async function summary(salonId, query = {}) {
   const bonusBalance = !client ? null : ledger ? Number(client.bonus_balance) || 0
     : client.yclients_card_balance != null ? Number(client.yclients_card_balance) : Number(client.bonus_balance) || 0;
   return {
+    profile: client ? {id:client.id, name:client.name, phone:client.phone} : null,
     clientId: client?.id ?? null,
     name: client?.name || rows[0]?.raw_payload?.client?.name || null,
     phone: ph,
@@ -133,7 +134,7 @@ async function search(salonId, query = '') {
   if (typeof query !== 'string' || query.length > 255) m.fail('Некорректный запрос поиска клиента.');
   const { whereSql, params } = buildClientsQuery({ search: query.trim() }, salonId);
   const clients = await db.any(
-    `SELECT name, phone, email, visits_count, bonus_balance FROM clients c WHERE ${whereSql}
+    `SELECT id, yclients_client_id, name, phone, email, visits_count, bonus_balance FROM clients c WHERE ${whereSql}
      ORDER BY last_visit_at DESC NULLS LAST, id DESC LIMIT 6`, params);
   return { clients };
 }

@@ -173,6 +173,8 @@ async function validate(salonId, session, appointmentAccess) {
   let overlay, ctx, attendance, droppedPayments = [];
   if (session.create) {
     const d = session.create;
+    if (d.selectedClientId && appointmentAccess && (!appointmentAccess.viewPhone || !appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
+    await require('./booking-client').verify(salonId, d);
     const available = await index.availability(salon, d, null, src, appointmentAccess);
     if (!available.slots.includes(d.time)) busy();
     overlay = {

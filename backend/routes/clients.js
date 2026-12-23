@@ -1,6 +1,8 @@
 const router = require('express').Router();
 const { pool, db } = require('../db');
 const { auth, requireRole } = require('../middleware/auth');
+const profile = require('../services/client-profile');
+const { JournalError } = require('../services/journal/model');
 const paperFolders = require('../services/paper-folders');
 const finOps = require('../services/finance-ops');
 const { buildClientsQuery } = require('../clients-query');
@@ -24,6 +26,7 @@ router.get('/', auth, async (req, res) => {
        LIMIT $${nextIdx} OFFSET $${nextIdx + 1}`,
       [...params, limit, offset]
     );
+    for (const client of clients) delete client.local_profile;
     res.json({ clients, total: parseInt(total), page });
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
 });
@@ -50,9 +53,20 @@ router.get('/:id', auth, async (req, res) => {
       'SELECT * FROM records WHERE client_id=$1 AND salon_id=$2 ORDER BY visit_date DESC LIMIT 20',
       [req.params.id, req.user.salonId]
     );
+    delete client.local_profile;
     client.paper_folder = await paperFolders.get(req.user.salonId, client.id);
-    res.json({ client, history, records });
+    res.json({ client, history, records, profilePermissions: await profile.permissions(req.user) });
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
+});
+
+router.patch('/:id/profile', auth, requireRole('owner','admin','admin_cashier'), async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({error:'Некорректный клиент'});
+  try {
+    res.json(await profile.update(req.user, id, req.body));
+  } catch (e) {
+    res.status(e instanceof JournalError ? e.status : 500).json({error:e instanceof JournalError ? e.message : 'Не удалось сохранить карточку'});
+  }
 });
 
 router.patch('/:id/paper-folder', auth, requireRole('owner', 'admin', 'admin_cashier'), async (req, res) => {

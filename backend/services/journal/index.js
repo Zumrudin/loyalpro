@@ -236,6 +236,8 @@ function verifyClient(record, expectedClientId) {
   }
 }
 async function prepare(salon, draft, opts = {}) {
+  if (draft.action === 'create' && draft.selectedClientId && !opts.outboxId && opts.appointmentAccess &&
+      (!opts.appointmentAccess.viewPhone || !opts.appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
   if (draft.action === 'delete') {
     let rec;
     try { rec = await yc.getRecord(salon, draft.recordId); }
@@ -255,6 +257,10 @@ async function prepare(salon, draft, opts = {}) {
   }
   if (draft.action === 'edit') {
     const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.live(salon), availability, opts.paid === true, opts.appointmentAccess);
+    if (draft.edit.client) {
+      const { name, phone } = draft.edit.client;
+      patch.client = await require('./booking-client').forDispatch(salon, {clientName:name, clientPhone:phone}, true);
+    }
     return { staff_id: record.staff_id, services: record.services, client: record.client,
       datetime: record.datetime, seance_length: record.seance_length, comment: record.comment || '',
       attendance: record.attendance, ...m.recordExtras(record), ...patch, save_if_busy: false, send_sms: false };
@@ -268,7 +274,7 @@ async function prepare(salon, draft, opts = {}) {
         ...m.recordExtras(record),
         ...(draft.technicalBreak !== undefined ? { technical_break_duration: draft.technicalBreak } : {}),
       } : {
-        client: { name: draft.clientName, phone: draft.clientPhone },
+        client: await require('./booking-client').forDispatch(salon, draft, !!opts.outboxId),
         services: available.servicePayload || draft.serviceIds.map(id => ({ id })), comment: draft.comment,
       }),
       staff_id: draft.staffId, datetime: `${draft.date}T${draft.time}:00+03:00`,

@@ -98,7 +98,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     ]);
     expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Окно записи','Финансы']);
     expect(catalog.categories.find(c => c.key === 'appointment').actions.map(a => a.key)).toEqual([
-      'viewPrescription', 'editPrescription', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount'
+      'viewPrescription', 'editPrescription', 'editClientName', 'editClientPhone', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount'
     ]);
     expect(catalog.accounts.map(a => Number(a.id))).toContain(-2);
     expect(catalog.accounts.map(a => Number(a.id))).not.toContain(-3);
@@ -172,7 +172,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect(before.data.cashboxesWrite).toBe(false);
     expect(before.data.actions).toContain('accounts');
     const saved = await ok('PUT', target, {
-      version: current.version, source: { type: 'template', id: 'role-admin', version: 2 }
+      version: current.version, source: { type: 'template', id: 'role-admin', version: 3 }
     });
     const after = await request('GET', '/api/finance/access', undefined, 'admin');
     expect(after.data.cashboxesWrite).toBe(false);
@@ -190,7 +190,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect((await getAppointmentAccess(session)).viewPhone).toBe(true);
     await pool.query(`INSERT INTO staff_permission_audit(salon_id,actor_id,subject_type,subject_id,event,version,changed_keys)
       VALUES(2,20,'user',21,'save',1,'{}')`);
-    expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(6).fill(false));
+    expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(8).fill(false));
   });
   test('appointment overrides are salon scoped and survive independent finance edits', async () => {
     const { getAppointmentAccess } = require('./services/appointment-access');
@@ -206,18 +206,18 @@ isolated('staff permission editor against PostgreSQL', () => {
     await ok('PUT', '/api/finance/permissions/11', employeePolicy);
     expect(await getAppointmentAccess(session)).toEqual({
       viewPhone: true, editDiscount: true, viewPrescription: false,
-      editPrescription: false, editComposition: false, editPrice: false
+      editClientName:false, editClientPhone:false, editPrescription: false, editComposition: false, editPrice: false
     });
     expect((await ok('GET', target)).policy.actions).toEqual(['view', ...policy.actions]);
     expect((await getAppointmentAccess({ ...session, salonId: 2, userId: 21 })).viewPhone).toBe(false);
   });
 
-  test('a specialist can receive all appointment rights directly, by template, and by employee copy', async () => {
-    const { getAppointmentAccess, labels } = require('./services/appointment-access');
+  test('a specialist can receive the role-eligible appointment rights directly, by template, and by employee copy', async () => {
+    const { getAppointmentAccess, labels, grantable } = require('./services/appointment-access');
     const session = { role: 'specialist', salonId: 1, userId: 12 };
     const target = staff + '/users/12';
     const none = { ...employeePolicy, actions: [] };
-    const all = { ...employeePolicy, actions: Object.keys(labels) };
+    const all = { ...employeePolicy, actions: grantable(session.role) };
     const template = await ok('POST', staff + '/templates', { name: 'Appointment', policy: all });
     const copied = await ok('PUT', staff + '/users/13', {
       version: (await ok('GET', staff + '/users/13')).version, policy: all
@@ -232,9 +232,9 @@ isolated('staff permission editor against PostgreSQL', () => {
       expect(preview.policy).toEqual(all);
       expect(preview.excluded).toEqual([]);
       const assigned = await ok('PUT', target, { version, ...grant });
-      expect(await getAppointmentAccess(session)).toEqual(Object.fromEntries(all.actions.map(key => [key, true])));
+      expect(await getAppointmentAccess(session)).toEqual(Object.fromEntries(Object.keys(labels).map(key => [key, all.actions.includes(key)])));
       const revoked = await ok('PUT', target, { version: assigned.version, policy: none });
-      expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(6).fill(false));
+      expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(8).fill(false));
       version = revoked.version;
     }
   });

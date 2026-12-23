@@ -5,6 +5,8 @@ const { db } = require('../db');
 const labels = {
   viewPrescription: 'Просмотр листа назначения',
   editPrescription: 'Редактирование листа назначения',
+  editClientName: 'Изменение ФИО клиента',
+  editClientPhone: 'Изменение телефона клиента',
   viewPhone: 'Просмотр номера телефона клиента',
   editComposition: 'Изменение состава записи',
   editPrice: 'Изменение стоимости услуги',
@@ -12,8 +14,12 @@ const labels = {
 };
 const keys = Object.keys(labels);
 
+function grantable(role) {
+  return keys.filter(k => (k !== 'editClientName' || role !== 'specialist')
+    && (k !== 'editClientPhone' || ['admin','owner'].includes(role)));
+}
 function roleActions(role) {
-  if (['owner', 'admin', 'admin_cashier'].includes(role)) return keys;
+  if (['owner', 'admin', 'admin_cashier'].includes(role)) return grantable(role);
   if (role === 'specialist') return ['viewPrescription', 'editPrescription'];
   return [];
 }
@@ -24,7 +30,7 @@ function selectedActions(role, assignment) {
   const stored = assignment?.appointment_actions;
   if (stored != null) {
     if (!Array.isArray(stored)) return [];
-    return keys.filter(k => stored.includes(k) && (k !== 'editPrescription' || stored.includes('viewPrescription')));
+    return grantable(role).filter(k => stored.includes(k) && (k !== 'editPrescription' || stored.includes('viewPrescription')));
   }
   return assignment?.has_snapshot ? [] : roleActions(role);
 }
@@ -46,4 +52,4 @@ async function getAppointmentAccess(user) {
   return Object.fromEntries(keys.map(key => [key, selected.includes(key)]));
 }
 
-module.exports = { labels, roleActions, selectedActions, projection, getAppointmentAccess };
+module.exports = { labels, grantable, roleActions, selectedActions, projection, getAppointmentAccess };

@@ -98,10 +98,11 @@ function jrPhoneHtml(r) {
   const tel = '+' + digits;
   return `<p class="jr-client-phone"><a href="tel:${jrEscape(tel)}">${jrEscape(jrPhonePretty(digits))}</a><button type="button" class="jr-icon-btn" id="jrCopyPhone" data-phone="${jrEscape(tel)}" title="Копировать телефон" aria-label="Копировать телефон">${jrIcon('copy')}</button></p>`;
 }
-function jrClientPanel(record, creating = false, editable = false) {
+function jrClientPanel(record, creating = false, editable = false, draftClient = false) {
   const canSwap = jrCanSearchClients(record) && !creating && editable && record && jrCanReshape(record);
   const name = jrEscape(record?.clientName || 'Клиент');
-  return `<aside class="jr-booking-client jr-booking-panel">${canSwap
+  return `<aside class="jr-booking-client jr-booking-panel">${draftClient ? `<button type="button" class="jr-back-link" id="jrDraftChangeClient">${jrIcon('back')}Сменить клиента</button>` : canSwap
+
       ? `<button type="button" class="jr-back-link" id="jrChangeClient">${jrIcon('back')}Сменить клиента</button><div id="jrChangeClientBox" class="jr-fields jr-change-client" hidden><label>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label><h4 id="jrClientsTitle">Последние клиенты</h4><div id="jrClientResults" aria-live="polite"></div></div>`
       : `<button type="button" class="jr-back-link jr-placeholder" disabled title="Сменить клиента — недоступно для этой записи">${jrIcon('back')}<span>Сменить клиента</span></button>`}
     ${!creating && editable && record
@@ -301,13 +302,7 @@ function jrRenderRecord(r) {
     jrEl('jrModal').classList?.add('jr-dialog-card');
     jrSetCardStatus(r.deleted ? null : r.attendance);
     if (jrEl('jrModal')?.dataset) { if (r.paidFull) jrEl('jrModal').dataset.paidFull = '1'; else delete jrEl('jrModal').dataset.paidFull; }
-    const copy = jrEl('jrCopyPhone');
-    if (copy) copy.onclick = () => {
-      const clip = typeof navigator !== 'undefined' && navigator.clipboard;
-      (clip ? clip.writeText(copy.dataset?.phone || '') : Promise.reject(new Error('no clipboard')))
-        .then(() => notify('Телефон скопирован.'))
-        .catch(() => notify('Не удалось скопировать — выделите номер вручную.', 'err'));
-    };
+    jrBindCopyPhone();
     if (!jrCanEditJournal() || r.capabilities?.canEdit === false) {
       jrBindHistory(r);
       if (jrCanViewPrescription(r) && jrEl('jrPrescriptionsOpen')) jrEl('jrPrescriptionsOpen').onclick = () => jrOpenPrescriptions(r);
@@ -343,6 +338,23 @@ function jrRenderRecord(r) {
     }
     if ((jrCanReshape(r) || jrCanDeleteUnsent(r)) && jrEl('jrDelete')) jrEl('jrDelete').onclick = () => jrDeleteRecord(r);
     if (!r.deleted && jrEl('jrRebook')) jrEl('jrRebook').onclick = () => jrRebook(r);
+    jrBindClientPanel(r);
+    jrBindHistory(r);
+    // Lazy, once per opened card; errors stay inside the panel.
+    if (jrCanUseStock() && typeof jrStockBind === 'function') jrStockBind(r);
+    if (!jrCanUseStock()) for (const id of ['jrTabGoods', 'jrConsumablesOpen']) { const el = jrEl(id); if (el) { el.disabled = true; el.hidden = true; } }
+    jrLoadClientSummary(r);
+}
+function jrBindCopyPhone() {
+    const copy = jrEl('jrCopyPhone');
+    if (copy) copy.onclick = () => {
+      const clip = typeof navigator !== 'undefined' && navigator.clipboard;
+      (clip ? clip.writeText(copy.dataset?.phone || '') : Promise.reject(new Error('no clipboard')))
+        .then(() => notify('Телефон скопирован.'))
+        .catch(() => notify('Не удалось скопировать — выделите номер вручную.', 'err'));
+    };
+}
+function jrBindClientPanel(r) {
     if (jrEl('jrCommentsOpen')) jrEl('jrCommentsOpen').onclick = () => jrOpenCardComments(r);
     if (jrEl('jrVisitsOpen')) jrEl('jrVisitsOpen').onclick = () => jrOpenVisits(r);
     if (jrEl('jrLoyaltyOpen')) jrEl('jrLoyaltyOpen').onclick = () => jrOpenLoyalty(r);
@@ -357,11 +369,6 @@ function jrRenderRecord(r) {
       jrEl('jrTabChat').onclick = () => jrChatShowTab(r, 'chat');
       jrEl('jrTabClient').onclick = () => jrChatShowTab(r, 'client');
     }
-    jrBindHistory(r);
-    // Lazy, once per opened card; errors stay inside the panel.
-    if (jrCanUseStock() && typeof jrStockBind === 'function') jrStockBind(r);
-    if (!jrCanUseStock()) for (const id of ['jrTabGoods', 'jrConsumablesOpen']) { const el = jrEl(id); if (el) { el.disabled = true; el.hidden = true; } }
-    jrLoadClientSummary(r);
 }
 function jrBindHistory(r) {
     const historyBtn = jrEl('jrHistoryOpen');
@@ -693,6 +700,23 @@ function jrClientSummaryHtml(s) {
   const lastVisit = jrLongDate(s.lastVisitDate);
   return `${extra}<section class="jr-client-info"><h4>Статистика</h4><div class="jr-client-stats"><p>Последний визит<span>${lastVisit ? jrEscape(lastVisit) : '—'}</span></p><p>Всего визитов<span>${v(s.visits?.success)}</span></p><p>Неявок<span>${v(s.visits?.fail)}</span></p><p>Бонусы<span>${v(s.bonusBalance)}</span></p><p>Уровень<span>${v(s.loyaltyLevel)}</span></p><p>Потрачено<span>${s.totalSpent == null ? '—' : jrEscape(Number(s.totalSpent).toLocaleString('ru-RU') + ' ₽')}</span></p></div>${source ? `<small class="jr-hint">Бонусы ${source}</small>` : ''}<h5>Абонементы</h5>${abonements}${last}</section>`;
 }
+function jrBindSummaryProfile(record, summary, host) {
+  if (!summary?.profile || !host || journal.draft?.action === 'create' || typeof cBindProfileEditor !== 'function') return;
+  cBindProfileEditor(host, summary.profile, {
+    name:jrAppointmentAllows('editClientName', record),
+    phone:['owner','admin'].includes(jrRole()) && jrAppointmentAllows('editClientPhone', record),
+  }, updates => {
+    if (updates.name) record.clientName = updates.name;
+    if (updates.phone) record.clientPhone = updates.phone;
+    journal.clientSummary = null;
+    const name = jrEl('jrClientName');
+    if (name) name.textContent = record.clientName;
+    const phone = jrEl('jrClientPane')?.querySelector('.jr-client-phone');
+    if (phone) phone.outerHTML = jrPhoneHtml(record);
+    jrBindCopyPhone();
+    jrLoadClientSummary(record);
+  });
+}
 async function jrLoadClientSummary(r) {
   if (!jrCanUseClientTools() || !jrCanViewPhones(r)) return;
   const box = jrEl('jrClientSummaryBox');
@@ -702,21 +726,21 @@ async function jrLoadClientSummary(r) {
   const request = journal.modalRequest;
   const cached = journal.clientSummary;
   if (cached && cached.phone === phone && cached.request === request) {
-    if (cached.html) box.innerHTML = cached.html;
+    if (cached.html) { box.innerHTML = cached.html; jrBindSummaryProfile(r, cached, box); }
     return; // loaded already, or the request is in flight and will fill the current box
   }
-  journal.clientSummary = { phone, request, html: null };
+  const pending = journal.clientSummary = { phone, request, html: null };
   box.innerHTML = '<p class="jr-hint">Загрузка данных клиента…</p>';
   try {
-    const s = await jrApi('clients/summary?' + new URLSearchParams({ phone }));
-    if (request !== journal.modalRequest) return;
+    const s = await jrApi('clients/summary?' + new URLSearchParams(r.ycClientId ? {ycClientId:r.ycClientId} : {phone}));
+    if (request !== journal.modalRequest || journal.clientSummary !== pending) return;
     const html = jrClientSummaryHtml(s);
-    journal.clientSummary = { phone, request, html, clientId: s?.clientId ?? null, lastVisits: s?.lastVisits || [] };
+    journal.clientSummary = { phone, request, html, profile:s.profile, clientId: s?.clientId ?? null, lastVisits: s?.lastVisits || [] };
     const now = jrEl('jrClientSummaryBox');
-    if (now) now.innerHTML = html;
+    if (now) { now.innerHTML = html; jrBindSummaryProfile(r, journal.clientSummary, now); }
     if (journal.cardPicker?.request === request) journal.cardPicker.render();
   } catch (e) {
-    if (request !== journal.modalRequest) return;
+    if (request !== journal.modalRequest || journal.clientSummary !== pending) return;
     journal.clientSummary = null; // let the next render retry
     const now = jrEl('jrClientSummaryBox');
     if (now) now.innerHTML = `<p class="jr-hint">Не удалось загрузить данные клиента: ${jrEscape(e.message)}</p>`;

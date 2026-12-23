@@ -3,6 +3,7 @@
 // ============================================================
 
 async function runMigrations(client) {
+  await client.query(LOCAL_CLIENT_PROFILE_DDL);
   await client.query(`CREATE TABLE IF NOT EXISTS patient_card_comments (
     id BIGSERIAL PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id),
     client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -4162,3 +4163,32 @@ CREATE TABLE IF NOT EXISTS staff_permission_audit (
   PRIMARY KEY(salon_id,id)
 );`;
 module.exports.STAFF_PERMISSIONS_DDL = STAFF_PERMISSIONS_DDL;
+
+// Unedited rows keep NULL. Keep each locally edited value and the upstream
+// value separately, including when a later import refreshes the source field.
+const LOCAL_CLIENT_PROFILE_DDL = `
+  ALTER TABLE clients ADD COLUMN IF NOT EXISTS local_profile jsonb;
+  CREATE OR REPLACE FUNCTION loyalpro_keep_local_profile() RETURNS trigger LANGUAGE plpgsql AS $$
+  DECLARE field text; incoming text;
+  BEGIN
+    FOREACH field IN ARRAY ARRAY['name','phone'] LOOP
+      IF NEW.local_profile ? field THEN
+        incoming := to_jsonb(NEW)->>field;
+        IF NEW.local_profile->field IS NOT DISTINCT FROM OLD.local_profile->field
+           AND incoming IS DISTINCT FROM (to_jsonb(OLD)->>field) THEN
+          NEW.local_profile := jsonb_set(NEW.local_profile,ARRAY[field,'source'],COALESCE(to_jsonb(incoming),'null'::jsonb));
+        END IF;
+        IF field='name' THEN NEW.name := NEW.local_profile#>>'{name,value}';
+        ELSE NEW.phone := NEW.local_profile#>>'{phone,value}';
+        END IF;
+      END IF;
+    END LOOP;
+    RETURN NEW;
+  END $$;
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='clients'::regclass AND tgname='keep_local_client_profile') THEN
+      CREATE TRIGGER keep_local_client_profile BEFORE UPDATE OF name,phone,local_profile ON clients
+      FOR EACH ROW WHEN (NEW.local_profile IS NOT NULL) EXECUTE FUNCTION loyalpro_keep_local_profile();
+    END IF;
+  END $$;`;
+module.exports.LOCAL_CLIENT_PROFILE_DDL = LOCAL_CLIENT_PROFILE_DDL;

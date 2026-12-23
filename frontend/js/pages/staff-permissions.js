@@ -224,10 +224,15 @@ function openStaffPermissions(id) {
     </div>`;
   }
 
+  function availableActions(cat) {
+    return cat.key === 'appointment' && !templateEdit && assignment?.allowedAppointmentActions
+      ? cat.actions.filter(a => assignment.allowedAppointmentActions.includes(a.key)) : cat.actions;
+  }
   function categories() {
     const { policy, baseline } = current();
     const query = find('search').value.trim().toLocaleLowerCase('ru');
-    find('categories').innerHTML = catalog.categories.map(cat => {
+    find('categories').innerHTML = catalog.categories.map(category => {
+      const cat = {...category, actions:availableActions(category)};
       const match = cat.title.toLocaleLowerCase('ru').includes(query);
       const visible = cat.actions.filter(a => match || a.title.toLocaleLowerCase('ru').includes(query));
       if (!match && !visible.length) return '';
@@ -306,7 +311,7 @@ function openStaffPermissions(id) {
       redraw({ name: 'data-action', value: input.dataset.action });
     } else if (input.hasAttribute('data-group')) {
       const cat = catalog.categories.find(c => c.key === input.dataset.group);
-      for (const a of cat.actions) spToggleAction(policy.actions, a.key, input.checked);
+      for (const a of availableActions(cat)) spToggleAction(policy.actions, a.key, input.checked);
       redraw({ name: 'data-group', value: cat.key });
     } else if (input.dataset.sp === 'scope') {
       policy.accounts = input.value === 'all' ? null : [];

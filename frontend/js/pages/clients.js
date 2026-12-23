@@ -107,7 +107,7 @@ async function loadClients() {
 // ── Карточка клиента ───────────────────────────────────────────
 async function openCD(id) {
   try {
-    const [{client:c, history, records}, cardTxnsResp] = await Promise.all([
+    const [{client:c, history, records, profilePermissions}, cardTxnsResp] = await Promise.all([
       api('GET', '/api/clients/' + id),
       api('GET', '/api/clients/' + id + '/card-transactions').catch(() => ({local:[], yclients:[]})),
     ]);
@@ -195,6 +195,7 @@ async function openCD(id) {
       <div id="cdPurchases_${cId(c.id)}"></div><div id="edClientBlock_${cId(c.id)}"></div>`;
 
     cdBindPaperFolder(c.id);
+    cBindProfileEditor(document.getElementById('cmBody'), c, profilePermissions, () => openCD(id));
     openModal('clientModal');
     cdLoadPurchases(c.id);
     // «Документы» (edocs.js): блок рисуется, только если модуль включён в салоне.
@@ -402,4 +403,53 @@ async function cdReturnPaperFolder(id, button) {
     }
   } catch (e) { notify(e.message, 'err'); }
   finally { button.disabled = false; }
+}
+
+function cBindProfileEditor(host, client, rights, saved) {
+  if (!host || !client.id || !rights || !(rights.name || rights.phone)) return;
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Изменить данные клиента';
+  details.append(summary);
+  const fields = {};
+  for (const [key,title] of [['name','ФИО'], ['phone','Телефон с кодом страны']]) {
+    if (!rights[key]) continue;
+    const label = document.createElement('label');
+    label.textContent = title;
+    const input = document.createElement('input');
+    input.type = key === 'phone' ? 'tel' : 'text';
+    input.maxLength = key === 'phone' ? 24 : 120;
+    input.value = client[key] || '';
+    fields[key] = input;
+    label.append(input);
+    details.append(label);
+  }
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'btn btn-sec';
+  save.textContent = 'Сохранить данные клиента';
+  const status = document.createElement('p');
+  status.setAttribute('role','status');
+  details.className = 'jr-fields';
+  details.append(save, status);
+  host.prepend(details);
+  save.onclick = async () => {
+    const patch = {};
+    for (const [key,input] of Object.entries(fields)) {
+      const previous = client[key] || '';
+      if (previous !== input.value.trim()) patch[key] = {previous, value:input.value.trim()};
+    }
+    if (!Object.keys(patch).length) { details.open = false; return; }
+    save.disabled = true;
+    try {
+      const result = await api('PATCH', '/api/clients/' + client.id + '/profile', patch);
+      if (details.isConnected) {
+        Object.assign(client,result);
+        details.open = false;
+        saved(result);
+      }
+    } catch (e) { status.textContent = e.message; }
+    finally { save.disabled = false; }
+  };
+  return details;
 }

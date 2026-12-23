@@ -679,3 +679,13 @@ test('another employee cannot replay an accepted line edit by using the same ses
   await expect(s.enqueue(3, 5, edit, granted)).rejects.toMatchObject({ status: 409, code: 'session_used' });
   expect(state.inserted).toHaveLength(1);
 });
+
+test('existing phone under a manually entered name cannot validate or queue a create',async () => {
+  const draft = parse({create:CREATE});
+  const baseQuery = db.any.getMockImplementation();
+  db.any.mockImplementation((sql,...args) => sql.includes('local_profile') ? [{id:8,name:'Существующий клиент',phone:draft.create.clientPhone}] : baseQuery(sql,...args));
+  await expect(s.validate(3,draft)).rejects.toMatchObject({code:'select_existing_client'});
+  await expect(s.enqueue(3,4,draft)).rejects.toMatchObject({code:'select_existing_client'});
+  expect(state.inserted).toHaveLength(0);
+  expect(index.availability).not.toHaveBeenCalled();
+});

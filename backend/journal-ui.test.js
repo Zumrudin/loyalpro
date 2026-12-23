@@ -2004,10 +2004,11 @@ test('desktop appointment card caps its size and type on wide screens', () => {
   expect(rule).toContain('font-size:15px');
 });
 
-test('manual phone is checked again after changing the country', () => {
+test('manual phone is checked again after changing the country', async () => {
   const h = harness();
   createForm(h);
-  h.get('jrPhone').oninput();
+  h.context.jrApi = jest.fn().mockResolvedValue({clients:[]});
+  await h.get('jrPhone').oninput();
   expect(h.get('jrPhone').validationMessage).toBe('');
   expect(h.context.jrManualPhone()).toBe('+12025550100');
   h.get('jrCountry').value = 'FR';
