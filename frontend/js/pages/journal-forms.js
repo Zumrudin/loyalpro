@@ -55,7 +55,7 @@ function jrClose(force) {
 }
 function jrCreateClientPanel() {
   return `<aside class="jr-booking-client jr-booking-panel jr-create-client"><div class="jr-fields">
-    <label ${jrCanOpenClientCard() ? '' : 'hidden'}>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label>
+    <label ${jrCanSearchClients() ? '' : 'hidden'}>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label>
     <button type="button" class="btn btn-sec" id="jrClearClient" hidden>Другой / новый клиент</button>
     <label>Фамилия<input id="jrSurname" maxlength="60" autocomplete="off" placeholder="Фамилия"></label>
     <label>Имя<input id="jrName" required maxlength="120" autocomplete="off" placeholder="Имя"></label>
@@ -64,11 +64,11 @@ function jrCreateClientPanel() {
     <label>Email<input id="jrEmail" type="email" readonly placeholder="Из карточки выбранного клиента"><small>Редактирование — в разделе «Клиенты»</small></label>
     </div><label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя <small>Скоро</small></label>
     <label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>
-    <div id="jrClientSummary" class="jr-hint"></div><h4 id="jrClientsTitle" ${jrCanOpenClientCard() ? '' : 'hidden'}>Последние клиенты</h4><div id="jrClientResults" aria-live="polite"></div></aside>`;
+    <div id="jrClientSummary" class="jr-hint"></div><h4 id="jrClientsTitle" ${jrCanSearchClients() ? '' : 'hidden'}>Последние клиенты</h4><div id="jrClientResults" aria-live="polite"></div></aside>`;
 }
 async function jrLoadClients(query = '', onPick = jrSelectClient) {
   if (!jrCanEditJournal()) return false;
-  if (!jrCanOpenClientCard()) {
+  if (!jrCanSearchClients()) {
     jrEl('jrClientResults').innerHTML = '<p class="jr-hint">Введите данные клиента вручную.</p>';
     return;
   }
@@ -76,9 +76,7 @@ async function jrLoadClients(query = '', onPick = jrSelectClient) {
   const request = journal.clientRequest = (journal.clientRequest || 0) + 1;
   jrEl('jrClientResults').textContent = 'Загрузка…';
   try {
-    const response = await fetch('/api/clients?' + new URLSearchParams({search:query,limit:'6',sort:'last_visit_at',sort_dir:'desc'}), {headers:{Authorization:'Bearer ' + TOKEN},cache:'no-store'});
-    if (!response.ok) throw new Error('Клиенты недоступны');
-    const result = await response.json();
+    const result = await jrApi('clients/search?' + new URLSearchParams({search: query}));
     if (modal !== journal.modalRequest || request !== journal.clientRequest) return;
     journal.clientResults = result.clients || [];
     jrEl('jrClientsTitle').textContent = query ? 'Найденные клиенты' : 'Последние клиенты';

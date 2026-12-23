@@ -62,6 +62,7 @@ async function main() {
         if (url.pathname === '/api/journal/records/101/history') return send({ capabilities, events: [{ at: date + 'T06:00:00Z', author: 'Сотрудник', title: 'Изменение записи', changes: [{ label: 'Комментарий', from: '', to: 'Без контактных данных' }] }] });
         if (url.pathname === '/api/journal/week') return send({ staff: staff[0], allStaff: staff, capabilities, days: Array.from({ length: 7 }, (_, index) => ({ date: `2030-04-0${index + 1}`, working: true, workRanges: staff[0].workRanges, records: index === 1 ? [record] : [] })) });
         if (url.pathname === '/api/journal/month') return send({ capabilities, days: [] });
+        if (url.pathname === '/api/journal/clients/search') return send({clients: url.searchParams.get('search') === 'test' ? [{name: 'Test', phone: '70000000000'}] : []});
         if (url.pathname === '/api/journal/clients/summary') return send({ clientId: 7, visits: { success: 1, fail: 0 }, lastVisits: [], abonements: [] });
         if (url.pathname === '/api/home-care/journal-context') return send({ client_name: 'Тест', client_id: 7, record_id: 101 });
         if (url.pathname === '/api/home-care') return send({ total: 1, rows: [{ id: 1, record_id: 101, created_at: date }] });
@@ -81,6 +82,14 @@ async function main() {
       if (specialist) {
         assert.equal(await page.$$('.jr-cell-free[data-time]').then(elements => elements.length), 0);
         assert.equal(await page.$$('.jr-draggable, .jr-resize, [data-staff-action]').then(elements => elements.length), 0);
+      }
+      if (role === 'admin_cashier') {
+        await page.locator('.jr-cell-free[data-time]').click();
+        await page.waitForSelector('#jrClientSearch', { visible: true });
+        await page.type('#jrClientSearch', 'test');
+        await page.locator('[data-client-index]').click();
+        assert.equal(await page.$eval('#jrName', el => el.value), 'Test');
+        await page.evaluate(() => jrClose(true));
       }
       await page.locator('.jr-visit').click();
       await page.waitForSelector('#jrHistoryOpen');

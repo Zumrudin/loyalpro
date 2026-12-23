@@ -79,8 +79,11 @@ test('cashier keeps phone but cannot open global client card, stock or staff sch
   expect(h.context.jrClientPanel(record, false, true)).toContain('id="jrPrescriptionsOpen"');
   expect(h.context.jrStaffMenuButton({ id: 1, name: 'Сотрудник' }, record.date, 'Сотрудник')).not.toContain('data-staff-action');
   await h.context.jrOpenClientCard(record);
-  await h.context.jrLoadClients('synthetic');
   expect(h.context.fetch).not.toHaveBeenCalled();
+  expect(h.context.jrCreateClientPanel()).not.toContain('<label hidden>Найти клиента');
+  expect(h.context.jrClientPanel(record, false, true)).toContain('id="jrChangeClient"');
+  await h.context.jrLoadClients('synthetic');
+  expect(h.context.fetch.mock.calls[0][0]).toBe('/api/journal/clients/search?search=synthetic');
   expect(h.context.jrCanUseStock()).toBe(false);
 });
 

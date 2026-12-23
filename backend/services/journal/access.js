@@ -28,8 +28,11 @@ function specialistLineEdit(body, appointment) {
 
 function allowed(role, method, path, appointment, body) {
   if (!READERS.has(role)) return false;
+  const p = String(path || '').split('?')[0].replace(/\/$/, '').toLowerCase();
+  if (p === '/clients/search') {
+    return method === 'GET' && canEdit(role) && appointment?.viewPhone === true && appointment.editComposition === true;
+  }
   if (canEdit(role)) return true;
-  const p = String(path || '').split('?')[0].replace(/\/$/, '');
   if (method === 'POST' && (p === '/sessions' || p === '/sessions/validate')) return specialistLineEdit(body, appointment);
   if (method !== 'GET') return false;
   return VIEW_PATHS.has(p) || /^\/records\/-?[1-9]\d*(?:\/history)?$/.test(p);

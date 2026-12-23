@@ -109,3 +109,11 @@ test('record queries bind exactly the parameters they use (pg rejects extras)', 
   for (const [sql, args] of db.any.mock.calls) expect(args).toHaveLength(2);
   for (const [sql, args] of db.oneOrNone.mock.calls.filter(c => /FROM records/.test(c[0]))) expect(args).toHaveLength(2);
 });
+
+test.each(['Test', '1234'])('appointment search scopes name and phone matching to the salon', async term => {
+  await cs.search(3, term);
+  const [sql, params] = db.any.mock.calls[0];
+  expect(params).toEqual([3, '%' + term + '%']);
+  expect(sql).toContain('c.salon_id=$1 AND (c.name ILIKE $2 OR c.phone ILIKE $2)');
+  expect(sql).toContain('LIMIT 6');
+});

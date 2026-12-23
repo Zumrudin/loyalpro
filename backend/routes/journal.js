@@ -82,6 +82,7 @@ router.get('/week', handle(req => service.week(req.user.salonId, m.dateKey(req.q
 router.get('/month', handle(req => month.month(req.user.salonId, req.query.month)));
 router.get('/records/:id', handle(req => service.detail(req.user.salonId, m.nonZeroId(req.params.id))));
 router.get('/records/:id/history', handle(req => history.load(req.user.salonId, m.nonZeroId(req.params.id))));
+router.get('/clients/search', handle(req => clientSummary.search(req.user.salonId, req.query.search)));
 router.get('/clients/summary', handle(req => clientSummary.summary(req.user.salonId, req.query)));
 const cardComments = require('../services/journal/card-comments');
 router.get('/clients/:id/comments', handle(req => cardComments.list(req.user.salonId, m.positiveId(req.params.id))));

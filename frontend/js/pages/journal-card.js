@@ -99,7 +99,7 @@ function jrPhoneHtml(r) {
   return `<p class="jr-client-phone"><a href="tel:${jrEscape(tel)}">${jrEscape(jrPhonePretty(digits))}</a><button type="button" class="jr-icon-btn" id="jrCopyPhone" data-phone="${jrEscape(tel)}" title="Копировать телефон" aria-label="Копировать телефон">${jrIcon('copy')}</button></p>`;
 }
 function jrClientPanel(record, creating = false, editable = false) {
-  const canSwap = jrCanOpenClientCard(record) && !creating && editable && record && jrCanReshape(record);
+  const canSwap = jrCanSearchClients(record) && !creating && editable && record && jrCanReshape(record);
   const name = jrEscape(record?.clientName || 'Клиент');
   return `<aside class="jr-booking-client jr-booking-panel">${canSwap
       ? `<button type="button" class="jr-back-link" id="jrChangeClient">${jrIcon('back')}Сменить клиента</button><div id="jrChangeClientBox" class="jr-fields jr-change-client" hidden><label>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label><h4 id="jrClientsTitle">Последние клиенты</h4><div id="jrClientResults" aria-live="polite"></div></div>`

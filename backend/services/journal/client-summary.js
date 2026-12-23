@@ -2,6 +2,7 @@
 // Client panel of the journal card (spec 2026-11-12 §4.4). Local data only,
 // except abonements (live YClients, cached 60 s per salon+phone; a failure is
 // null and is not cached). The router lets only owner/admin read it.
+const { buildClientsQuery } = require('../../clients-query');
 const { db } = require('../../db');
 const bonusLedger = require('../bonus-ledger');
 const m = require('./model');
@@ -128,4 +129,13 @@ async function summary(salonId, query = {}) {
     bonusesSource: ledger ? 'ledger' : 'card',
   };
 }
-module.exports = { summary, resolveClient, canonPhone, abonementsView, _cache: cache, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };
+async function search(salonId, query = '') {
+  if (typeof query !== 'string' || query.length > 255) m.fail('Некорректный запрос поиска клиента.');
+  const { whereSql, params } = buildClientsQuery({ search: query.trim() }, salonId);
+  const clients = await db.any(
+    `SELECT name, phone, email, visits_count, bonus_balance FROM clients c WHERE ${whereSql}
+     ORDER BY last_visit_at DESC NULLS LAST, id DESC LIMIT 6`, params);
+  return { clients };
+}
+
+module.exports = { search, summary, resolveClient, canonPhone, abonementsView, _cache: cache, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };

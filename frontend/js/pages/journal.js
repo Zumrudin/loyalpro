@@ -41,6 +41,9 @@ function jrLineEditable(field, record) {
 }
 function jrCanUseClientTools() { return jrCapability('canUseClientTools'); }
 function jrCanManageSchedule() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()) && journal.data?.capabilities?.canManageSchedule !== false; }
+function jrCanSearchClients(record) {
+  return jrCanUseClientTools() && jrCanViewPhones(record) && jrAppointmentAllows('editComposition', record);
+}
 function jrCanOpenClientCard(record) { return jrCanViewPhones(record) && jrCanUseClientTools() && ['owner', 'admin'].includes(jrRole()); }
 function jrCanUseStock() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()); }
 function jrApplyPermissions() {
