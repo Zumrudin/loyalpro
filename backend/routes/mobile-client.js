@@ -2,8 +2,7 @@ const router = require('express').Router();
 const { db } = require('../db');
 const { mobileAuth } = require('../middleware/mobile-auth');
 const { absolutizeUrl } = require('../services/portfolio');
-const { ycGet, ycGetClientCards, ycGetCardTransactions } = require('../services/yclients');
-const { updateAttendance } = require('../services/yclients-records');
+const mobileVisits = require('../services/mobile-visits');
 const mobileBooking = require('../services/mobile-booking');
 const { JournalError } = require('../services/journal/model');
 const { createLogger } = require('../logger');
@@ -53,261 +52,28 @@ router.get('/profile', mobileAuth, async (req, res) => {
   }
 });
 
-// Get client bookings
-router.get('/bookings', mobileAuth, async (req, res) => {
-  try {
-    const { type = 'all' } = req.query; // 'upcoming' | 'past' | 'all'
-
-    let whereSql = "r.client_id=$1 AND r.salon_id=$2 AND r.status != 'deleted'";
-
-    if (type === 'upcoming') {
-      whereSql += ' AND r.visit_datetime > NOW()';
-    } else if (type === 'past') {
-      whereSql += ' AND r.visit_datetime <= NOW()';
+function bookingResponse(handler) {
+  return async (req,res) => {
+    try { res.json({success:true,...await handler(req)}); }
+    catch (e) {
+      if (e instanceof JournalError) return res.status(e.status).json({error:e.message,code:e.code});
+      logger.error(`Mobile booking error: ${safeErrorCode(e)}`);
+      res.status(500).json({error:'Не удалось загрузить или сохранить запись.'});
     }
-
-    const bookings = await db.any(
-      `SELECT
-        r.id,
-        r.visit_datetime as "dateTime",
-        r.services->0->>'title'  as "serviceName",
-        r.staff->0->>'name'      as "specialistName",
-        r.status,
-        r.amount as price,
-        (
-          r.visit_datetime > NOW()
-          AND r.visit_datetime <= NOW() + INTERVAL '24 hours'
-          AND r.yclients_record_id IS NOT NULL
-        ) AS "withinActionWindow",
-        CASE WHEN p.id IS NOT NULL THEN true ELSE false END as "hasPrescription",
-        p.id as "prescriptionId"
-       FROM records r
-       LEFT JOIN LATERAL (
-         SELECT id FROM home_care_prescriptions
-         WHERE client_id = $1 AND salon_id = $2
-           AND (record_id = r.id
-                OR (record_id IS NULL
-                    AND DATE(created_at) = DATE(r.visit_datetime)))
-         ORDER BY record_id DESC NULLS LAST, created_at DESC
-         LIMIT 1
-       ) p ON true
-       WHERE ${whereSql}
-       ORDER BY r.visit_datetime ${type === 'upcoming' ? 'ASC' : 'DESC'}
-       LIMIT 50`,
-      [req.client.clientId, req.client.salonId]
-    );
-
-    res.json({
-      success: true,
-      bookings: bookings
-    });
-
-  } catch (e) {
-    logger.error(`Get bookings error: ${safeErrorCode(e)}`);
-    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
-  }
-});
-
-// Get single booking
-router.get('/bookings/:bookingId', mobileAuth, async (req, res) => {
-  try {
-    const booking = await db.oneOrNone(
-      `SELECT
-        r.id,
-        r.visit_datetime as "dateTime",
-        COALESCE(r.raw_payload->'services', r.services)->0->>'title' as "serviceName",
-        r.staff->0->>'name'      as "specialistName",
-        r.status,
-        r.amount as price,
-        (
-          r.visit_datetime > NOW()
-          AND r.visit_datetime <= NOW() + INTERVAL '24 hours'
-          AND r.yclients_record_id IS NOT NULL
-        ) AS "withinActionWindow",
-        COALESCE(r.raw_payload->'services', r.services) as services,
-        r.staff,
-        r.client_id,
-        r.bonus_accrued as "bonusAccrued",
-        p.id as "prescriptionId"
-       FROM records r
-       LEFT JOIN LATERAL (
-         SELECT id FROM home_care_prescriptions
-         WHERE client_id = $2 AND salon_id = $3
-           AND (record_id = r.id
-                OR (record_id IS NULL
-                    AND DATE(created_at) = DATE(r.visit_datetime)))
-         ORDER BY record_id DESC NULLS LAST, created_at DESC
-         LIMIT 1
-       ) p ON true
-       WHERE r.id=$1 AND r.client_id=$2 AND r.salon_id=$3`,
-      [req.params.bookingId, req.client.clientId, req.client.salonId]
-    );
-
-    if (!booking) {
-      return res.status(404).json({ error: 'Запись не найдена' });
-    }
-
-    res.json({
-      success: true,
-      booking
-    });
-
-  } catch (e) {
-    logger.error(`Get booking error: ${safeErrorCode(e)}`);
-    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
-  }
-});
-
-// Cancel booking → marks attendance as "no_show" in YClients
-router.post('/bookings/:bookingId/cancel', mobileAuth, async (req, res) => {
-  const bookingId = req.params.bookingId;
-  const clientId  = req.client.clientId;
-
-  try {
-    const booking = await db.oneOrNone(
-      `SELECT r.id, r.client_id, r.salon_id, r.status, r.visit_datetime,
-              r.yclients_record_id,
-              s.yclients_company_id, s.yclients_partner_token, s.yclients_user_token
-         FROM records r
-         JOIN salons  s ON s.id = r.salon_id
-        WHERE r.id = $1 AND r.client_id = $2 AND r.salon_id = $3 AND s.id = $3 AND s.is_active=TRUE`,
-      [bookingId, clientId, req.client.salonId],
-    );
-
-    if (!booking) {
-      return res.status(404).json({ error: 'Запись не найдена' });
-    }
-
-    // Idempotent: already cancelled
-    if (booking.status === 'no_show') {
-      return res.json({ success: true, status: 'no_show' });
-    }
-
-    if (!['waiting', 'confirmed'].includes(booking.status)) {
-      return res.status(409).json({
-        error: `Запись нельзя отменить (статус: ${booking.status})`,
-      });
-    }
-
-    if (new Date(booking.visit_datetime) <= new Date()) {
-      return res.status(400).json({ error: 'Время визита уже наступило' });
-    }
-
-    if (!booking.yclients_record_id) {
-      return res.status(502).json({
-        error: 'Запись не синхронизирована с YClients',
-      });
-    }
-
-    // Push to YClients first; only mirror to local DB on success.
-    try {
-      await updateAttendance(booking, booking.yclients_record_id, -1);
-    } catch (e) {
-      logger.error(
-        `cancel bookingId=${bookingId} clientId=${clientId} ` +
-        `ycRecordId=${booking.yclients_record_id} → YC ERR: ${safeErrorCode(e)}`,
-      );
-      return res.status(502).json({
-        error: 'Не удалось обновить статус в YClients',
-      });
-    }
-
-    await db.query(
-      `UPDATE records SET status='no_show', raw_payload=COALESCE(raw_payload,'{}'::jsonb) || '{"attendance":-1}'::jsonb, updated_at=NOW() WHERE id=$1 AND client_id=$2 AND salon_id=$3`,
-      [booking.id, clientId, req.client.salonId],
-    );
-
-    await require('../services/paper-folders').safely(() =>
-      require('../services/paper-folders').reconcile(req.client.salonId, clientId));
-
-    logger.info(`cancel bookingId=${bookingId} salonId=${req.client.salonId} ok`);
-
-    res.json({ success: true, status: 'no_show' });
-
-  } catch (e) {
-    logger.error(`Cancel booking error: ${safeErrorCode(e)}`);
-    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
-  }
-});
-
-// Confirm booking → marks attendance as "confirmed" in YClients
-router.post('/bookings/:bookingId/confirm', mobileAuth, async (req, res) => {
-  const bookingId = req.params.bookingId;
-  const clientId  = req.client.clientId;
-
-  try {
-    const booking = await db.oneOrNone(
-      `SELECT r.id, r.client_id, r.salon_id, r.status, r.visit_datetime,
-              r.yclients_record_id,
-              s.yclients_company_id, s.yclients_partner_token, s.yclients_user_token
-         FROM records r
-         JOIN salons  s ON s.id = r.salon_id
-        WHERE r.id = $1 AND r.client_id = $2 AND r.salon_id = $3 AND s.id = $3 AND s.is_active=TRUE`,
-      [bookingId, clientId, req.client.salonId],
-    );
-
-    if (!booking) {
-      return res.status(404).json({ error: 'Запись не найдена' });
-    }
-
-    // Idempotent
-    if (booking.status === 'confirmed') {
-      return res.json({ success: true, status: 'confirmed' });
-    }
-
-    if (booking.status !== 'waiting') {
-      return res.status(409).json({
-        error: `Запись нельзя подтвердить (статус: ${booking.status})`,
-      });
-    }
-
-    const visit = new Date(booking.visit_datetime);
-    const now   = new Date();
-    const delta = visit.getTime() - now.getTime();
-    if (delta <= 0) {
-      return res.status(400).json({ error: 'Время визита уже наступило' });
-    }
-    if (delta > 24 * 60 * 60 * 1000) {
-      return res.status(400).json({
-        error: 'Подтверждение доступно только за 24 часа до визита',
-      });
-    }
-
-    if (!booking.yclients_record_id) {
-      return res.status(502).json({
-        error: 'Запись не синхронизирована с YClients',
-      });
-    }
-
-    try {
-      await updateAttendance(booking, booking.yclients_record_id, 2);
-    } catch (e) {
-      logger.error(
-        `confirm bookingId=${bookingId} clientId=${clientId} ` +
-        `ycRecordId=${booking.yclients_record_id} → YC ERR: ${safeErrorCode(e)}`,
-      );
-      return res.status(502).json({
-        error: 'Не удалось обновить статус в YClients',
-      });
-    }
-
-    await db.query(
-      `UPDATE records SET status='confirmed', raw_payload=COALESCE(raw_payload,'{}'::jsonb) || '{"attendance":2}'::jsonb, updated_at=NOW() WHERE id=$1 AND client_id=$2 AND salon_id=$3`,
-      [booking.id, clientId, req.client.salonId],
-    );
-
-    await require('../services/paper-folders').safely(() =>
-      require('../services/paper-folders').reconcile(req.client.salonId, clientId));
-
-    logger.info(`confirm bookingId=${bookingId} salonId=${req.client.salonId} ok`);
-
-    res.json({ success: true, status: 'confirmed' });
-
-  } catch (e) {
-    logger.error(`Confirm booking error: ${safeErrorCode(e)}`);
-    res.status(500).json({ error: 'Внутренняя ошибка сервера' });
-  }
-});
+  };
+}
+router.get('/bookings', mobileAuth, bookingResponse(async req => ({
+  bookings:await mobileVisits.list(req.client,req.query.type)
+})));
+router.get('/bookings/:bookingId', mobileAuth, bookingResponse(async req => ({
+  booking:await mobileVisits.detail(req.client,req.params.bookingId)
+})));
+router.get('/bookings/:bookingId/slots', mobileAuth, bookingResponse(req =>
+  mobileBooking.slots(req.client,req.params.bookingId,req.query.date)));
+for (const action of ['cancel','confirm']) {
+  router.post('/bookings/:bookingId/'+action,mobileAuth,bookingResponse(req => mobileBooking.attendance(
+    {...req.client,sessionToken:req.token},req.params.bookingId,action,req.get('Idempotency-Key'))));
+}
 
 router.post('/bookings/:bookingId/reschedule', mobileAuth, async (req, res) => {
   try {
@@ -393,22 +159,11 @@ router.get('/bonuses', mobileAuth, async (req, res) => {
 // Get bonus history
 router.get('/bonus-history', mobileAuth, async (req, res) => {
   try {
-    const client = await db.one(
-      'SELECT yclients_client_id, phone, salon_id FROM clients WHERE id=$1 AND salon_id=$2',
-      [req.client.clientId, req.client.salonId]
-    );
-    const salon = await db.one('SELECT * FROM salons WHERE id=$1 AND is_active=TRUE', [req.client.salonId]);
-
-    const txns = await ycGetCardTransactions(salon, client.yclients_client_id, client.phone);
-
-    const transactions = txns.map((t) => ({
-      id: t.id,
-      createdAt: t.txn_date || t.date,
-      amount: Math.abs(t.amount),
-      description: t.title,
-      type: t.type, // 'accrual' or 'redemption'
-    }));
-
+    const transactions = await db.any(`SELECT id,occurred_at AS "createdAt",abs(amount) AS amount,
+      COALESCE(title,kind) AS description,CASE WHEN amount>=0 THEN 'accrual' ELSE 'redemption' END AS type
+      FROM finance_operations WHERE salon_id=$1 AND client_id=$2 AND method='bonus'
+      AND status='confirmed' AND kind<>'bonus_opening' ORDER BY occurred_at DESC,id DESC`,
+      [req.client.salonId,req.client.clientId]);
     res.json({ success: true, transactions });
 
   } catch (e) {

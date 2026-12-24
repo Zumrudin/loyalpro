@@ -321,27 +321,10 @@ describe('missing local client fallback', () => {
   beforeEach(() => {
     q.mockImplementation(async sql => ({ rows: /FROM salons/.test(sql) ? [salon] : /INSERT INTO clients/.test(sql) ? [client] : [] }));
   });
-  test('one search then minimal canonical client insert, using supplied transaction', async () => {
-    yc.ycSearchClientIdByPhone.mockResolvedValue(70);
-    await expect(sales.resolveClient(1, { phone: '8 (999) 000-00-01' }, q)).resolves.toEqual(client);
-    expect(yc.ycSearchClientIdByPhone).toHaveBeenCalledTimes(1);
-    expect(yc.ycSearchClientIdByPhone).toHaveBeenCalledWith(salon, '79990000001');
-    expect(q).toHaveBeenCalledWith(expect.stringMatching(/INSERT INTO clients/), [1, 70, '79990000001']);
-    const sql = q.mock.calls.find(([s]) => /INSERT INTO clients/.test(s))[0];
-    expect(sql).toMatch(/ON CONFLICT \(salon_id, yclients_client_id\)/);
-    expect(sql).not.toMatch(/bonus|loyalty/);
-    expect(db.query).not.toHaveBeenCalled();
-  });
-  test('not found returns client_not_found without insertion', async () => {
-    yc.ycSearchClientIdByPhone.mockResolvedValue(null);
-    await expect(sales.resolveClient(1, { phone: '79990000001' }, q)).rejects.toMatchObject({ status: 404, code: 'client_not_found' });
-    expect(yc.ycSearchClientIdByPhone).toHaveBeenCalledTimes(1);
-    expect(q.mock.calls.some(([s]) => /INSERT/.test(s))).toBe(false);
-  });
-  test('search failure is sanitized and never inserts a client', async () => {
-    yc.ycSearchClientIdByPhone.mockRejectedValue(new Error('private upstream details'));
-    await expect(sales.resolveClient(1, { phone: '79990000001' }, q)).rejects.toMatchObject({ status: 502, code: 'client_search_unavailable', message: 'Поиск клиента временно недоступен.' });
-    expect(q.mock.calls.some(([s]) => /INSERT/.test(s))).toBe(false);
+  test('unknown phone never leaves the salon database', async () => {
+    await expect(sales.resolveClient(1, { phone: '79990000001' }, q)).rejects.toMatchObject({status:404, code:'client_not_found'});
+    expect(yc.ycSearchClientIdByPhone).not.toHaveBeenCalled();
+    expect(q.mock.calls.some(([sql]) => /INSERT/.test(sql))).toBe(false);
   });
   test('missing salon does not call YClients', async () => {
     q.mockResolvedValue({ rows: [] });

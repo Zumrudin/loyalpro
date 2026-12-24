@@ -27,20 +27,19 @@ function jrUpdateDispatchButton(unsent) {
   journal.unsent = unsent || null;
   button.hidden = !jrCanEditJournal();
   button.disabled = !jrCanEditJournal();
-  const records = Number(unsent?.records) || 0, schedules = Number(unsent?.schedules) || 0, n = records + schedules;
-  button.textContent = n ? `Отправить в YClients (${n})` : 'Отправить в YClients';
+  const n = Number(unsent?.schedules) || 0;
+  button.textContent = n ? `Отправить графики в YClients (${n})` : 'Отправить графики в YClients';
   button.classList.toggle('btn-pri', n > 0);
   button.classList.toggle('btn-sec', !n);
-  button.title = n ? `Не отправлено в YClients: записей — ${records}, графиков — ${schedules}` : 'Все изменения журнала отправлены в YClients';
+  button.title = n ? `Графиков для отправки: ${n}` : 'Нет графиков для отправки';
 }
-const jrDispatchWord = n => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'запись' : a >= 2 && a <= 4 && (b < 12 || b > 14) ? 'записи' : 'записей'; };
 const jrScheduleWord = n => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'график' : a >= 2 && a <= 4 && (b < 12 || b > 14) ? 'графика' : 'графиков'; };
-const jrDispatchCountText = value => `${Number(value?.records) || 0} ${jrDispatchWord(Number(value?.records) || 0)} и ${Number(value?.schedules) || 0} ${jrScheduleWord(Number(value?.schedules) || 0)}`;
+const jrDispatchCountText = value => `${Number(value?.schedules) || 0} ${jrScheduleWord(Number(value?.schedules) || 0)}`;
 async function jrDispatchOpen() {
   if (!jrCanEditJournal()) return false;
   const request = ++journal.modalRequest;
   journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null;
-  jrShowModal('Отправить в YClients');
+  jrShowModal('Отправить графики в YClients');
   let summary = journal.unsent;
   try { summary = await jrApi('dispatch/summary'); } catch (_) { /* keep the day's figure */ }
   if (request !== journal.modalRequest) return;
@@ -48,7 +47,7 @@ async function jrDispatchOpen() {
   const today = jrToday();
   const from = summary?.from || jrEl('jrDate').value || today, to = summary?.to || from;
   jrEl('jrModalBody').innerHTML = `<form id="jrDispatchForm" class="jr-dispatch-form">
-    <p>Изменения журнала сохраняются только у нас. Выберите период: в YClients уйдут все неотправленные изменения записей и графиков сотрудников этих дней.</p>
+    <p>Изменения журнала сохраняются только у нас. Выберите период: в YClients будут отправлены графики сотрудников за эти дни.</p>
     <p class="jr-hint">${summary?.records||summary?.schedules?`Всего не отправлено: ${jrDispatchCountText(summary)}${summary.from?`, даты с ${jrEscape(summary.from)} по ${jrEscape(summary.to)}`:''}.`:'Неотправленных изменений нет.'}</p>
     <div class="jr-dispatch-period"><label>С<input type="date" id="jrDispatchFrom" required value="${jrEscape(from)}"></label><label>По<input type="date" id="jrDispatchTo" required value="${jrEscape(to)}"></label></div>
     <p id="jrDispatchPreview" class="jr-dispatch-preview" role="status" aria-live="polite"></p>

@@ -14,11 +14,11 @@ function harness() {
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, { value: '', textContent: '', innerHTML: '', hidden: false, disabled: false, open: false,
       get options() { return Array.from({ length: (this.innerHTML.match(/<option/g) || []).length }); }, selectedOptions: [],
-      setCustomValidity(message) { this.validationMessage = message; }, addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
+      before: jest.fn(), setCustomValidity(message) { this.validationMessage = message; }, addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
     return nodes.get(id);
   };
   let uuid = 0;
-  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get }, Date, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
+  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get, createElement: () => ({}) }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
   vm.runInContext(phoneBundle, context);
   for (const s of JR_SOURCES) vm.runInContext(s.code, context, { filename: s.file });
   // Financial request races are covered separately; these tests isolate grid/card APIs.
@@ -645,10 +645,11 @@ test('confirm and move are sent as one session each',async()=>{
  h.context.jrApi=jest.fn().mockResolvedValue({outboxId:1,recordId:8,status:'queued'});
  h.context.jrConfirmAction(record,'cancel');await h.get('jrApply').onclick();
  expect(h.context.jrApi.mock.calls[0]).toEqual(['sessions',{sessionId:expect.any(String),recordId:8,status:'cancel'}]);
+ h.context.jrApi.mockResolvedValueOnce({slots:['10:00'],duration:60});
  h.run(`journal.data={staff:[{id:1,name:'Test'}],services:[]}`);h.context.jrForm(record);
  h.get('jrTime').value='10:00';h.get('jrFormDate').value='2030-04-02';
  await h.get('jrForm').onsubmit({preventDefault(){}});
- expect(h.context.jrApi.mock.calls[1]).toEqual(['sessions',{sessionId:expect.any(String),recordId:8,move:{date:'2030-04-02',time:'10:00',staffId:1}}]);
+ expect(h.context.jrApi).toHaveBeenLastCalledWith('sessions',{sessionId:expect.any(String),recordId:8,move:{date:'2030-04-02',time:'10:00',staffId:1}});
 });
 test('polling is scheduled only while a package is queued or running, on the journal page',async()=>{
  const h=harness();h.context.document.body={dataset:{page:'journal'}};
@@ -2015,4 +2016,18 @@ test('manual phone is checked again after changing the country', async () => {
   h.get('jrCountry').onchange();
   expect(h.get('jrPhone').validationMessage).toBeTruthy();
   expect(h.context.jrManualPhone()).toBe('');
+});
+test('move form loads times on opening and changing the date without a button', async () => {
+  const h = harness();
+  h.context.jrApi = jest.fn().mockResolvedValue({ duration: 30, slots: ['10:00'] });
+  h.run(`journal.data = {staff:[{id:1,name:'Test'}],services:[]};jrForm({id:-8,staffId:1,date:'2030-04-01',services:[]})`);
+  expect(h.context.jrApi).toHaveBeenCalledWith('slots?date=2030-04-01&staffId=1&recordId=-8');
+  expect(h.get('jrModalBody').innerHTML).not.toContain('id="jrFindSlots"');
+  h.get('jrFormDate').value = '2030-04-02';
+  await h.get('jrFormDate').onchange();
+  expect(h.context.jrApi).toHaveBeenLastCalledWith('slots?date=2030-04-02&staffId=1&recordId=-8');
+  expect(h.get('jrTime').disabled).toBe(false);
+  h.get('jrTime').value = '10:00';
+  h.get('jrTime').onchange();
+  expect(h.get('jrApply').disabled).toBe(false);
 });

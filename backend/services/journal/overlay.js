@@ -5,7 +5,7 @@ const RECENT_DONE_MS = 5 * 60000;
 
 function syncOf(row) {
   return {
-    outboxId: Number(row.id), status: row.status,
+    outboxId: Number(row.id), status: row.overlay?.localVisit ? 'saved' : row.status,
     errorText: row.error_text || null, errorCode: row.error_code || null,
     failedStep: row.failed_step ?? null,
     // Manual dispatch: a queued package that was not released waits for the

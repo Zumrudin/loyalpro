@@ -11,6 +11,9 @@ const bonusLedger = require('../bonus-ledger');
 
 // Карта клиента: показание YClients и (при BONUS_LEDGER_PRIMARY и входящем остатке) наш баланс.
 const CARD_COLS = `yclients_card_id, yclients_card_balance, bonus_balance,
+  (SELECT COALESCE(SUM(f.amount),0) FROM finance_operations f JOIN journal_outbox o ON o.id=f.outbox_id AND o.salon_id=f.salon_id
+    WHERE f.salon_id=clients.salon_id AND f.client_id=clients.id AND f.method='bonus' AND f.status='confirmed'
+    AND o.overlay->>'localVisit'='true') AS local_bonus_delta,
   EXISTS (SELECT 1 FROM finance_operations o WHERE o.salon_id=clients.salon_id AND o.client_id=clients.id AND o.kind='bonus_opening') AS ledger_open`;
 
 const kop = v => Math.round((Number(v) || 0) * 100);
@@ -43,9 +46,16 @@ function paidRows(ledger, accounts) {
 
 // External rows have no verified sale transaction/account pair: display only.
 async function externalPayments(salonId, recordId) {
-  return db.any(`SELECT * FROM finance_operations WHERE salon_id=$1 AND yclients_record_id=$2
-    AND status='confirmed' AND kind IN ('visit_payment','bonus_redemption','payment_reversal')
-    ORDER BY occurred_at,id`, [salonId, recordId]);
+  return db.any(`SELECT f.*, local_step->'params' AS local_params
+    FROM finance_operations f LEFT JOIN journal_outbox o ON o.salon_id=f.salon_id AND o.id=f.outbox_id
+    LEFT JOIN LATERAL (
+      SELECT step AS local_step FROM jsonb_array_elements(o.steps) step
+      WHERE o.overlay->>'localVisit'='true' AND step->>'opId'=f.step_op_id::text
+    ) local_payment ON true
+    WHERE f.salon_id=$1 AND (f.yclients_record_id=$2 OR
+      ($2 < 0 AND COALESCE(o.create_outbox_id,o.id)=-$2 AND o.yclients_record_id IS NULL))
+    AND f.status='confirmed' AND f.kind IN ('visit_payment','bonus_redemption','payment_reversal')
+    ORDER BY f.occurred_at,f.id`, [salonId, recordId]);
 }
 function externalPaidRows(external, ledger) {
   const operations = new Set((ledger || []).map(r => r.operation_id).filter(Boolean));
@@ -98,13 +108,21 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
   }));
   const total = lines.reduce((n, l) => n + l.total, 0);
   const grossSum = lines.reduce((n, l) => n + l.gross, 0);
-  const paid = [...paidRows(ledger, accounts), ...externalPaidRows(external, ledger)];
+  const local = (external || []).filter(r => r.local_params);
+  const reversed = new Set(local.filter(r => r.kind === 'payment_reversal')
+    .map(r => r.local_params.method + ':' + r.local_params.transactionId));
+  const settled = local.filter(r => r.kind !== 'payment_reversal').map(r => ({
+    id: -Number(r.id), method: r.local_params.method, methodId: Number(r.local_params.methodId),
+    amount: Number(r.local_params.amount), title: methodTitle(r.local_params, accounts),
+  }));
+  const paid = [...paidRows(ledger, accounts), ...settled].filter(p => !reversed.has(p.method + ':' + p.id))
+    .concat(externalPaidRows((external || []).filter(r => !r.local_params), ledger));
   const q = Array.isArray(queued) ? queued : [];
   const qPays = q.filter(x => x.kind === 'pay'), qRemoves = q.filter(x => x.kind === 'remove_payment');
   const detailedSum = paid.reduce((n, p) => n + kop(p.amount), 0);
   // A confirmed removal may precede the record webhook; do not resurrect it.
   const hasRemoval = (ledger || []).some(r => r.state === 'confirmed' && r.action === 'remove');
-  const mirrorPaid = hasRemoval ? 0 : Number(rec.paid_full) === 1 ? total : kop(rec.paid_amount);
+  const mirrorPaid = hasRemoval || reversed.size ? 0 : Number(rec.paid_full) === 1 ? total : kop(rec.paid_amount);
   const paidSum = Math.max(0, detailedSum, mirrorPaid);
   const qNet = qPays.reduce((n, x) => n + kop(x.amount), 0) - qRemoves.reduce((n, x) => n + kop(x.amount), 0);
   const due = Math.max(0, total - paidSum - qPays.reduce((n, x) => n + kop(x.amount), 0) + qRemoves.reduce((n, x) => n + kop(x.amount), 0));
@@ -177,7 +195,7 @@ async function cardBy(sql, args) {
   if (!row || row.yclients_card_id == null) return null;
   // ledger — наш баланс из журнала операций: в нём уже учтена ВСЯ очередь (в т.ч. этого визита).
   const ledger = bonusLedger.isPrimary() && row.ledger_open ? Number(row.bonus_balance) || 0 : null;
-  return { id: row.yclients_card_id, balance: row.yclients_card_balance, ledger };
+  return { id: row.yclients_card_id, balance: Number(row.yclients_card_balance || 0) + Number(row.local_bonus_delta || 0), ledger };
 }
 
 async function cardByPhone(salonId, phone) {
@@ -205,12 +223,14 @@ async function loadContext(salonId, recordId) {
     if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
     // Changes saved for the new record before it was sent ride on its create.
     const children = await db.any('SELECT * FROM journal_outbox WHERE salon_id=$1 AND create_outbox_id=$2 AND status = ANY($3) ORDER BY id', [salonId, -recordId, OPEN]);
-    const base = overlay.applyOverlay([], [{ ...row, status: OPEN.includes(row.status) ? row.status : 'queued' }, ...children])[0];
-    record = base ? { ...base, services: priceByLines(base.services, row.overlay.lines), client: row.overlay.client || {} } : synthesize(row.overlay);
+    const priced = { ...row.overlay, services: priceByLines(row.overlay.services, row.overlay.lines) };
+    const base = overlay.applyOverlay([], [{ ...row, overlay: priced, status: OPEN.includes(row.status) ? row.status : 'queued' }, ...children])[0];
+    record = base || synthesize(row.overlay);
     queued = queuedOf([row, ...children]);
     if (row.yclients_record_id != null) {
       ledger = await db.any('SELECT * FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, row.yclients_record_id]);
     }
+    external = await externalPayments(salonId, recordId);
     card = await cardByPhone(salonId, record.client?.phone);
   } else {
     const row = await db.oneOrNone('SELECT raw_payload FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, recordId]);

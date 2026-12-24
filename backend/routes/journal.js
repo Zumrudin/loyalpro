@@ -48,17 +48,16 @@ router.post('/operations/review', requireRole('owner'), handle(req => {
   if (req.body?.checkedInYclients !== true || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.operationId || '')) m.fail('Подтвердите сверку операции в YClients.');
   return service.review(req.user.salonId, req.user.userId || req.user.id, req.body.operationId);
 }));
-router.get('/payments/:id', handle(req => req.query.local === '1'
-  ? paymentsLocal.localPaymentOptions(req.user.salonId, m.nonZeroId(req.params.id))
-  : payments.options(req.user.salonId, m.positiveId(req.params.id))));
-router.post('/payments', handle(req => payments.pay(req.user.salonId, req.user.userId || req.user.id, payments.parse(req.body))));
+router.get('/payments/:id', handle(req => paymentsLocal.localPaymentOptions(req.user.salonId, m.nonZeroId(req.params.id))));
+const localSessionsOnly = handle(() => m.fail('Сохраните изменения через форму журнала LoyalPro.', 410, 'local_sessions_only'));
+router.post('/payments', localSessionsOnly);
 router.post('/payments/review', requireRole('owner'), handle(req => payments.review(req.user.salonId, req.user.userId || req.user.id, req.body)));
-// Local-first form sessions: validated on local data, executed by the outbox worker.
+// Appointment sessions use local data.
 router.post('/sessions/validate', handle(async req => {
   const { options, overlay } = await sessions.validate(req.user.salonId, sessions.parseSession(req.body), req.appointmentAccess);
   return req.user.role === 'specialist' ? { ok: true } : { ok: true, options, overlay };
 }));
-// Saved locally only: YClients is updated by «Отправить в YClients» (dispatch).
+// Appointment sessions are excluded from dispatch.
 router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, sessions.parseSession(req.body), req.appointmentAccess)));
 // Saved locally only; explicit dispatch executes the stored full-day snapshot.
 router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
@@ -93,7 +92,7 @@ router.get('/clients/visits', handle(req => visitHistory.load(req.user.salonId, 
 router.get('/clients/loyalty', handle(req => clientLoyalty.load(req.user.salonId, req.query)));
 router.get('/slots', handle(req => {
   const draft = { date: m.dateKey(req.query.date), staffId: m.positiveId(req.query.staffId) };
-  if (req.query.recordId) draft.recordId = m.positiveId(req.query.recordId);
+  if (req.query.recordId) draft.recordId = m.nonZeroId(req.query.recordId);
   else {
     const values = String(req.query.serviceIds || '').split(',');
     if (values.length > 10) m.fail('Слишком много услуг.');
@@ -111,6 +110,6 @@ router.get('/slots', handle(req => {
   return service.slots(req.user.salonId, draft);
 }));
 for (const action of ['create', 'move', 'cancel', 'confirm']) {
-  router.post('/' + action, handle(req => service.mutate(req.user.salonId, req.user.userId || req.user.id, m.parseDraft(req.body, action), { appointmentAccess: req.appointmentAccess })));
+  router.post('/' + action, localSessionsOnly);
 }
 module.exports = router;

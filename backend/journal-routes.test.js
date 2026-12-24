@@ -81,12 +81,9 @@ test('upstream error is sanitized', async () => {
   const res = await call('GET', '/day', { query: { date: '2030-04-01' } });
   expect(res.status).toBe(502); expect(JSON.stringify(res)).not.toContain('synthetic-sensitive-value');
 });
-test('write ignores client tenant and user IDs', async () => {
-  service.mutate.mockResolvedValue({ recordId: 8 });
-  const body = { operationId: '12345678-1234-4123-8123-123456789012', recordId: 8, version: 'a'.repeat(64), salonId: 99, userId: 99 };
-  expect((await call('POST', '/confirm', { body })).status).toBe(200);
-  expect(service.mutate.mock.calls[0].slice(0,2)).toEqual([3,4]);
-  expect(service.mutate.mock.calls[0][2]).not.toHaveProperty('salonId');
+test.each(['confirm','cancel','move','create'])('legacy %s never calls the YClients mutation service', async action => {
+  expect((await call('POST', '/' + action, { body: {} })).status).toBe(410);
+  expect(service.mutate).not.toHaveBeenCalled();
 });
 
 test('only owner may review uncertain operations and must explicitly attest', async () => {
@@ -102,9 +99,9 @@ test('payment endpoints require role and derive tenant/user from authorization',
  const payments=require('./services/journal/payments');
  expect((await call('GET','/payments/8',{user:{role:'specialist'}})).status).toBe(403);
  expect((await call('POST','/payments/review',{user:{role:'admin'}})).status).toBe(403);
- expect((await call('POST','/payments',{body:{salonId:999,userId:999}})).status).toBe(200);
- expect(payments.pay).toHaveBeenCalledWith(3,4,expect.anything());
- await call('GET','/payments/8');expect(payments.options).toHaveBeenCalledWith(3,8);
+ expect((await call('POST','/payments',{body:{salonId:999,userId:999}})).status).toBe(410);
+ expect(payments.pay).not.toHaveBeenCalled();
+ await call('GET','/payments/8');expect(require('./services/journal/payments-local').localPaymentOptions).toHaveBeenCalledWith(3,8);
 });
 
 test('payment form ?local=1 reads the local loader, accepts queued negative ids', async () => {
@@ -114,7 +111,7 @@ test('payment form ?local=1 reads the local loader, accepts queued negative ids'
  expect((await call('GET','/payments/-7',{query:{local:'1'}})).body).toEqual({local:true,capabilities:{canEdit:true,canViewPhones:true,canUseClientTools:true,canManageSchedule:true}});
  expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7);
  expect(payments.options).not.toHaveBeenCalled();
- expect((await call('GET','/payments/-7')).status).toBe(400);
+ expect((await call('GET','/payments/-7')).status).toBe(200);
  expect((await call('GET','/payments/0',{query:{local:'1'}})).status).toBe(400);
 });
 
@@ -247,4 +244,11 @@ test('phone masking preserves the generated service revision for subsequent edit
   const result = await call('GET', '/records/8', { user: { role: 'specialist', salonId: 3, userId: 4 } });
   expect(result.body.servicesVersion).toBe(servicesVersion);
   expect(result.body.comment).not.toContain('123456789012');
+});
+test('cashier requests move slots for a queued booking in their salon', async () => {
+  service.slots.mockResolvedValue({ slots: ['10:00'], duration: 30 });
+  const result = await call('GET', '/slots', { user: { role: 'admin_cashier', salonId: 3 },
+    query: { date: '2030-04-01', staffId: '2', recordId: '-8' } });
+  expect(result.status).toBe(200);
+  expect(service.slots).toHaveBeenCalledWith(3, { date: '2030-04-01', staffId: 2, recordId: -8 });
 });

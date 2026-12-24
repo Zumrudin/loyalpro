@@ -1,17 +1,9 @@
 'use strict';
-// Client panel of the journal card (spec 2026-11-12 §4.4). Local data only,
-// except abonements (live YClients, cached 60 s per salon+phone; a failure is
-// null and is not cached). The router lets only owner/admin read it.
+// Client panel reads only the salon's local records and client profile.
 const { buildClientsQuery } = require('../../clients-query');
 const { db } = require('../../db');
 const bonusLedger = require('../bonus-ledger');
 const m = require('./model');
-const { ycGetClientAbonements } = require('../yclients');
-
-const TTL_MS = 60000;
-const CACHE_MAX = 500;
-const cache = new Map();
-
 function canonPhone(v) {
   let d = String(v ?? '').replace(/\D/g, '');
   if (d.length === 11 && d[0] === '8') d = '7' + d.slice(1);
@@ -33,19 +25,7 @@ function abonementsView(list, nowMs = Date.now()) {
   }).filter(x => x.balance === 'безлимит' || x.balance > 0)
     .filter(x => { const t = Date.parse(x.expires || ''); return !x.expires || !Number.isFinite(t) || t >= nowMs; });
 }
-async function abonements(salon, phone, now = Date.now()) {
-  const key = salon.id + ':' + phone;
-  const hit = cache.get(key);
-  if (hit && now - hit.at < TTL_MS) return hit.value;
-  let value = null;
-  try { value = abonementsView(await ycGetClientAbonements(salon, phone)); } catch (_) { value = null; }
-  if (value !== null) {
-    cache.set(key, { at: now, value });
-    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-  }
-  return value;
-}
-const CLIENT_COLS = `id, name, phone, yclients_client_id, bonus_balance, yclients_card_balance, loyalty_level, total_spent,
+const CLIENT_COLS = `id, name, phone, yclients_client_id, yclients_data->'abonements' AS abonements, bonus_balance, yclients_card_balance, loyalty_level, total_spent,
   to_char(birthday, 'YYYY-MM-DD') AS birthday, NULLIF(btrim(yclients_data->>'comment'), '') AS note,
   NULLIF(btrim(yclients_data->'custom_fields'->>'nomer-dogovra'), '') AS contract_no,
   EXISTS (SELECT 1 FROM finance_operations o WHERE o.salon_id=clients.salon_id AND o.client_id=clients.id AND o.kind='bonus_opening') AS ledger_open`;
@@ -95,7 +75,7 @@ function lastArrivedDate(rows) {
   return m.moscowParts(at)?.date || null;
 }
 async function summary(salonId, query = {}) {
-  const { salon, client, yc, ph } = await resolveClient(salonId, query);
+  const { client, yc, ph } = await resolveClient(salonId, query);
   const rows = yc ? await db.any(VISITS_BY_ID_SQL, [salonId, yc])
     : ph ? await db.any(VISITS_BY_PHONE_SQL, [salonId, ph]) : [];
   const fresh = yc ? (await db.oneOrNone(FRESH_CLIENT_SQL, [salonId, yc]))?.client : rows[0]?.raw_payload?.client;
@@ -126,7 +106,7 @@ async function summary(salonId, query = {}) {
         services: (Array.isArray(p.services) ? p.services : []).map(s => String(s?.title || '')).filter(Boolean),
         attendance: Number(p.attendance) || 0 };
     }),
-    abonements: ph && salon.yclients_company_id ? await abonements(salon, ph) : null,
+    abonements: Array.isArray(client?.abonements) ? abonementsView(client.abonements) : null,
     bonusesSource: ledger ? 'ledger' : 'card',
   };
 }
@@ -139,4 +119,4 @@ async function search(salonId, query = '') {
   return { clients };
 }
 
-module.exports = { search, summary, resolveClient, canonPhone, abonementsView, _cache: cache, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };
+module.exports = { search, summary, resolveClient, canonPhone, abonementsView, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };

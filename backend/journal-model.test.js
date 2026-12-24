@@ -158,3 +158,9 @@ test('explicit international prefix preserves short numbers and calling codes st
     expect(m.parseDraft({...base, clientPhone: '+' + digits}, 'create').clientPhone).toBe(digits);
   }
 });
+test('cancelled visits release staff and equipment for the full visit', () => {
+  const ctx = { ...context, resourceIds: ['5'], resources: [{ id: 5, instances: [{ id: 50 }] }] };
+  const cancelled = { ...record, attendance: -1, resource_instance_ids: [50] };
+  expect(m.slotsFor({ ...ctx, records: [cancelled] })).toContain('10:00');
+  expect(m.slotsFor({ ...ctx, records: [cancelled, { ...record, id: 9 }] })).not.toContain('10:00');
+});

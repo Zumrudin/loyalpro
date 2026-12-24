@@ -54,6 +54,11 @@ function setup(over = {}) {
     if (/journal_outbox/.test(sql)) return state.open;
     return [];
   });
+  withTransaction.mockImplementation(fn => fn({query: async (sql, args) => {
+    if (sql.includes('pg_try_advisory')) return {rows:[{locked:true}]};
+    const row = await db.oneOrNone(sql, args);
+    return {rows:row ? [row] : []};
+  }}));
   reference.getReference.mockResolvedValue(ACCOUNTS);
   reference.getBonusPercent.mockResolvedValue(null);
   index.availability.mockResolvedValue({ duration: 60, slots: ['10:00', '11:00'], servicePayload: [{ id: 900, cost: 3000 }] });
@@ -192,11 +197,9 @@ describe('validate', () => {
     config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = false;
     await expect(s.validate(3, parse({ recordId: 42, payments: [pay('account', 10, 1, { confirmArrival: true })] }))).rejects.toMatchObject({ code: 'payment_disabled' });
   });
-  test('remove of a transaction not in the local ledger (made in YClients) is allowed; the worker re-checks live', async () => {
+  test('remove requires an exact local payment', async () => {
     const rm = { transactionId: 501, method: 'account', methodId: 10, amount: 1000 };
-    const r = await s.validate(3, parse({ recordId: 42, removePayments: [rm] }));
-    expect(r.steps.map(x => x.kind)).toEqual(['remove_payment']);
-    expect(r.steps[0].params).toMatchObject(rm);
+    await expect(s.validate(3, parse({ recordId: 42, removePayments: [rm] }))).rejects.toMatchObject({status:409});
     // Already queued for removal → refused.
     state.open = [{ steps: [{ kind: 'remove_payment', state: 'pending', params: rm }] }];
     await expect(s.validate(3, parse({ recordId: 42, removePayments: [rm] }))).rejects.toMatchObject({ status: 409, message: 'Транзакция уже изменена.' });
@@ -253,9 +256,9 @@ describe('validate', () => {
     state.record = null;
     await expect(s.validate(3, parse({ recordId: 42, status: 'confirm' }))).rejects.toMatchObject({ status: 404 });
   });
-  test('salon without YClients → 409', async () => {
+  test('a local status update needs no YClients connection', async () => {
     state.salon = { id: 3 };
-    await expect(s.validate(3, parse({ recordId: 42, status: 'confirm' }))).rejects.toMatchObject({ status: 409 });
+    await expect(s.validate(3, parse({ recordId: 42, status: 'confirm' }))).resolves.toMatchObject({overlay:{patch:{attendance:2}}});
   });
   test('validate reads through sources.forSalon (live fallback when local-first is off or cold)', async () => {
     sources.forSalon.mockResolvedValueOnce({ kind: 'live', services: jest.fn(async () => []) });
@@ -587,6 +590,7 @@ describe('unsent payment deleted in the journal (dropPayments, 13.11.2026)', () 
   beforeEach(() => {
     tx = { calls: [], row: pkg() };
     withTransaction.mockImplementation(async fn => fn({ query: async (sql, args) => {
+      if (sql.includes('pg_try_advisory')) return {rows:[{locked:true}]};
       tx.calls.push({ sql, args });
       if (/FOR UPDATE/.test(sql)) return { rows: tx.row ? [tx.row] : [] };
       if (/INSERT INTO journal_outbox/.test(sql)) return { rows: [{ id: 11, status: args[8] }] };

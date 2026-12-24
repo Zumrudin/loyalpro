@@ -15,14 +15,14 @@ describe('period', () => {
 });
 
 describe('release', () => {
-  test('releases every waiting package of the hit records with one release id', async () => {
+  test('releases selected employee schedules with one release id', async () => {
     db.any.mockImplementation(async (sql, args) => {
-      if (sql === d.PERIOD_SQL) { expect(args).toEqual([3, '2026-11-10', '2026-11-10']); return [{ id: '5', grp: 'c5' }, { id: '9', grp: 'c5' }, { id: '12', grp: 'r42' }]; }
+      if (sql === d.PERIOD_SQL) { expect(args).toEqual([3, '2026-11-10', '2026-11-10']); return [{ id: '5', schedule_key:'s5' }, { id: '9', schedule_key:'s5' }, { id: '12', schedule_key:'s42' }]; }
       if (sql === d.RELEASE_SQL) return args[2].map(id => ({ id }));
       return [];
     });
     const r = await d.release(3, { from: '2026-11-10', to: '2026-11-10' });
-    expect(r).toMatchObject({ packages: 3, records: 2 });
+    expect(r).toMatchObject({ packages: 3, records: 0, schedules: 2 });
     expect(r.releaseId).toMatch(/^[0-9a-f-]{36}$/);
     const call = db.any.mock.calls.find(c => c[0] === d.RELEASE_SQL);
     expect(call[1]).toEqual([3, r.releaseId, [5, 9, 12]]);
@@ -32,9 +32,10 @@ describe('release', () => {
     expect(await d.release(3, { from: '2026-11-10', to: '2026-11-10' })).toMatchObject({ releaseId: null, packages: 0 });
     expect(db.any.mock.calls.some(c => c[0] === d.RELEASE_SQL)).toBe(false);
   });
-  test('PERIOD_SQL releases whole record groups and only unreleased queued packages', () => {
+  test('only schedule packages can be released', () => {
     expect(d.PERIOD_SQL).toMatch(/status='queued' AND o\.released_at IS NULL/);
-    expect(d.PERIOD_SQL).toMatch(/JOIN hit USING \(grp\)/);
+    expect(d.PERIOD_SQL).toContain('schedule_key IS NOT NULL');
+    expect(d.RELEASE_SQL).toContain('schedule_key IS NOT NULL');
     expect(d.RELEASE_SQL).toMatch(/released_at IS NULL/);
   });
 });

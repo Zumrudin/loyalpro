@@ -207,7 +207,7 @@ function workRanges(schedule, date) {
 function slotsFor({ date, staffId, duration, breakMinutes = 0, schedule, records, resourceIds, resources, excludeId, now = Date.now() }) {
   // The visit's own technical break (12.11.2026) is occupied time after it.
   const span = duration + nonNegSeconds(breakMinutes);
-  const relevant = records.filter(r => !r.deleted && Number(r.id) !== Number(excludeId));
+  const relevant = records.filter(r => !r.deleted && Number(r.attendance) !== -1 && Number(r.id) !== Number(excludeId));
   const windows = relevant.map(r => {
     const at = moscowParts(r.datetime || r.date);
     const length = Number(r.seance_length) / 60;

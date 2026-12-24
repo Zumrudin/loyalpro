@@ -50,15 +50,12 @@ test('profile uses both client and salon rather than re-deriving tenant by globa
 });
 
 test('booking lists and details are tenant scoped', async () => {
-  const { req } = await invoke('/bookings', 'GET', { query: { type: 'upcoming' } });
-  expect(db.any.mock.calls[0][1]).toEqual([10, 1]);
-  expect(db.any.mock.calls[0][0]).toContain('r.salon_id=$2');
-  expect(db.any.mock.calls[0][0]).toContain('salon_id = $2');
-
-  db.oneOrNone.mockResolvedValue(null);
-  const detail = await invoke('/bookings/:bookingId', 'GET', { params: { bookingId: '100' } });
+  await invoke('/bookings', 'GET', { query: { type: 'upcoming' } });
+  expect(db.query.mock.calls[0][1]).toEqual([10,1,null]);
+  expect(db.query.mock.calls[0][0]).toContain('r.salon_id=$2');
+  const detail = await invoke('/bookings/:bookingId', 'GET', { params: {bookingId:'100'} });
   expect(response(detail.res).status).toBe(404);
-  expect(db.oneOrNone.mock.calls[0][1]).toEqual(['100', 10, 1]);
+  expect(db.query.mock.calls.at(-1)[1]).toEqual([10,1,100]);
 });
 
 test('reschedule delegates to idempotent service with server session identity', async () => {

@@ -45,7 +45,7 @@ function parsePayment(p) {
 }
 function parseRemove(p) {
   if (!isObject(p)) m.fail('Некорректное удаление оплаты.');
-  return { transactionId: m.positiveId(p.transactionId), ...methodOf(p) };
+  return { transactionId: m.nonZeroId(p.transactionId), ...methodOf(p) };
 }
 // A payment saved in the journal but not yet sent: dropped from its package locally.
 function parseDrop(p) {
@@ -142,7 +142,7 @@ function buildSteps(session) {
 
 async function salonFor(salonId) {
   const salon = await db.oneOrNone('SELECT * FROM salons WHERE id=$1', [salonId]);
-  if (!salon?.yclients_company_id) m.fail('Журнал записи не подключён для салона.', 409);
+  if (!salon) m.fail('Салон не найден.', 404);
   return salon;
 }
 async function createServices(salon, draft, available, src) {
@@ -174,14 +174,14 @@ async function validate(salonId, session, appointmentAccess) {
   if (session.create) {
     const d = session.create;
     if (d.selectedClientId && appointmentAccess && (!appointmentAccess.viewPhone || !appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
-    await require('./booking-client').verify(salonId, d);
+    const selectedClient = await require('./booking-client').verify(salonId, d);
     const available = await index.availability(salon, d, null, src, appointmentAccess);
     if (!available.slots.includes(d.time)) busy();
     overlay = {
       kind: 'create', date: d.date, time: d.time, staffId: d.staffId, duration: available.duration,
       services: await createServices(salon, d, available, src),
       ...(d.lines ? { lines: d.lines.map(l => ({ serviceId: l.serviceId, quantity: l.quantity, total: l.total })) } : {}),
-      client: { name: d.clientName, phone: d.clientPhone }, comment: d.comment, attendance: 0,
+      client: { name: d.clientName, phone: d.clientPhone, ...(selectedClient ? {localId: Number(selectedClient.id)} : {}) }, comment: d.comment, attendance: 0,
     };
     ctx = await paymentsLocal.createContext(salonId, overlay);
     attendance = 0;
@@ -242,6 +242,10 @@ async function validate(salonId, session, appointmentAccess) {
       const localPayment = paymentsLocal.localOptions(ctx);
       const paid = localPayment.paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
       Object.assign(patch, await require('./record-edit').patch(salon, moved, session.edit, src, index.availability, paid, appointmentAccess));
+      if (patch.client) {
+        const matches = await require('./booking-client').matches(salonId, patch.client.phone);
+        if (matches.length === 1 && matches[0].name === patch.client.name) patch.client.localId = Number(matches[0].id);
+      }
       // Display only: the worker builds the YClients body itself; the flag goes
       // to journal_record_prefs (task 5), never into PUT /record.
       if (session.edit.notifyClient !== undefined) patch.notify_client = session.edit.notifyClient;
@@ -275,12 +279,10 @@ async function validate(salonId, session, appointmentAccess) {
     const taken = new Set((ctx.queued || []).filter(q => q.kind === 'remove_payment').map(q => q.method + ':' + q.transactionId));
     for (const r of session.removePayments) {
       const key = r.method + ':' + r.transactionId;
-      // A transaction absent from the local ledger (e.g. paid in YClients) is
-      // allowed: payments.pay re-checks membership and amount live. One that
-      // IS in the ledger must match it exactly.
+      // Reversals require an identifiable payment already present in this visit.
       const known = paid.find(p => p.method === r.method && p.id === r.transactionId);
       const mismatch = known && (known.methodId !== r.methodId || kop(known.amount) !== kop(r.amount));
-      if (mismatch || taken.has(key)) m.fail('Транзакция уже изменена.', 409);
+      if (!known || mismatch || taken.has(key)) m.fail('Транзакция уже изменена.', 409);
       taken.add(key);
       queued.push({ kind: 'remove_payment', transactionId: r.transactionId, method: r.method, methodId: r.methodId, amount: r.amount });
     }
@@ -369,8 +371,14 @@ async function deleteUnsent(salonId, uid, session, hash, parent, actor) {
   const overlay = { kind: 'patch', patch: { deleted: true } };
   const beforeRecord = audit.recordAfter(null, parent.overlay, { create: {} });
   const stored = audit.attach(overlay, audit.build({ session, overlay, beforeRecord }), actor);
-  const row = await db.oneOrNone(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
-    hash, JSON.stringify([]), JSON.stringify(stored)]);
+  const row = await withTransaction(async client => {
+    await lockSalon(client, salonId);
+    const opts = await paymentsLocal.localPaymentOptions(salonId, session.recordId);
+    if (opts.summary.paidConfirmed > 0) m.fail('Сначала удалите оплаты визита.', 409);
+    const result = await client.query(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
+      hash, JSON.stringify([]), JSON.stringify(stored)]);
+    return result.rows[0];
+  });
   if (!row) return null;
   // Queued bonus/cash operations of the cancelled packages leave the ledger.
   await finOps.safely('journal-delete-unsent', () => finOps.syncCancelledOutbox(salonId));
@@ -415,6 +423,10 @@ async function applyDrops(client, salonId, drops) {
       WHERE salon_id=$1 AND id=$2`, [salonId, outboxId, JSON.stringify(next), next.length === 0]);
   }
 }
+async function lockSalon(client, salonId) {
+  const lock = await client.query('SELECT pg_try_advisory_xact_lock($1::int,$2::int) AS locked', [31841, salonId]);
+  if (!lock.rows[0]?.locked) m.fail('Сохраняется другая запись. Повторите через несколько секунд.', 409, 'busy');
+}
 async function enqueue(salonId, userId, session, appointmentAccess) {
   const hash = m.fingerprint(session);
   try {
@@ -434,41 +446,43 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
       if (again) return replayWithPaper(salonId, userId, again, session, hash);
       parent = await parentOf(salonId, session);
     }
-    const { steps, overlay, drops, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
-    const storedOverlay = audit.attach(overlay, auditDraft, actor);
     const recordId = parent ? (parent.yclients_record_id != null ? Number(parent.yclients_record_id) : null) : (session.recordId ?? null);
-    const onlyDrops = drops.length > 0 && !steps.length;
-    const insert = q => q(`INSERT INTO journal_outbox(salon_id,session_id,user_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
-      VALUES($1,$2,$3,$4,$5,$6,$9,$7,$8) ON CONFLICT (salon_id,session_id) DO NOTHING RETURNING id, status`,
-    [salonId, session.sessionId, owner, hash, recordId, parent ? Number(parent.id) : null,
-      // A drop-only session leaves a closed marker row: replay answers the same, history shows it.
-      JSON.stringify(onlyDrops ? drops.map(() => ({ kind: 'drop_payment', state: 'done' })) : steps), JSON.stringify(storedOverlay), onlyDrops ? 'cancelled' : 'queued']);
-    let row;
-    if (drops.length) {
-      row = await withTransaction(async client => {
-        const q = (sql, args) => client.query(sql, args).then(r => r.rows[0] || null);
-        await applyDrops(client, salonId, drops);
-        return insert(q);
-      });
-      await finOps.safely('journal-drop-payment', async () => {
-        for (const d of drops) await finOps.markStep(salonId, d.opId, 'cancelled');
-        await finOps.syncCancelledOutbox(salonId);
-      });
-    } else {
-      row = await insert((sql, args) => db.oneOrNone(sql, args));
-    }
+    const saved = await withTransaction(async client => {
+      // All appointment and settlement decisions for a salon see the previous committed save.
+      await lockSalon(client, salonId);
+      if ((await client.query(OUTBOX_BY_SESSION, [salonId, session.sessionId])).rows.length) return {};
+      const { steps, overlay, drops, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+      const storedOverlay = { ...audit.attach(overlay, auditDraft, actor), localVisit: true };
+      const onlyDrops = drops.length > 0 && !steps.length;
+      for (const step of steps) step.state = 'done';
+      await applyDrops(client, salonId, drops);
+      const result = await client.query(`INSERT INTO journal_outbox(salon_id,session_id,user_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
+        VALUES($1,$2,$3,$4,$5,$6,$9,$7,$8) ON CONFLICT (salon_id,session_id) DO NOTHING RETURNING id, status`,
+        [salonId, session.sessionId, owner, hash, recordId, parent?.id ?? null,
+          JSON.stringify(onlyDrops ? drops.map(() => ({ kind: 'drop_payment', state: 'done' })) : steps),
+          JSON.stringify(storedOverlay), onlyDrops ? 'cancelled' : 'queued']);
+      const row = result.rows[0];
+      if (!row) return {};
+      if (steps.some(s => PAYMENT_KINDS.has(s.kind))) {
+        await finOps.recordJournalPackage({ ...row, salon_id: salonId, user_id: owner,
+          yclients_record_id: recordId, create_outbox_id: parent?.id, overlay: storedOverlay
+        }, steps, { q: client.query.bind(client) });
+      }
+      return {row, storedOverlay, drops, onlyDrops};
+    });
+    const {row, storedOverlay, drops, onlyDrops} = saved;
     if (!row) {
       const raced = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
       if (!raced) m.fail('Не удалось сохранить изменения. Повторите.', 409);
       return replayWithPaper(salonId, userId, raced, session, hash);
     }
+    if (drops.length) await finOps.safely('journal-drop-payment', async () => {
+      for (const d of drops) await finOps.markStep(salonId, d.opId, 'cancelled');
+      await finOps.syncCancelledOutbox(salonId);
+    });
     await reconcilePaperOutbox(salonId, row.id);
     await reconcilePaperClient(salonId, storedOverlay, recordId);
     if (onlyDrops) return { outboxId: Number(row.id), recordId: session.recordId, status: 'saved' };
-    // Ledger of finance operations (never breaks the save: failures are logged, reconcile catches up).
-    await finOps.safely('journal-package', () => finOps.recordJournalPackage({ id: row.id, salon_id: salonId,
-      user_id: owner, yclients_record_id: recordId,
-      create_outbox_id: parent ? Number(parent.id) : null, overlay: storedOverlay, created_at: new Date(), status: 'queued' }, steps));
     return { outboxId: Number(row.id), recordId: session.recordId ?? -Number(row.id), status: row.status };
   } catch (e) {
     if (e.code === '42P01') m.fail('Журнал ещё не подготовлен: требуется миграция базы.', 503);
@@ -519,4 +533,4 @@ async function dismiss(salonId, outboxId) {
   return { outboxId: Number(updated.id), status: updated.status };
 }
 
-module.exports = { parseSession, buildSteps, validate, enqueue, retry, dismiss, withoutDrops, actorFor, MAX_PAYMENTS, MAX_REMOVES, MAX_DROPS };
+module.exports = { lockSalon, parseSession, buildSteps, validate, enqueue, retry, dismiss, withoutDrops, actorFor, MAX_PAYMENTS, MAX_REMOVES, MAX_DROPS };

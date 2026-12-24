@@ -41,6 +41,7 @@
       ]
     ],
     "experiments": {
+      "baseUrl": "/mobile-app",
       "typedRoutes": true,
       "reactCompiler": true
     }

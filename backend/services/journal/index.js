@@ -10,7 +10,7 @@ const mirror = require('./mirror');
 const prefs = require('./record-prefs');
 async function salonFor(salonId) {
   const salon = await db.oneOrNone('SELECT * FROM salons WHERE id=$1', [salonId]);
-  if (!salon?.yclients_company_id) m.fail('Журнал записи не подключён для салона.', 409);
+  if (!salon) m.fail('Салон не найден.', 404);
   return salon;
 }
 const shiftDate = (date, days) => new Date(Date.parse(date + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
@@ -107,30 +107,41 @@ async function week(salonId, date, staffId, src) {
 }
 async function mirroredRecord(salon, id) {
   const row = await db.oneOrNone(`${sources.RECORD_SELECT} AND r.yclients_record_id=$2`, [salon.id, id]);
-  return sources.withClientDisplayName(row) || yc.getRecord(salon, id);
+  const record = sources.withClientDisplayName(row);
+  if (!record) m.fail('Запись не найдена в журнале.', 404);
+  return record;
+}
+async function queuedRecord(salonId, id) {
+  // Not yet in YClients: a queued create package of this salon.
+  const row = await db.oneOrNone('SELECT * FROM journal_outbox WHERE salon_id=$1 AND id=$2', [salonId, -id]);
+  // Already created in YClients: the card opened under the queue id must
+  // become the REAL record. The synthetic draft carries internal service
+  // ids and its own edit version, so saving an edit from it always failed
+  // with «Запись изменилась» (10.11.2026, record 2132846785).
+  if (row && row.overlay?.kind === 'create' && Number(row.yclients_record_id) > 0) {
+    return { syncedId: Number(row.yclients_record_id) };
+  }
+  if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
+  // Changes saved for the unsent new record (status, services, time, payments).
+  const children = await db.any("SELECT * FROM journal_outbox WHERE salon_id=$1 AND create_outbox_id=$2 AND status IN ('queued','running','failed') ORDER BY id", [salonId, -id]);
+  const r = overlay.applyOverlay([], [row, ...children])[0];
+  if (!r) m.fail('Запись не найдена.', 404);
+  return { row, children, record: r };
 }
 async function detail(salonId, id) {
   if (id < 0) {
-    // Not yet in YClients: a queued create package of this salon.
-    const row = await db.oneOrNone('SELECT * FROM journal_outbox WHERE salon_id=$1 AND id=$2', [salonId, -id]);
-    // Already created in YClients: the card opened under the queue id must
-    // become the REAL record. The synthetic draft carries internal service
-    // ids and its own edit version, so saving an edit from it always failed
-    // with «Запись изменилась» (10.11.2026, record 2132846785).
-    if (row && row.overlay?.kind === 'create' && Number(row.yclients_record_id) > 0) {
-      return detail(salonId, Number(row.yclients_record_id));
-    }
-    if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
-    // Changes saved for the unsent new record (status, services, time, payments).
-    const children = await db.any("SELECT * FROM journal_outbox WHERE salon_id=$1 AND create_outbox_id=$2 AND status IN ('queued','running','failed') ORDER BY id", [salonId, -id]);
-    const r = overlay.applyOverlay([], [row, ...children])[0];
-    if (!r) m.fail('Запись не найдена.', 404);
+    const queued = await queuedRecord(salonId, id);
+    if (queued.syncedId) return detail(salonId, queued.syncedId);
+    const { row, children, record: r } = queued;
     const queuedPay = [row, ...children].some(x => ['queued', 'running'].includes(x.status)
       && (x.steps || []).some(s => s.kind === 'pay' && s.state !== 'done'));
     const createStep = (row.steps || []).find(s => s && s.kind === 'create');
     const notify = r.notify_client ?? createStep?.params?.notifyClient ?? true;
     const out = { ...m.normalizeRecord(r, { withPhone: true }), notifyClient: notify !== false };
-    return { ...out, paid: out.paid || queuedPay, paymentSync: queuedPay && [row, ...children].some(x => x.released_at != null && (x.steps || []).some(s => s.kind === 'pay' && s.state !== 'done')) };
+    const payment = require('./payments-local').localOptions({ recordId: id, record: r,
+      external: await require('./payments-local').externalPayments(salonId, id) });
+    return { ...out, paidFull: out.paidFull || (payment.summary.paidConfirmed > 0 && payment.due === 0),
+      paymentSummary: payment.summary, paymentDetails: payment.paid, paid: out.paid || queuedPay || payment.summary.paidConfirmed > 0, paymentSync: queuedPay && [row, ...children].some(x => x.released_at != null && (x.steps || []).some(s => s.kind === 'pay' && s.state !== 'done')) };
   }
   const salon = await salonFor(salonId);
   const src = await sources.forSalon(salon);
@@ -222,6 +233,11 @@ async function availability(salon, draft, record, src = sources.live(salon), app
 async function slots(salonId, draft) {
   const salon = await salonFor(salonId);
   const src = await sources.forSalon(salon);
+  if (draft.recordId < 0) {
+    const queued = await queuedRecord(salonId, draft.recordId);
+    if (queued.record) return availability(salon, draft, queued.record, src);
+    draft = { ...draft, recordId: queued.syncedId };
+  }
   const record = !draft.recordId ? null
     : src.kind === 'local' ? await mirroredRecord(salon, draft.recordId) : await yc.getRecord(salon, draft.recordId);
   return availability(salon, draft, record, src);

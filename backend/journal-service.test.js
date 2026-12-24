@@ -7,6 +7,12 @@ jest.mock('./services/service-catalog-policy', () => ({
 jest.mock('./config', () => ({ JWT_SECRET: 'synthetic-test-secret' }));
 jest.mock('./db', () => ({ db: { oneOrNone: jest.fn(), any: jest.fn() }, pool: { connect: jest.fn() } }));
 jest.mock('./services/service-catalog', () => ({forJournal:jest.fn(),resolve:jest.fn(),journalService:jest.requireActual('./services/service-catalog').journalService}));
+// Exercise service computations with the fixture adapter. journal-sources.test.js
+// separately checks that production requests always select the local adapter.
+jest.mock('./services/journal/sources', () => {
+  const sources = jest.requireActual('./services/journal/sources');
+  return { ...sources, forSalon: sources.live };
+});
 jest.mock('./services/journal/yclients', () => ({ list: jest.fn(), records: jest.fn(), getRecord: jest.fn(), write: jest.fn(), remove: jest.fn() }));
 const { db, pool } = require('./db');
 const yc = require('./services/journal/yclients');
@@ -511,4 +517,19 @@ describe('canonical settings assignments for journal writes', () => {
   await expect(service.availability({id:3,yclients_company_id:30},draft,record)).resolves.toMatchObject({duration:60});
   await expect(service.availability({id:3,yclients_company_id:30},draft,{...record,staff_id:2})).rejects.toMatchObject({code:'service_assignment'});
  });
+});
+test('move slot lookup resolves an unsent record inside its salon', async () => {
+  const parent = { id: 8, status: 'queued', overlay: { kind: 'create', staffId: 1,
+    date: '2030-04-01', time: '10:00', duration: 45, services: [{ id: 7 }] } };
+  db.oneOrNone.mockImplementation(async (sql, params) => {
+    if (sql.includes('FROM journal_outbox')) {
+      expect(params).toEqual([3, 8]);
+      return parent;
+    }
+    return { id: 3, yclients_company_id: 30 };
+  });
+  const result = await service.slots(3, { date: '2030-04-01', staffId: 1, recordId: -8 });
+  expect(result.duration).toBe(45);
+  expect(result.slots).toContain('10:00');
+  expect(yc.getRecord).not.toHaveBeenCalled();
 });

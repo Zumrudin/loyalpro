@@ -132,7 +132,7 @@ describe('localPaymentOptions', () => {
 
   test('negative id uses the queued create package', async () => {
     db.oneOrNone.mockImplementation(async (sql) => {
-      if (/journal_outbox/.test(sql)) return { id: 7, salon_id: 3, yclients_record_id: null, status: 'queued', overlay: { kind: 'create', services: [{ id: 1, title: 'Чистка', cost: 20000 }], client: { name: 'Анна', phone: '+7 (920) 000-11-22' }, attendance: 0 }, steps: [{ kind: 'create', state: 'pending', params: {} }, { kind: 'pay', state: 'pending', params: { method: 'account', methodId: 10, amount: 5000 } }] };
+      if (/^SELECT \* FROM journal_outbox/.test(sql)) return { id: 7, salon_id: 3, yclients_record_id: null, status: 'queued', overlay: { kind: 'create', services: [{ id: 1, title: 'Чистка', cost: 20000 }], client: { name: 'Анна', phone: '+7 (920) 000-11-22' }, attendance: 0 }, steps: [{ kind: 'create', state: 'pending', params: {} }, { kind: 'pay', state: 'pending', params: { method: 'account', methodId: 10, amount: 5000 } }] };
       if (/FROM clients/.test(sql)) return { yclients_card_id: '77', yclients_card_balance: '1000' };
       return null;
     });
@@ -277,7 +277,7 @@ test('external payment query is scoped by salon and record and does not write', 
   const result = await localPaymentOptions(3, 5);
   expect(result.due).toBe(0);
   const call = db.any.mock.calls.find(([sql]) => /FROM finance_operations/.test(sql));
-  expect(call[0]).toContain('salon_id=$1 AND yclients_record_id=$2');
+  expect(call[0]).toContain('f.salon_id=$1 AND (f.yclients_record_id=$2');
   expect(call[1]).toEqual([3, 5]);
   expect(db.query).not.toHaveBeenCalled();
 });
@@ -294,4 +294,15 @@ test('confirmed removal is not resurrected by a delayed paid record snapshot', (
     { state: 'confirmed', action: 'remove', method: 'account', amount: 30000, external_ids: [1] },
   ] }));
   expect(r.due).toBe(30000);
+});
+
+test('a local payment settles a visit and its local reversal reopens the amount', () => {
+  const { localOptions } = require('./services/journal/payments-local');
+  const ctx = { record: { services: [{ cost: 100 }] } };
+  const entry = { id: 12, kind: 'visit_payment', local_params: { method: 'account', methodId: 7, amount: 100 } };
+  const settled = localOptions({...ctx, external:[entry]});
+  expect(settled.summary).toMatchObject({paidConfirmed:100,paidQueued:0,due:0});
+  expect(settled.paid[0].id).toBe(-12);
+  const removal = {...entry, id:13, kind:'payment_reversal', local_params:{...entry.local_params,transactionId:-12}};
+  expect(localOptions({...ctx, external:[entry,removal]}).due).toBe(100);
 });

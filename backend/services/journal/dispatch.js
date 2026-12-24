@@ -1,12 +1,5 @@
 'use strict';
-// Manual dispatch to YClients (10.11.2026, decision of the salon): journal
-// changes are stored locally and wait; the journal's «Отправить в YClients»
-// releases the packages of the records whose visit falls into the chosen
-// period, and only released packages are leased by the outbox worker.
-//
-// A record is released WHOLE: all its waiting packages (the create and every
-// later change) go together, otherwise an earlier unsent change would block a
-// later one forever (the worker keeps packages of a record strictly in order).
+// Only employee schedule changes may leave the journal.
 const crypto = require('crypto');
 const { db } = require('../../db');
 const m = require('./model');
@@ -14,36 +7,16 @@ const finOps = require('../finance-ops');
 
 const MAX_DAYS = 366;
 
-// Every waiting package with its record group and the visit dates it touches:
-// a create's date, a move's new date, the mirrored visit date, the create
-// date of the new record a change belongs to.
-const WAITING_CTE = `WITH pkg AS (
-  SELECT o.id, o.schedule_key,
-    CASE WHEN o.schedule_key IS NOT NULL THEN 's' || o.schedule_key
-      ELSE COALESCE('r' || o.yclients_record_id::text, 'c' || COALESCE(o.create_outbox_id, o.id)::text) END AS grp,
-    ARRAY_REMOVE(ARRAY[
-      CASE WHEN o.schedule_key IS NOT NULL AND o.overlay->>'date' ~ '^\\d{4}-\\d{2}-\\d{2}$' THEN (o.overlay->>'date')::date END,
-      CASE WHEN o.schedule_key IS NULL AND o.overlay->>'date' ~ '^\\d{4}-\\d{2}-\\d{2}$' THEN (o.overlay->>'date')::date END,
-      CASE WHEN o.overlay->'patch'->>'datetime' ~ '^\\d{4}-\\d{2}-\\d{2}' THEN left(o.overlay->'patch'->>'datetime', 10)::date END,
-      r.visit_date,
-      CASE WHEN c.overlay->>'date' ~ '^\\d{4}-\\d{2}-\\d{2}$' THEN (c.overlay->>'date')::date END
-    ], NULL) AS dates
-  FROM journal_outbox o
-  LEFT JOIN records r ON r.salon_id=o.salon_id AND r.yclients_record_id=o.yclients_record_id
-  LEFT JOIN journal_outbox c ON c.salon_id=o.salon_id AND c.id=o.create_outbox_id
-  WHERE o.salon_id=$1 AND o.status='queued' AND o.released_at IS NULL
-)`;
-const PERIOD_SQL = `${WAITING_CTE},
-hit AS (SELECT DISTINCT grp FROM pkg WHERE EXISTS (SELECT 1 FROM unnest(dates) d WHERE d BETWEEN $2::date AND $3::date))
-SELECT p.id, p.grp, p.schedule_key FROM pkg p JOIN hit USING (grp) ORDER BY p.id`;
-const SUMMARY_SQL = `${WAITING_CTE}
-SELECT count(*)::int AS packages,
-  (count(DISTINCT grp) FILTER (WHERE schedule_key IS NULL))::int AS records,
-  count(DISTINCT schedule_key)::int AS schedules,
-  to_char(min(d), 'YYYY-MM-DD') AS "from", to_char(max(d), 'YYYY-MM-DD') AS "to"
-FROM pkg LEFT JOIN LATERAL unnest(pkg.dates) d ON TRUE`;
+// Schedule keys identify a single staff member and day inside the salon.
+const WAITING = `FROM journal_outbox o WHERE o.salon_id=$1 AND o.schedule_key IS NOT NULL
+  AND o.status='queued' AND o.released_at IS NULL AND o.overlay->>'kind'='schedule'`;
+const PERIOD_SQL = `SELECT o.id, o.schedule_key ${WAITING}
+  AND o.overlay->>'date' BETWEEN $2 AND $3 ORDER BY o.id`;
+const SUMMARY_SQL = `SELECT count(*)::int AS packages, 0 AS records, count(DISTINCT o.schedule_key)::int AS schedules,
+  min(o.overlay->>'date') AS "from", max(o.overlay->>'date') AS "to" ${WAITING}`;
 const RELEASE_SQL = `UPDATE journal_outbox SET released_at=NOW(), release_id=$2, next_attempt_at=NOW(), updated_at=NOW()
-  WHERE salon_id=$1 AND id = ANY($3::bigint[]) AND status='queued' AND released_at IS NULL RETURNING id`;
+  WHERE salon_id=$1 AND schedule_key IS NOT NULL AND overlay->>'kind'='schedule'
+    AND id = ANY($3::bigint[]) AND status='queued' AND released_at IS NULL RETURNING id`;
 const PROGRESS_SQL = `SELECT status, count(*)::int AS n FROM journal_outbox WHERE salon_id=$1 AND release_id=$2 GROUP BY status`;
 const FAILED_SQL = `SELECT id, yclients_record_id, create_outbox_id, error_text, overlay
   FROM journal_outbox WHERE salon_id=$1 AND release_id=$2 AND status='failed' ORDER BY id LIMIT 20`;
@@ -60,7 +33,7 @@ async function waiting(salonId, p) {
   const rows = await db.any(PERIOD_SQL, [salonId, p.from, p.to]);
   return {
     ids: rows.map(r => Number(r.id)),
-    records: new Set(rows.filter(r => r.schedule_key == null).map(r => r.grp)).size,
+    records: 0,
     schedules: new Set(rows.filter(r => r.schedule_key != null).map(r => r.schedule_key)).size,
   };
 }

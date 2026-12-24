@@ -60,14 +60,14 @@ beforeEach(() => {
   yc.getRecord.mockResolvedValue(record);
 });
 
-test('local day reads mirror and cache, one live schedule call for an uncached staff/day', async () => {
+test('local day reads mirror and cache, uncached staff/day offers no bookable time', async () => {
   const result = await service.day(3, DATE);
   expect(result.source).toBe('local');
   expect(result.freshness).toEqual({ mirrorOkAt: '2030-04-01T08:00:00.000Z' });
   expect(yc.records).not.toHaveBeenCalled();
   expect(yc.list.mock.calls.some(([, p]) => p.startsWith('/staff/'))).toBe(false);
-  expect(yc.list.mock.calls).toEqual([[salon, '/schedule/30/2/2030-04-01/2030-04-01']]);
-  expect(result.staff.map(s => [s.id, s.working])).toEqual([[1, true], [2, true]]);
+  expect(yc.list).not.toHaveBeenCalled();
+  expect(result.staff.map(s => [s.id, s.working])).toEqual([[1, true], [2, false]]);
   expect(result.records.map(r => r.id)).toEqual([8]);
   const recSql = db.any.mock.calls.find(([sql]) => sql.includes('FROM records'));
   expect(recSql[1]).toEqual([3, '2030-03-31', '2030-04-02']);
@@ -81,13 +81,13 @@ test('local day overlays a queued create with a negative id and sync status', as
   expect(added.sync).toMatchObject({ outboxId: 41, status: 'queued' });
   expect(result.records.find(r => r.id === 8).sync).toBeNull();
 });
-test('slots are identical via local and live sources for the same data', async () => {
+test('slots remain local with the legacy local-first flag disabled', async () => {
   const draft = { date: DATE, staffId: 1, serviceIds: [7] };
   const local = await service.slots(3, draft);
   expect(yc.records).not.toHaveBeenCalled();
   config.JOURNAL_LOCAL_FIRST = false;
   const live = await service.slots(3, draft);
-  expect(yc.records).toHaveBeenCalled();
+  expect(yc.records).not.toHaveBeenCalled();
   expect(local.slots.length).toBeGreaterThan(0);
   expect(local.slots).toEqual(live.slots);
   expect(local.duration).toBe(live.duration);
@@ -105,13 +105,11 @@ test('queued overlay occupies time in local slots', async () => {
   const res = await service.slots(3, { date: DATE, staffId: 1, serviceIds: [7] });
   expect(res.slots).toEqual(['09:00']);
 });
-test('cold cache falls back to live YClients', async () => {
+test('cold cache never contacts YClients', async () => {
   reference.getReference.mockResolvedValue(null);
-  const result = await service.day(3, DATE);
-  expect(result.source).toBe('live');
-  expect(yc.records).toHaveBeenCalledWith(salon, '2030-03-31', '2030-04-02');
-  expect(yc.list.mock.calls.some(([, p]) => p.startsWith('/staff/'))).toBe(true);
-  expect(db.any.mock.calls.some(([sql]) => sql.includes('FROM records'))).toBe(false);
+  await expect(service.day(3, DATE)).rejects.toMatchObject({code:'cache_cold'});
+  expect(yc.records).not.toHaveBeenCalled();
+  expect(yc.list).not.toHaveBeenCalled();
 });
 test('local reference miss throws cache_cold 503', async () => {
   reference.getReference.mockResolvedValue(null);
@@ -143,14 +141,14 @@ test('detail of a queue id already created in YClients returns the real record (
   expect(viaQueue.editVersion).toBe(real.editVersion);
   expect(viaQueue.sync).toBeNull();
 });
-test('detail of a mirrored record applies its open patches; missing falls back to live', async () => {
+test('detail of a mirrored record applies its open patches; missing returns 404 locally', async () => {
   outbox = [{ id: 43, status: 'queued', yclients_record_id: '8', updated_at: new Date().toISOString(), overlay: { kind: 'patch', patch: { cancel: true } } }];
   const d = await service.detail(3, 8);
   expect(yc.getRecord).not.toHaveBeenCalled();
   expect(d).toMatchObject({ id: 8, attendance: -1, comment: 'R', sync: { outboxId: 43 } });
   mirrored = [];
-  await service.detail(3, 8);
-  expect(yc.getRecord).toHaveBeenCalledWith(salon, 8);
+  await expect(service.detail(3, 8)).rejects.toMatchObject({status:404});
+  expect(yc.getRecord).not.toHaveBeenCalled();
 });
 test('detail: payment state comes from our ledger and queue, not only the lagging mirror (10.11.2026)', async () => {
   let ledger = [];

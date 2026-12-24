@@ -21,7 +21,7 @@ function setup({ client = CLIENT, visits = [VISIT], counts = { success: 4, fail:
   });
   db.any.mockImplementation(async sql => (/FROM records/.test(sql) ? visits : []));
 }
-beforeEach(() => { jest.clearAllMocks(); cs._cache.clear(); config.BONUS_LEDGER_PRIMARY = false; setup();
+beforeEach(() => { jest.clearAllMocks(); config.BONUS_LEDGER_PRIMARY = false; setup();
   ycGetClientAbonements.mockResolvedValue([{ type: { title: 'Чистка ×5' }, balance_container: { links: [{ count: 3 }] }, expiration_date: '2027-01-01' }]); });
 
 test('summary by phone: card, counts from the mirror, last visits, abonements', async () => {
@@ -29,8 +29,8 @@ test('summary by phone: card, counts from the mirror, last visits, abonements', 
   expect(out).toEqual({ profile:{id:CLIENT.id, name:CLIENT.name, phone:CLIENT.phone}, clientId: 10, name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 650.5, loyaltyLevel: 'Золото', totalSpent: 42000,
     birthday: null, note: null, contractNo: null, lastVisitDate: '2026-11-01',
     lastVisits: [{ date: '2026-11-01', staffName: 'Юлия', services: ['Чистка'], attendance: 1 }],
-    abonements: [{ title: 'Чистка ×5', balance: 3, expires: '2027-01-01', status: null, frozen: false }], bonusesSource: 'card' });
-  expect(ycGetClientAbonements).toHaveBeenCalledWith(SALON, '79200255591');
+    abonements: null, bonusesSource: 'card' });
+  expect(ycGetClientAbonements).not.toHaveBeenCalledWith(SALON, '79200255591');
   for (const [sql, args] of [...db.oneOrNone.mock.calls, ...db.any.mock.calls]) if (!/FROM salons/.test(sql)) expect(args[0]).toBe(3);
 });
 test('ledger mode shows our balance', async () => {
@@ -42,12 +42,10 @@ test('without counters in the mirror, visits are counted', async () => {
   setup({ fresh: {} });
   expect((await cs.summary(3, { phone: '79200255591' })).visits).toEqual({ success: 4, fail: 1 });
 });
-test('abonements: cached 60 s, failure → null and not cached', async () => {
-  await cs.summary(3, { phone: '79200255591' }); await cs.summary(3, { phone: '79200255591' });
-  expect(ycGetClientAbonements).toHaveBeenCalledTimes(1);
-  cs._cache.clear(); ycGetClientAbonements.mockRejectedValueOnce(new Error('boom'));
-  expect((await cs.summary(3, { phone: '79200255591' })).abonements).toBe(null);
-  expect((await cs.summary(3, { phone: '79200255591' })).abonements).toHaveLength(1);
+test('opening a card does not send a phone to YClients for subscriptions', async () => {
+  const result = await cs.summary(3, {ycClientId: 7});
+  expect(result.abonements).toBeNull();
+  expect(ycGetClientAbonements).not.toHaveBeenCalled();
 });
 test('unknown client still answers; bad input is 400', async () => {
   setup({ client: null, visits: [] });
@@ -91,7 +89,7 @@ test('unknown yc id: phone branch is bounded by date and uses the last 10 digits
 test('10-digit phone gets leading 7 for YClients', async () => {
   expect(cs.canonPhone('9200255591')).toBe('79200255591');
   await cs.summary(3, { phone: '9200255591' });
-  expect(ycGetClientAbonements).toHaveBeenCalledWith(SALON, '79200255591');
+  expect(ycGetClientAbonements).not.toHaveBeenCalledWith(SALON, '79200255591');
 });
 test('abonements: expired and used-up dropped, frozen kept and marked, status passed', () => {
   const now = Date.parse('2026-11-13T00:00:00Z');
