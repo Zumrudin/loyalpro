@@ -110,6 +110,48 @@ async function summary(salonId, query = {}) {
     bonusesSource: ledger ? 'ledger' : 'card',
   };
 }
+// Use the staff save time, including locally committed visits awaiting sync.
+async function previous(salonId) {
+  const clients = await db.any(`WITH activity AS (
+    SELECT o.*, COALESCE(o.create_outbox_id, o.id) AS parent_id
+    FROM journal_outbox o
+    WHERE o.salon_id=$1 AND o.user_id IS NOT NULL AND o.status IN ('queued','running','done')
+      AND o.created_at >= (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow')
+      AND o.created_at <= now()
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.steps) step
+        WHERE step->>'kind' IN ('create','edit','move','confirm','cancel','pay'))
+  ), identities AS (
+    SELECT a.id, a.created_at, COALESCE(change.client, r.raw_payload->'client') AS client
+    FROM activity a
+    LEFT JOIN records r ON r.salon_id=a.salon_id AND r.yclients_record_id=a.yclients_record_id
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(h.overlay#>'{patch,client}', h.overlay->'client') AS client
+      FROM journal_outbox h WHERE h.salon_id=a.salon_id AND h.id<=a.id
+        AND (h.id=a.parent_id OR h.create_outbox_id=a.parent_id OR h.yclients_record_id=a.yclients_record_id)
+        AND h.status IN ('queued','running','done')
+        AND (h.overlay#>'{patch,client}' IS NOT NULL OR h.overlay->'client' IS NOT NULL)
+      ORDER BY h.id DESC LIMIT 1
+    ) change ON true
+  ), resolved AS (
+    SELECT i.created_at, i.id AS event_id, c.id, c.yclients_client_id, c.email,
+      COALESCE(c.name,i.client->>'name') AS name, COALESCE(c.phone,i.client->>'phone') AS phone
+    FROM identities i LEFT JOIN LATERAL (
+      SELECT c.* FROM clients c WHERE c.salon_id=$1 AND
+        (c.id::text=i.client->>'localId' OR
+         (i.client->>'localId' IS NULL AND c.yclients_client_id::text=i.client->>'id'))
+      ORDER BY c.id LIMIT 1
+    ) c ON true
+  ), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY id, CASE WHEN id IS NULL THEN name END,
+      CASE WHEN id IS NULL THEN regexp_replace(phone,'[^0-9]','','g') END
+      ORDER BY created_at DESC,event_id DESC) AS position
+    FROM resolved WHERE id IS NOT NULL OR (name<>'' AND phone<>'')
+  )
+  SELECT id,yclients_client_id,email,name,phone FROM ranked WHERE position=1
+  ORDER BY created_at DESC,event_id DESC LIMIT 5`, [salonId]);
+  return { clients };
+}
+
 async function search(salonId, query = '') {
   if (typeof query !== 'string' || query.length > 255) m.fail('Некорректный запрос поиска клиента.');
   const { whereSql, params } = buildClientsQuery({ search: query.trim() }, salonId);
@@ -119,4 +161,4 @@ async function search(salonId, query = '') {
   return { clients };
 }
 
-module.exports = { search, summary, resolveClient, canonPhone, abonementsView, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };
+module.exports = { previous, search, summary, resolveClient, canonPhone, abonementsView, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };

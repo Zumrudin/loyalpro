@@ -14,7 +14,7 @@ jest.mock('./services/journal/staff-schedule', () => ({ enqueue: jest.fn(), chan
 jest.mock('./services/journal/month', () => ({ month: jest.fn() }));
 jest.mock('./services/journal/day-summary', () => ({ load: jest.fn() }));
 jest.mock('./services/journal/history', () => ({ load: jest.fn() }));
-jest.mock('./services/journal/client-summary', () => ({ search: jest.fn(), summary: jest.fn() }));
+jest.mock('./services/journal/client-summary', () => ({ previous: jest.fn(), search: jest.fn(), summary: jest.fn() }));
 jest.mock('./services/journal/visit-history', () => ({ load: jest.fn() }));
 jest.mock('./services/journal/client-loyalty', () => ({ load: jest.fn() }));
 jest.mock('./middleware/auth', () => ({
@@ -168,4 +168,16 @@ test('journal lookup uses the cashier salon and requires both phone and composit
   }
   expect((await call('GET', '/clients/search', {role: 'specialist'})).status).toBe(403);
   expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+test('previous clients use the staff salon and require both lookup rights', async () => {
+  const previous = require('./services/journal/client-summary').previous.mockResolvedValue({clients: []});
+  const options = {role: 'admin_cashier', query: {salonId: 99}};
+  expect((await call('GET', '/clients/previous', options)).status).toBe(200);
+  expect(previous).toHaveBeenCalledWith(3);
+  for (const key of ['viewPhone', 'editComposition']) {
+    appointment.getAppointmentAccess.mockResolvedValueOnce({viewPhone: true, editComposition: true, [key]: false});
+    expect((await call('GET', '/clients/previous', options)).status).toBe(403);
+  }
+  expect(previous).toHaveBeenCalledTimes(1);
 });

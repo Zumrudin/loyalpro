@@ -129,8 +129,8 @@ async function jrLoadPreviousClients() {
   const container = jrEl('jrPreviousClients');
   if (!container || !jrCanSearchClients() || !jrCanEditJournal()) return;
   try {
-    const { clients } = await jrApi('clients/search?search=');
-    jrRenderClientChoices(container, clients.slice(0, 5), jrSelectClient, 'Предыдущих клиентов пока нет.');
+    const { clients } = await jrApi('clients/previous');
+    jrRenderClientChoices(container, clients.slice(0, 5), jrSelectClient, 'Сегодня ещё не создавали, не изменяли и не оплачивали записи.');
   } catch (_) {
     container.textContent = 'Не удалось загрузить предыдущих клиентов.';
   }

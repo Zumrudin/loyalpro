@@ -82,6 +82,7 @@ router.get('/month', handle(req => month.month(req.user.salonId, req.query.month
 router.get('/records/:id', handle(req => service.detail(req.user.salonId, m.nonZeroId(req.params.id))));
 router.get('/records/:id/history', handle(req => history.load(req.user.salonId, m.nonZeroId(req.params.id))));
 router.post('/clients/phone-match', handle(req => require('../services/journal/booking-client').lookup(req.user.salonId, req.body?.phone)));
+router.get('/clients/previous', handle(req => clientSummary.previous(req.user.salonId)));
 router.get('/clients/search', handle(req => clientSummary.search(req.user.salonId, req.query.search)));
 router.get('/clients/summary', handle(req => clientSummary.summary(req.user.salonId, req.query)));
 const cardComments = require('../services/journal/card-comments');
