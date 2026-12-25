@@ -242,6 +242,15 @@ async function reconcilePaperRecord(salonId, recordId, previousClientId) {
   });
 }
 
+// A partial record update can carry the new time without the service lines.
+const mirrorPayload = `CASE WHEN $6::jsonb IS NULL
+  THEN $2::jsonb || jsonb_build_object('services', COALESCE(raw_payload->'services', services::jsonb, '[]'::jsonb))
+  ELSE $2::jsonb END`;
+
+function mirrorAmount(record) {
+  return record.cost != null || Array.isArray(record.services) ? getRecordCost(record) : null;
+}
+
 async function upsertRecordFromYc(salonId, ycr, dbClientId, source) {
   if (!ycr || ycr.id == null) return null;
   const status  = getRecordStatus(ycr);
@@ -260,13 +269,13 @@ async function upsertRecordFromYc(salonId, ycr, dbClientId, source) {
   if (prev) {
     const clientId = dbClientId || await resolveRecordClientId(salonId, ycr.client);
     await db.query(
-      `UPDATE records SET status=$1, raw_payload=$2, amount=$3,
+      `UPDATE records SET status=$1, raw_payload=${mirrorPayload}, amount=COALESCE($3, amount),
        visit_datetime=$4, visit_date=$5,
-       services=$6, staff=$7, client_id=COALESCE($8, client_id),
-       yclients_client_id=COALESCE($10, yclients_client_id), updated_at=NOW() WHERE id=$9`,
-      [status, JSON.stringify(ycr), recCost, ycr.date || null, visitDate,
-       JSON.stringify(ycr.services || []), JSON.stringify(ycr.staff || []),
-       clientId || null, prev.id, ycr.client?.id ?? null]
+       services=COALESCE($6::jsonb, services), staff=$7, client_id=COALESCE($8, client_id),
+       yclients_client_id=COALESCE($10, yclients_client_id), updated_at=NOW() WHERE id=$9 AND salon_id=$11`,
+      [status, JSON.stringify(ycr), mirrorAmount(ycr), ycr.date || null, visitDate,
+       Array.isArray(ycr.services) ? JSON.stringify(ycr.services) : null, JSON.stringify(ycr.staff || []),
+       clientId || null, prev.id, ycr.client?.id ?? null, salonId]
     );
     await reconcilePaperRecord(salonId, prev.id, clientId && Number(clientId) !== Number(prev.client_id) ? prev.client_id : null);
     return { id: prev.id, status, inserted: false, prev };
@@ -721,14 +730,14 @@ async function processRecordEvent(payload, salon, settings) {
     );
   } else {
     await db.query(
-      `UPDATE records SET status=$1, raw_payload=$2, amount=$3,
+      `UPDATE records SET status=$1, raw_payload=${mirrorPayload}, amount=COALESCE($3, amount),
        visit_date=$4, visit_datetime=$5,
-       services=$6, staff=$7, client_id=COALESCE($9, client_id),
-       yclients_client_id=$10, updated_at=NOW() WHERE id=$8`,
-      [recStatus, JSON.stringify(keepTechnicalBreak(data, record.raw_payload?.technical_break_duration)), getRecordCost(data),
+       services=COALESCE($6::jsonb, services), staff=$7, client_id=COALESCE($9, client_id),
+       yclients_client_id=$10, updated_at=NOW() WHERE id=$8 AND salon_id=$11`,
+      [recStatus, JSON.stringify(keepTechnicalBreak(data, record.raw_payload?.technical_break_duration)), mirrorAmount(data),
        String(data.date || '').split(' ')[0] || null, data.date || null,
-       JSON.stringify(data.services || []), JSON.stringify(data.staff || []),
-       record.id, client?.id || null, clientYcId]
+       Array.isArray(data.services) ? JSON.stringify(data.services) : null, JSON.stringify(data.staff || []),
+       record.id, client?.id || null, clientYcId, salon.id]
     );
   }
 

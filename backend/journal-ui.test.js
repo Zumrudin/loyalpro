@@ -651,6 +651,27 @@ test('confirm and move are sent as one session each',async()=>{
  await h.get('jrForm').onsubmit({preventDefault(){}});
  expect(h.context.jrApi).toHaveBeenLastCalledWith('sessions',{sessionId:expect.any(String),recordId:8,move:{date:'2030-04-02',time:'10:00',staffId:1}});
 });
+test.each([false, true])('cashier move shows and submits the same service selection (pending edit: %s)', async pending => {
+  const h = harness();
+  h.context.ME.role = 'admin_cashier';
+  h.context.loadJournal = jest.fn();
+  h.context.jrApi = jest.fn().mockResolvedValue({slots:['10:00'], duration:60});
+  h.run("journal.data = {staff:[{id:1,name:'Test'}],services:[{yclientsId:2,title:'Added service'}]}");
+  const record = {id:8, staffId:1, date:'2030-04-01', time:'09:15', duration:60,
+    services:[{id:1,title:'Saved service',quantity:1,unitPrice:50,cost:50}]};
+  const line = id => ({serviceId:id, quantity:1, unitPrice:50, discount:0, mode:'discount'});
+  const edit = {lines:[line(1),line(2)]};
+  h.context.jrForm(record, pending ? {carry:{edit}} : {});
+  const html = h.get('jrModalBody').innerHTML;
+  expect(html).toContain('Saved service');
+  expect(html.includes('Added service')).toBe(pending);
+  h.get('jrTime').value = '10:00';
+  await h.get('jrForm').onsubmit({preventDefault(){}});
+  expect(h.context.jrApi).toHaveBeenLastCalledWith('sessions', {
+    sessionId:expect.any(String), recordId:8, move:{staffId:1,date:'2030-04-01',time:'10:00'},
+    ...(pending ? {edit} : {}),
+  });
+});
 test('polling is scheduled only while a package is queued or running, on the journal page',async()=>{
  const h=harness();h.context.document.body={dataset:{page:'journal'}};
  const day=status=>({date:'2030-04-01',fetchedAt:'2030-04-01T06:00:00Z',staff:[],records:status?[{id:-3,staffId:1,time:'09:00',services:[],sync:{status}}]:[]});
