@@ -263,3 +263,12 @@ test('slots use the authenticated salon and validate explicit equipment selectio
   expect((await slots('12,,13')).status).toBe(400);
   expect(service.slots).toHaveBeenCalledTimes(2);
 });
+
+test('create slot lookup validates manual duration and break and uses the authenticated salon', async () => {
+  const query = { date: '2030-04-01', staffId: '5', serviceIds: '1', duration_minutes: '30', technicalBreak: '300', salonId: '99' };
+  expect((await call('GET', '/slots', { query })).status).toBe(200);
+  expect(service.slots).toHaveBeenCalledWith(3, expect.objectContaining({ durationOverride: 30, technicalBreak: 300 }));
+  expect((await call('GET', '/slots', { query: { ...query, duration_minutes: ['30'] } })).status).toBe(400);
+  expect((await call('GET', '/slots', { query: { ...query, technicalBreak: 'bad' } })).status).toBe(400);
+  expect(service.slots).toHaveBeenCalledTimes(1);
+});

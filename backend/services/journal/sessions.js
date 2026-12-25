@@ -180,10 +180,14 @@ async function validate(salonId, session, appointmentAccess) {
     if (d.selectedClientId && appointmentAccess && (!appointmentAccess.viewPhone || !appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
     const selectedClient = await require('./booking-client').verify(salonId, d);
     const available = await index.availability(salon, d, null, src, appointmentAccess);
-    if (!available.slots.includes(d.time)) busy();
+    if (!available.slots.includes(d.time)) {
+      if (!available.overlap) busy();
+      if (!d.confirmOverlap) m.fail('Увеличенное время визита пересекается со следующей записью специалиста.', 409, 'RECORD_OVERLAP');
+    }
     overlay = {
       ...await require('./record-edit').appearance(d, src),
       ...(d.resourceInstanceIds !== undefined ? { resource_instance_ids: d.resourceInstanceIds } : {}),
+      ...(d.technicalBreak !== undefined ? { technical_break_duration: d.technicalBreak } : {}),
       kind: 'create', date: d.date, time: d.time, staffId: d.staffId, duration: available.duration,
       services: await createServices(salon, d, available, src),
       ...(d.lines ? { lines: d.lines.map(l => ({ serviceId: l.serviceId, quantity: l.quantity, total: l.total })) } : {}),

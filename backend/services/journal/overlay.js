@@ -35,6 +35,7 @@ function synthetic(row, o, sync) {
     id: row.yclients_record_id ? Number(row.yclients_record_id) : -Number(row.id),
     datetime: `${o.date}T${o.time}:00+03:00`,
     seance_length: Number(o.duration) * 60,
+    ...(o.technical_break_duration !== undefined ? { technical_break_duration: o.technical_break_duration } : {}),
     staff_id: o.staffId,
     services: Array.isArray(o.services) ? o.services.map(s => {
       // Older create packages kept the quantity only in `lines`.

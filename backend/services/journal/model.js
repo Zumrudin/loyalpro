@@ -157,6 +157,28 @@ function recordsForDay(records, date) {
     return [normalized];
   });
 }
+function seanceMinutes(n) {
+  if (!Number.isInteger(n) || n < 5 || n > 720 || n % 5 !== 0) fail('Длительность — от 5 до 720 минут, кратно 5.');
+  return n;
+}
+function breakSeconds(n) {
+  if (!Number.isInteger(n) || n < 0 || n > 3600 || n % 300 !== 0) fail('Технический перерыв — от 0 до 60 минут, кратно 5.');
+  return n;
+}
+function createTiming(body) {
+  const timing = {};
+  if (body.duration_minutes !== undefined) {
+    timing.durationOverride = seanceMinutes(body.duration_minutes);
+  }
+  if (body.technicalBreak !== undefined) {
+    timing.technicalBreak = breakSeconds(body.technicalBreak);
+  }
+  if (body.confirm_overlap !== undefined) {
+    if (typeof body.confirm_overlap !== 'boolean') fail('Некорректное подтверждение пересечения.');
+    timing.confirmOverlap = body.confirm_overlap;
+  }
+  return timing;
+}
 function parseDraft(body, action) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) fail('Некорректные данные.');
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.operationId || '')) fail('Некорректный ключ операции.');
@@ -172,6 +194,7 @@ function parseDraft(body, action) {
     out.time = body.time;
     out.staffId = positiveId(body.staffId);
     if (action === 'create') {
+      Object.assign(out, createTiming(body));
       if (!Array.isArray(body.serviceIds) || !body.serviceIds.length || body.serviceIds.length > 10) fail('Выберите от 1 до 10 услуг.');
       out.serviceIds = [...new Set(body.serviceIds.map(positiveId))];
       if (body.serviceSource !== undefined) {
@@ -287,18 +310,36 @@ function checkAssignedResources(record, records, resources) {
     fail('Аппарат занят в это время.', 409, 'slot_taken');
   }
 }
-function slotsFor({ date, staffId, duration, breakMinutes = 0, schedule, records, resourceIds, resources, resourceInstanceIds = [], excludeId, now = Date.now() }) {
+function slotAvailability({ date, staffId, duration, breakMinutes = 0, schedule, records, resourceIds, resources,
+  resourceInstanceIds = [], excludeId, now = Date.now() }, extension) {
   const span = duration + nonNegSeconds(breakMinutes);
   const windows = occupiedWindows(date, records, excludeId);
-  const free = subtractRanges(workRanges(schedule, date), windows.filter(x => Number(x.r.staff_id || x.r.staff?.id) === staffId));
+  const staffBusy = windows.filter(x => Number(x.r.staff_id || x.r.staff?.id) === staffId);
+  const ranges = workRanges(schedule, date);
+  const free = subtractRanges(ranges, staffBusy);
   const equipmentFree = equipmentCheck(windows, resources, resourceIds, resourceInstanceIds);
+  const midnight = Date.parse(date + 'T00:00:00+03:00');
   const result = [];
   for (const range of free) for (let t = Math.ceil(range.start / 5) * 5; t + span <= range.end && t + span <= 1440; t += 5) {
-    if (Date.parse(date + 'T00:00:00+03:00') + t * 60000 <= now) continue;
+    if (midnight + t * 60000 <= now) continue;
     if (!equipmentFree(t, span)) continue;
     result.push(`${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`);
   }
-  return result;
+  if (!extension || result.includes(extension.time)) return { slots: result };
+  const start = mins(extension.time);
+  const end = start + duration;
+  // Only appointments starting inside the manually added portion qualify.
+  // Work hours, equipment, and the trailing break must still fit.
+  const conflicts = staffBusy.filter(w => w.start < start + span && w.end > start);
+  const overlap = start % 5 === 0 && midnight + start * 60000 > now && start + span <= 1440
+    && ranges.some(range => start >= range.start && start + span <= range.end)
+    && conflicts.length > 0 && conflicts.every(w => w.start >= start + extension.serviceDuration
+      && w.start < end && (breakMinutes === 0 || w.end <= end))
+    && equipmentFree(start, span);
+  return { slots: result, ...(overlap ? { overlap: true } : {}) };
 }
-module.exports = { JournalError, fail, isNotFound, nonNegSeconds, dateKey, positiveId, nonZeroId, fingerprint, revision, editRevision, servicesRevision, normalizeRecord, normColor, normalizeLabels, recordsForDay, parseDraft, moscowParts, slotsFor, recordExtras, isAdministrator, staffSchedule,
+function slotsFor(input) {
+  return slotAvailability(input).slots;
+}
+module.exports = { JournalError, fail, isNotFound, nonNegSeconds, dateKey, createTiming, seanceMinutes, breakSeconds, positiveId, nonZeroId, fingerprint, revision, editRevision, servicesRevision, normalizeRecord, normColor, normalizeLabels, recordsForDay, parseDraft, moscowParts, slotsFor, slotAvailability, recordExtras, isAdministrator, staffSchedule,
   normalizeResources, recordResourceIds, parseResourceInstanceIds, checkAssignedResources, withResourceGroups };

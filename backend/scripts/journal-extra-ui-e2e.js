@@ -64,7 +64,13 @@ async function main() {
         }
         const body = JSON.parse(request.postData());
         saves.push(body);
-        if (body.create) return send({ recordId: -101 });
+        if (body.create) {
+          if (body.create.duration_minutes > 60 && !body.create.confirm_overlap) {
+            return request.respond({ status: 409, contentType: 'application/json',
+              body: JSON.stringify({ code: 'RECORD_OVERLAP', error: 'Пересечение со следующей записью' }) });
+          }
+          return send({ recordId: -101 });
+        }
         record = {
           ...record,
           comment: body.edit?.comment,
@@ -84,7 +90,7 @@ async function main() {
       return send({});
     });
 
-    await page.goto(`${origin}/#journal`, { waitUntil: 'networkidle0' });
+    await page.goto(`${origin}/#journal`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.evaluate(async selectedDate => {
       document.getElementById('jrDate').value = selectedDate;
       await loadJournal();
@@ -204,10 +210,28 @@ async function main() {
     // Keep the synthetic submission isolated from client lookups and personal data.
     await page.$eval('#jrPhone', input => { input.value = 'test'; });
     await page.waitForSelector('#jrApply:not(:disabled)');
+    const setEnd = time => page.$eval('#jrEndTime', (input, value) => {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, time);
+    assert.equal(await page.$eval('#jrEndTime', input => input.value), '15:00');
+    await setEnd('14:45');
+    await page.waitForSelector('#jrTime:not(:disabled)');
+    assert.equal(await page.evaluate(() => jrFormDraft(null).duration_minutes), 45);
+    await setEnd('15:15');
     await page.locator('#jrApply').click();
-    await page.waitForFunction(() => !document.getElementById('jrModal').open);
+    await page.locator('.jr-overlap-dialog button[value=reject]').click();
     assert.equal(saves.length, 2);
-    const created = saves[1].create;
+    assert.equal(await page.$eval('#jrEndTime', input => input.value), '15:15');
+    await setEnd('15:30');
+    await page.locator('#jrApply').click();
+    await page.locator('.jr-overlap-dialog button[value=confirm]').click();
+    await page.waitForFunction(() => !document.getElementById('jrModal').open);
+    assert.equal(saves.length, 4);
+    const created = saves[3].create;
+    assert.equal(created.confirm_overlap, true);
+    assert.equal(created.duration_minutes, 90);
     assert.equal(created.time, '14:00');
     assert.deepEqual(created.serviceIds, [1001]);
     assert.deepEqual(created.resourceInstanceIds, [33]);

@@ -95,6 +95,13 @@ router.get('/slots', handle(req => {
   const draft = { date: m.dateKey(req.query.date), staffId: m.positiveId(req.query.staffId) };
   if (req.query.recordId) draft.recordId = m.nonZeroId(req.query.recordId);
   else {
+    const timing = {};
+    for (const key of ['duration_minutes', 'technicalBreak']) {
+      if (req.query[key] === undefined) continue;
+      if (typeof req.query[key] !== 'string' || !/^\d+$/.test(req.query[key])) m.fail('Некорректная длительность.');
+      timing[key] = Number(req.query[key]);
+    }
+    Object.assign(draft, m.createTiming(timing));
     const values = String(req.query.serviceIds || '').split(',');
     if (values.length > 10) m.fail('Слишком много услуг.');
     draft.serviceIds = [...new Set(values.map(m.positiveId))];

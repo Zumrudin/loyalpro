@@ -1281,3 +1281,68 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 
 #jrDraftClientCard:not([hidden]) {display:contents}
 #jrCreateLookupPanel[hidden], #jrDraftClientCard[hidden] {display:none}
+
+#jrModal.jr-dialog-form .jr-create-schedule {
+  display: grid;
+  gap: 16px;
+  padding: 12px;
+}
+#jrModal.jr-dialog-form .jr-create-schedule :is(label,legend) {
+  display: block;
+  margin: 0;
+  padding: 0;
+  color: #616161;
+  font-size: 12px;
+  font-weight: 400;
+}
+#jrModal.jr-dialog-form .jr-create-schedule :is(input,select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  margin-top: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #fff;
+  color: #333;
+  font-size: 14px;
+}
+.jr-create-schedule fieldset {min-width:0;margin:0;padding:0;border:0}
+.jr-create-times {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#jrModal.jr-dialog-form .jr-create-schedule #jrDuration {margin-top:8px}
+#jrModal .jr-create-break button {margin-top:5px}
+.jr-create-schedule .jr-hint:empty {display:none}
+@media(min-width:1200px){
+  #jrModal.jr-dialog-card .jr-create-form .jr-booking-layout {
+    grid-template-columns: minmax(0,542fr) minmax(0,913fr) minmax(0,390fr);
+    grid-template-areas: "client services timing";
+  }
+  .jr-create-form .jr-booking-side {grid-area:timing}
+  .jr-create-form .jr-booking-main {grid-area:services}
+  .jr-create-form .jr-booking-client {grid-area:client}
+}
+@media(min-width:701px) and (max-width:1199px){
+  #jrModal.jr-dialog-card:not(.jr-dialog-section) .jr-create-form .jr-booking-layout {
+    grid-template-columns:minmax(0,2fr) minmax(200px,1fr);
+    grid-template-areas:"services timing" "client client";
+  }
+  .jr-create-form .jr-booking-side {grid-area:timing}
+  .jr-create-form .jr-booking-main {grid-area:services}
+  .jr-create-form .jr-booking-client {grid-area:client}
+}
+.jr-overlap-dialog {
+  position:fixed;
+  inset:0;
+  width:min(420px,calc(100vw - 32px));
+  box-sizing:border-box;
+  margin:auto;
+  padding:22px;
+  border:1px solid var(--bd);
+  border-radius:14px;
+  background:var(--card,#fff);
+  color:var(--t1);
+}
+.jr-overlap-dialog::backdrop {background:rgb(0 0 0 / 36%)}
+.jr-overlap-dialog h2 {margin:0;font-size:19px}
+.jr-overlap-dialog p {margin:12px 0 20px;line-height:1.45}
+.jr-overlap-dialog form>div {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}

@@ -534,3 +534,33 @@ test('move slot lookup resolves an unsent record inside its salon', async () => 
   expect(result.slots).toContain('10:00');
   expect(yc.getRecord).not.toHaveBeenCalled();
 });
+
+test('only the added portion may overlap a later staff visit', async () => {
+  const salon = { id: 3, yclients_company_id: 30 };
+  const draft = { action: 'create', staffId: 1, date: '2030-04-01', time: '09:00', serviceIds: [7] };
+  yc.records.mockResolvedValue([record]); // 10:00–11:00
+  const availability = fields => service.availability(salon, { ...draft, ...fields });
+  const shortened = await availability({ durationOverride: 30, time: '09:30' });
+  expect(shortened).toMatchObject({ duration: 30, serviceDuration: 60 });
+  expect(shortened.slots).toContain('09:30');
+  expect(await availability({})).not.toHaveProperty('overlap');
+  expect(await availability({ durationOverride: 90 })).toMatchObject({ duration: 90, overlap: true });
+  for (const fields of [
+    { time: '09:05' },                   // standard portion already occupied
+    { time: '10:00' },                   // occupied start
+    { durationOverride: 185 },            // outside shift
+    { technicalBreak: 300 },              // technical break still occupied
+    { durationOverride: 60, technicalBreak: 300 }, // only the break overlaps
+  ]) {
+    const out = await availability({ durationOverride: 90, confirmOverlap: true, ...fields });
+    expect(out).not.toHaveProperty('overlap');
+    expect(out.slots).not.toContain(fields.time || draft.time);
+  }
+  expect(await availability({ durationOverride: 120, technicalBreak: 300 })).toHaveProperty('overlap', true);
+  const src = require('./services/journal/sources').live(salon);
+  src.resources = async () => [{ id: 5, instances: [{ id: 55 }] }];
+  src.records = async () => [{ ...record, resource_instance_ids: [55] }];
+  const equipmentBusy = await service.availability(salon, { ...draft, durationOverride: 90, resourceInstanceIds: [55] }, null, src);
+  expect(equipmentBusy).not.toHaveProperty('overlap');
+  expect(equipmentBusy.slots).not.toContain(draft.time);
+});

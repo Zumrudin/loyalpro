@@ -708,3 +708,27 @@ test('new visit preserves extra fields through local overlay and validates the s
   await expect(s.validate(3, parse({ create: { ...create, labelIds: [99] } }))).rejects.toMatchObject({ status: 409 });
   expect(() => parse({ create: { ...create, resourceInstanceIds: [false] } })).toThrow();
 });
+
+test('extended create requires confirmation, saves one local visit and replays the confirmed request', async () => {
+  index.availability.mockResolvedValue({ duration: 120, slots: [], overlap: true });
+  const create = { ...CREATE, duration_minutes: 120, technicalBreak: 300 };
+  await expect(s.enqueue(3, 4, parse({ create }))).rejects.toMatchObject({ status: 409, code: 'RECORD_OVERLAP' });
+  expect(state.inserted).toHaveLength(0);
+  const confirmed = parse({ create: { ...create, confirm_overlap: true } });
+  await s.enqueue(3, 4, confirmed);
+  await expect(s.enqueue(3, 4, confirmed)).resolves.toMatchObject({ duplicate: true });
+  expect(state.inserted).toHaveLength(1);
+  const overlay = JSON.parse(state.inserted[0][7]);
+  const [rec] = require('./services/journal/overlay').applyOverlay([], [{ id: 7, status: 'queued', overlay }]);
+  expect(rec).toMatchObject({ seance_length: 7200, technical_break_duration: 300 });
+});
+test('confirmation cannot turn a hard conflict into a visit', async () => {
+  index.availability.mockResolvedValue({ duration: 120, slots: [] });
+  const create = { ...CREATE, duration_minutes: 120, confirm_overlap: true };
+  await expect(s.enqueue(3, 4, parse({ create }))).rejects.toMatchObject({ code: 'slot_taken' });
+  expect(state.inserted).toHaveLength(0);
+});
+test.each([{ duration_minutes: -5 }, { duration_minutes: 721 }, { duration_minutes: 29 },
+  { duration_minutes: '60' }, { technicalBreak: -60 }, { confirm_overlap: 'true' }])('rejects invalid create timing %j', fields => {
+  expect(() => parse({ create: { ...CREATE, ...fields } })).toThrow(expect.objectContaining({ status: 400 }));
+});

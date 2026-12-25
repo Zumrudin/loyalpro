@@ -231,12 +231,16 @@ async function availability(salon, draft, record, src = sources.live(salon), app
     resourceIds.length || assignedIds.length ? src.resources() : [],
   ]);
   const records = m.withResourceGroups(rawRecords, services);
-  return { duration, ...(local ? {servicePayload:local.map(s => {const info=localCatalog.journalService(s);const price=info.staffDetails.find(x=>x.id===draft.staffId)?.priceMin ?? info.priceMin;const line=draft.lines?.find(l=>l.serviceId===Number(s.id));return line?{id:Number(s.yclients_id),amount:line.quantity,cost_per_unit:line.unitPrice,first_cost:line.gross,discount:line.discount,cost:line.total}:{id:Number(s.yclients_id),...(price==null?{}:{cost:price})};})}: effective.some(Boolean) ? { servicePayload: ids.map((id, index) => {
+  const slotInput = { ...draft, duration, breakMinutes, schedule, records, resourceIds, resources,
+    resourceInstanceIds: assignedIds, excludeId: record?.id };
+  const extension = draft.action === 'create' && override > computed ? { time: draft.time, serviceDuration: computed } : null;
+  return { duration, ...m.slotAvailability(slotInput, extension), ...(override > 0 && !record ? { serviceDuration: computed } : {}),
+    ...(local ? {servicePayload:local.map(s => {const info=localCatalog.journalService(s);const price=info.staffDetails.find(x=>x.id===draft.staffId)?.priceMin ?? info.priceMin;const line=draft.lines?.find(l=>l.serviceId===Number(s.id));return line?{id:Number(s.yclients_id),amount:line.quantity,cost_per_unit:line.unitPrice,first_cost:line.gross,discount:line.discount,cost:line.total}:{id:Number(s.yclients_id),...(price==null?{}:{cost:price})};})}: effective.some(Boolean) ? { servicePayload: ids.map((id, index) => {
     const line = draft.lines?.find(l => l.serviceId === id);
     if (line) return { id, amount: line.quantity, cost_per_unit: line.unitPrice, first_cost: line.gross, discount: line.discount, cost: line.total };
     const price = effective[index]?.priceMin;
     return { id, ...(price == null ? {} : { cost: price }) };
-  }) } : {}), slots: m.slotsFor({ ...draft, duration, breakMinutes, schedule, records, resourceIds, resources, resourceInstanceIds: assignedIds, excludeId: record?.id }) };
+  }) } : {}) };
 }
 async function slots(salonId, draft) {
   const salon = await salonFor(salonId);

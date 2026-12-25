@@ -405,6 +405,43 @@ function jrSessionBody() {
   if (s.dropPayments?.length) body.dropPayments = s.dropPayments.map(p => ({ outboxId: p.outboxId, opId: p.opId }));
   return body;
 }
+function jrAskCreateOverlap() {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'jr-overlap-dialog';
+  dialog.setAttribute('aria-labelledby', 'jrOverlapTitle');
+  dialog.setAttribute('aria-describedby', 'jrOverlapMessage');
+  dialog.innerHTML = `<form method="dialog"><h2 id="jrOverlapTitle">Пересечение записей</h2>
+    <p id="jrOverlapMessage">Выбранное время окончания пересекается со следующей записью специалиста. Сохранить обе записи с пересечением?</p>
+    <div><button class="btn btn-sec" value="reject" autofocus>Отклонить</button>
+    <button class="btn btn-pri" value="confirm">Я понял, всё равно сохранить</button></div></form>`;
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => {
+      const confirmed = dialog.returnValue === 'confirm';
+      dialog.remove();
+      resolve(confirmed);
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+async function jrSubmitSession(path, body) {
+  const session = journal.session;
+  if (!session || !body.create?.duration_minutes) return jrApi(path, body);
+  const draftKey = JSON.stringify(body.create);
+  const confirmedBody = () => ({ ...body, create: { ...body.create, confirm_overlap: true } });
+  if (session.confirmedOverlap === draftKey) return jrApi(path, confirmedBody());
+  try {
+    return await jrApi(path, body);
+  } catch (e) {
+    if (e.status !== 409 || e.code !== 'RECORD_OVERLAP' || journal.session !== session) throw e;
+    if (!await jrAskCreateOverlap() || journal.session !== session) {
+      jrMessage('');
+      return null;
+    }
+    session.confirmedOverlap = draftKey;
+    return jrApi(path, confirmedBody());
+  }
+}
 // Journal and local stock are separate transactions. Remember an acknowledged
 // journal package while stock is retried; never submit that mutation twice.
 async function jrSave(body) {
@@ -428,7 +465,8 @@ async function jrSave(body) {
             session.sessionId = body.sessionId;
             session.acceptedJournal = null;
           }
-          res = await jrApi('sessions', body);
+          res = await jrSubmitSession('sessions', body);
+          if (!res) return;
           if (session) session.acceptedJournal = { signature, result: res };
         }
       }

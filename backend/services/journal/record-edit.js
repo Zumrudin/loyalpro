@@ -46,11 +46,7 @@ function parse(input) {
     if (comment.length > 1000) m.fail('Комментарий слишком длинный.');
     out.comment = comment;
   }
-  if (input.seanceLength !== undefined) {
-    const n = input.seanceLength;
-    if (!Number.isInteger(n) || n < 5 || n > 720 || n % 5 !== 0) m.fail('Длительность — от 5 до 720 минут, кратно 5.');
-    out.seanceLength = n;
-  }
+  if (input.seanceLength !== undefined) out.seanceLength = m.seanceMinutes(input.seanceLength);
   if (input.client !== undefined) {
     const c = input.client;
     if (!c || typeof c !== 'object' || Array.isArray(c)) m.fail('Некорректный клиент.');
@@ -74,11 +70,7 @@ function parse(input) {
       return m.positiveId(v);
     }))];
   }
-  if (input.technicalBreak !== undefined) {
-    const n = input.technicalBreak;
-    if (!Number.isInteger(n) || n < 0 || n > 3600 || n % 300 !== 0) m.fail('Технический перерыв — от 0 до 60 минут, кратно 5.');
-    out.technicalBreak = n;
-  }
+  if (input.technicalBreak !== undefined) out.technicalBreak = m.breakSeconds(input.technicalBreak);
   if (input.resourceInstanceIds !== undefined) out.resourceInstanceIds = m.parseResourceInstanceIds(input.resourceInstanceIds);
   if (input.notifyClient !== undefined) {
     if (typeof input.notifyClient !== 'boolean') m.fail('Некорректный флаг уведомления.');
