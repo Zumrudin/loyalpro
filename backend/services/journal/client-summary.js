@@ -110,13 +110,15 @@ async function summary(salonId, query = {}) {
     bonusesSource: ledger ? 'ledger' : 'card',
   };
 }
-// Use the staff save time, including locally committed visits awaiting sync.
+// Combine local saves, incoming record events and visit payments before ranking clients.
 async function previous(salonId) {
-  const clients = await db.any(`WITH activity AS (
+  const clients = await db.any(`WITH today AS (
+    SELECT (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow') AS starts_at
+  ), activity AS (
     SELECT o.*, COALESCE(o.create_outbox_id, o.id) AS parent_id
     FROM journal_outbox o
-    WHERE o.salon_id=$1 AND o.user_id IS NOT NULL AND o.status IN ('queued','running','done')
-      AND o.created_at >= (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow')
+    WHERE o.salon_id=$1 AND o.status IN ('queued','running','done')
+      AND o.created_at >= (SELECT starts_at FROM today)
       AND o.created_at <= now()
       AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.steps) step
         WHERE step->>'kind' IN ('create','edit','move','confirm','cancel','pay'))
@@ -132,6 +134,21 @@ async function previous(salonId) {
         AND (h.overlay#>'{patch,client}' IS NOT NULL OR h.overlay->'client' IS NOT NULL)
       ORDER BY h.id DESC LIMIT 1
     ) change ON true
+    UNION ALL
+    SELECT w.id, w.created_at, COALESCE(NULLIF(w.payload#>'{data,client}', 'null'::jsonb), r.raw_payload->'client')
+    FROM webhook_logs w LEFT JOIN records r
+      ON r.salon_id=w.salon_id AND r.yclients_record_id=CASE WHEN w.resource_id ~ '^[0-9]{1,18}$' THEN w.resource_id::bigint END
+    WHERE w.salon_id=$1 AND w.event_type='record' AND w.payload->>'status' IN ('create','update')
+      AND w.created_at BETWEEN (SELECT starts_at FROM today) AND now()
+    UNION ALL
+    SELECT f.id, f.occurred_at, COALESCE(r.raw_payload->'client','{}'::jsonb) ||
+      jsonb_strip_nulls(jsonb_build_object('localId',f.client_id,'id',f.yclients_client_id))
+    FROM finance_operations f LEFT JOIN records r
+      ON r.salon_id=f.salon_id AND r.yclients_record_id=f.yclients_record_id
+    WHERE f.salon_id=$1 AND f.kind IN ('visit_payment','bonus_redemption')
+      AND f.status IN ('queued','sending','confirmed')
+      AND f.op_date=(now() AT TIME ZONE 'Europe/Moscow')::date
+      AND f.occurred_at BETWEEN (SELECT starts_at FROM today) AND now()
   ), resolved AS (
     SELECT i.created_at, i.id AS event_id, c.id, c.yclients_client_id, c.email,
       COALESCE(c.name,i.client->>'name') AS name, COALESCE(c.phone,i.client->>'phone') AS phone

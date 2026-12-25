@@ -115,3 +115,12 @@ test.each(['Test', '1234'])('appointment search scopes name and phone matching t
   expect(sql).toContain('c.salon_id=$1 AND (c.name ILIKE $2 OR c.phone ILIKE $2)');
   expect(sql).toContain('LIMIT 6');
 });
+
+test('previous clients include incoming record changes and visit payments regardless of actor', async () => {
+  await cs.previous(3);
+  const [sql, params] = db.any.mock.calls[0];
+  expect(params).toEqual([3]);
+  expect(sql).toContain("w.salon_id=$1 AND w.event_type='record' AND w.payload->>'status' IN ('create','update')");
+  expect(sql).toContain("f.salon_id=$1 AND f.kind IN ('visit_payment','bonus_redemption')");
+  expect(sql).not.toContain('user_id IS NOT NULL');
+});
