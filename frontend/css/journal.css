@@ -1312,24 +1312,6 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 #jrModal.jr-dialog-form .jr-create-schedule #jrDuration {margin-top:8px}
 #jrModal .jr-create-break button {margin-top:5px}
 .jr-create-schedule .jr-hint:empty {display:none}
-@media(min-width:1200px){
-  #jrModal.jr-dialog-card .jr-create-form .jr-booking-layout {
-    grid-template-columns: minmax(0,542fr) minmax(0,913fr) minmax(0,390fr);
-    grid-template-areas: "client services timing";
-  }
-  .jr-create-form .jr-booking-side {grid-area:timing}
-  .jr-create-form .jr-booking-main {grid-area:services}
-  .jr-create-form .jr-booking-client {grid-area:client}
-}
-@media(min-width:701px) and (max-width:1199px){
-  #jrModal.jr-dialog-card:not(.jr-dialog-section) .jr-create-form .jr-booking-layout {
-    grid-template-columns:minmax(0,2fr) minmax(200px,1fr);
-    grid-template-areas:"services timing" "client client";
-  }
-  .jr-create-form .jr-booking-side {grid-area:timing}
-  .jr-create-form .jr-booking-main {grid-area:services}
-  .jr-create-form .jr-booking-client {grid-area:client}
-}
 .jr-overlap-dialog {
   position:fixed;
   inset:0;

@@ -184,6 +184,15 @@ async function main() {
     await page.setViewport({ width: 1440, height: 960 });
     await page.locator('#jrSummaryPlus').click();
     await page.waitForSelector('#jrForm #jrExtraOpen:not(:disabled)', { visible: true });
+    const columns = await page.$eval('#jrForm', form =>
+      ['.jr-booking-side', '.jr-booking-main', '.jr-booking-client'].map(selector => {
+        const { left, right, width } = form.querySelector(selector).getBoundingClientRect();
+        return { left, right, width };
+      }));
+    const [schedule, servicesColumn, client] = columns;
+    assert.ok(columns.every(column => column.width > 0) &&
+      schedule.right <= servicesColumn.left && servicesColumn.right <= client.left,
+    'Desktop create form must show the schedule on the left, services in the middle and client on the right');
     await page.select('#jrStaff', '11');
     await page.locator('#jrQuickServices [data-service-id="1001"]').click();
     await page.waitForSelector('#jrTime:not(:disabled)');
