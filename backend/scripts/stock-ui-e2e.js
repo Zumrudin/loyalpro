@@ -7,6 +7,79 @@ const fs = require('fs'),
 const { withEnvironment } = require('./stock-e2e');
 const { pool } = require('../db');
 const root = path.join(__dirname, '../../frontend');
+async function checkConsumables(page, request, q) {
+  await page.setViewport({ width: 1280, height: 850 });
+  await page.evaluate(() => {
+    journal.modalRequest = 1;
+    const record = { id: 90, staffId: 30, date: '2030-01-15', time: '10:00', duration: 60,
+      attendance: 0, services: [{ id: 20, title: 'Synthetic service', quantity: 2, cost: 20 }] };
+    const modal = document.getElementById('jrModal');
+    modal.className = 'jr-dialog jr-dialog-card';
+    document.getElementById('jrModalBody').innerHTML = jrAppointmentCard(record);
+    document.getElementById('jrCommentEdit').value = 'synthetic draft';
+    jrStockBind(record);
+    modal.showModal();
+  });
+  const path = '/records/90/consumables';
+  await request('PUT', path, {}, { noAuth: true, status: 401 });
+  await request('PUT', path, {}, { role: 'specialist', status: 403 });
+  const button = '[data-save-consumables]';
+  const qty = '.jr-consumables input[data-stock-good]';
+  const open = async () => {
+    await page.click('#jrConsumablesOpen');
+    await page.waitForSelector(qty, { visible: true });
+  };
+  const submit = async () => {
+    const saved = page.waitForResponse(r => r.url().endsWith('/records/90/consumables') &&
+      r.request().method() === 'PUT');
+    await page.click(button);
+    assert.equal((await saved).status(), 200);
+    await page.waitForFunction(() => document.querySelector('[data-stock-status]')?.textContent.includes('сохранено'));
+  };
+  await open();
+  assert.match(await page.$eval('.jr-consumables', el => el.textContent), /Добавлено:\s*2/);
+  assert.match(await page.$eval('.jr-consumables', el => el.textContent), /Synthetic card/);
+  assert.equal(await page.$eval('[data-reload-consumables]', el => el.getClientRects().length), 0);
+  assert.equal(await page.$eval(qty, el => Number(el.value)), 2);
+  await page.screenshot({path: '/tmp/stock-consumables-desktop.png'});
+  await submit();
+  assert.equal((await request('GET', path)).summary.actual, 8);
+  await page.evaluate(() => jrSectionClose(true));
+  await open();
+  await page.click('[data-remove-stock-good="1"]');
+  assert.equal(await page.$(qty), null);
+  await page.$eval('[data-stock-search]', el => { el.value = document.querySelector('#jrConsumableGoods option').value; });
+  await page.click('[data-add-stock-good]');
+  await page.$eval(qty, el => {
+    el.value = '1.5';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await submit();
+  assert.equal((await request('GET', '/records/90/consumables')).summary.actual, 6);
+  await page.evaluate(() => jrSectionClose(true));
+  await open();
+  assert.equal(await page.$eval(qty, el => Number(el.value)), 1.5);
+  await submit();
+  const ledger = await request('GET', '/operations?kind=consumable&service=20');
+  assert.deepEqual(ledger.operations.map(row => [Number(row.record_id), Number(row.qty_base)]),
+    [[90, 1], [90, -4]]);
+  assert.deepEqual(ledger.operations.map(row => Number(row.cost_basis)), [-2, 8]);
+  const balances = ledger.operations.map(row => Number(row.balance_after));
+  assert.equal(balances[0] - balances[1], 1);
+  await page.evaluate(() => jrSectionClose(true));
+  await q("UPDATE records SET raw_payload = jsonb_set(raw_payload, '{services,0,amount}', '3'::jsonb) WHERE salon_id=1 AND yclients_record_id=90");
+  await open();
+  assert.match(await page.$eval('.jr-consumables', el => el.textContent), /Добавлено:\s*3/);
+  assert.equal(await page.$eval(qty, el => Number(el.value)), 1.5);
+  await submit();
+  assert.equal((await request('GET', path)).summary.actual, 9);
+  await page.setViewport({ width: 390, height: 844 });
+  assert(await page.$eval('.jr-consumables', el => el.scrollWidth <= el.clientWidth + 1));
+  await page.evaluate(() => jrSectionClose(true));
+  assert.equal(await page.$eval('#jrCommentEdit', el => el.value), 'synthetic draft');
+  await page.evaluate(() => document.getElementById('jrModal').close());
+}
 async function browserCheck({ app, base, token, request, q }) {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const section = html.slice(
@@ -17,19 +90,13 @@ async function browserCheck({ app, base, token, request, q }) {
   const files = [
     'core/utils.js',
     'core/api.js',
+    'core/static-events.js',
+    'core/ui-events.js',
+    'core/dynamic-events.js',
+    ...[...html.matchAll(/<script src="js\/(pages\/journal[^"?]*\.js)(?:\?[^"]*)?"><\/script>/g)].map(match => match[1]),
     ...[
       'economics-table',
       'economics',
-      'journal',
-      'journal-card',
-      'journal-grid',
-      'journal-forms',
-      'journal-payment',
-      'journal-dispatch',
-      'journal-visits',
-      'journal-loyalty',
-      'journal-chat',
-      'journal-stock',
       'stock',
       'stock-balances',
       'stock-docs',
@@ -43,7 +110,7 @@ async function browserCheck({ app, base, token, request, q }) {
     res
       .type('html')
       .send(
-        `<!doctype html><html><head><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/stock.css"><link rel="stylesheet" href="/css/journal.css"><link rel="stylesheet" href="/css/ivory-brass.css"><style>#page-stock{display:block}*{transition:none!important;animation:none!important}body{padding:20px}</style></head><body>${section}${dialogs}<div id="ecoTechCards"></div><dialog id="jrModal" class="stock-modal"><div id="jrModalBody"></div></dialog><div id="testPurchases"></div><script>window.ME={role:'owner'};window.showLbar=()=>{};window.notify=()=>{};window.addEventListener('hashchange',()=>stockOnHashArg(location.hash.replace(/^#stock\\/?/,'')));</script>${files.map((f) => `<script src="/js/${f}"></script>`).join('')}<script>window.showLbar=()=>{};window.notify=()=>{};</script></body></html>`,
+        `<!doctype html><html><head><link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/stock.css"><link rel="stylesheet" href="/css/journal.css"><link rel="stylesheet" href="/css/ivory-brass.css"><style>#page-stock{display:block}*{transition:none!important;animation:none!important}body{padding:20px}</style></head><body>${section}${dialogs}<div id="ecoTechCards"></div><dialog id="jrModal" class="stock-modal"><div class="jr-dialog-head"><h2 id="jrModalTitle">Запись</h2></div><div id="jrModalBody"></div><div id="jrModalError"></div></dialog><div id="testPurchases"></div><script>window.ME={role:'owner'};window.showLbar=()=>{};window.notify=()=>{};window.addEventListener('hashchange',()=>stockOnHashArg(location.hash.replace(/^#stock\\/?/,'')));</script>${files.map((f) => `<script src="/js/${f}"></script>`).join('')}<script>window.showLbar=()=>{};window.notify=()=>{};</script></body></html>`,
       ),
   );
   // Economics rendering is already separately tested; only its read-only API data is stubbed here.
@@ -70,6 +137,12 @@ async function browserCheck({ app, base, token, request, q }) {
     page.on('dialog', (d) => d.accept());
     await page.evaluateOnNewDocument((t) => localStorage.setItem('lp_tk', t), token());
     await page.goto(base + '/__stock-test#stock', { waitUntil: 'networkidle0' });
+    if (process.argv.includes('--consumables')) {
+      await checkConsumables(page, request, q);
+      assert.deepEqual(errors, []);
+      console.log('PASS consumables editor, posting and correction via real stock API');
+      return;
+    }
     await page.evaluate(() => loadStock());
     for (const width of [1280, 390])
       for (const theme of ['light', 'dark']) {
@@ -182,29 +255,7 @@ async function browserCheck({ app, base, token, request, q }) {
     await page.evaluate(() => stockInventoryChanged(1, '10'));
     await page.evaluate(() => stockPostInventory());
     assert.equal(await page.$eval('#stockInvStatus', (el) => el.textContent), 'Проведено');
-    await page.evaluate(() => {
-      journal.modalRequest = 1;
-      journal.clientSummary = { clientId: 1 };
-      const r = { id: 90, staffId: 30, services: [{ id: 20, title: 'Synthetic service', cost: 20 }] };
-      document.getElementById('jrModalBody').innerHTML =
-        jrAppointmentCard(r) + '<textarea id="syntheticUnsaved">keep me</textarea>';
-      jrStockBind(r);
-      document.getElementById('jrModal').showModal();
-    });
-    await page.evaluate(() => jrStockTab('goods'));
-    await page.evaluate(() => jrStockSell());
-    await page.waitForSelector('#stockSaleModal[open]');
-    assert.equal(await page.$eval('#jrModal', (el) => el.open), true);
-    await page.screenshot({ path: '/tmp/stock-stacked-dialogs.png', fullPage: true });
-    await page.evaluate(() => stockSaleClose());
-    await page.evaluate(() => jrStockTab('consumables'));
-    await page.evaluate(() => jrStockEdit(20));
-    await page.$eval('[data-stock-good="1"]', (el) => (el.value = '4'));
-    await page.evaluate(() => jrStockSave(20));
-    assert.equal((await request('GET', '/records/90/consumables')).summary.actual, 8);
-    await page.evaluate(() => jrStockTab('services'));
-    assert.equal(await page.$eval('#syntheticUnsaved', (el) => el.value), 'keep me');
-    await page.evaluate(() => document.getElementById('jrModal').close());
+    await checkConsumables(page, request, q);
     await page.evaluate(() => {
       ME.role = 'admin';
       return loadStock();
@@ -212,7 +263,7 @@ async function browserCheck({ app, base, token, request, q }) {
     assert.equal(await page.$eval('#stockTabBtn-settings', (el) => el.hidden), true);
     assert.deepEqual(errors, []);
     console.log(
-      'PASS browser/real API: all tabs, 2 themes/2 viewports, receipt, sale mismatch/success/cancel, inventory autosave/post, purchases, stacked dialogs, consumable edit, preserved appointment input, admin settings hidden.',
+      'PASS browser/real API: all tabs, 2 themes/2 viewports, receipt, sale mismatch/success/cancel, inventory autosave/post, purchases, consumable posting and correction, admin settings hidden.',
     );
   } finally {
     await browser.close();

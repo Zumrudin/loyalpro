@@ -4,7 +4,6 @@ const jrStockState = {
   request: 0,
   tab: "services",
   consumables: null,
-  busy: false,
   goods: null,
   dictionary: null,
   catalog: [],
@@ -110,6 +109,7 @@ async function jrStockLoadGoods(opts = {}) {
 }
 async function jrStockTab(tab) {
   if (!jrStockState.record) return;
+  if (tab === "consumables") return jrStockOpenConsumables();
   jrStockState.tab = tab;
   for (const [key, id] of [
     ["services", "jrServicesPane"],
@@ -125,7 +125,6 @@ async function jrStockTab(tab) {
   ])
     jrEl(id)?.classList?.toggle("is-active", key === tab);
   if (tab === "goods") await jrStockCatalogLoad();
-  if (tab === "consumables") await jrStockRefresh();
 }
 function jrStockStorageOptions(selected) {
   return (jrStockState.dictionary?.storages || [])
@@ -480,80 +479,205 @@ async function jrStockSaveGoods(recordId) {
   jrStockState.requestId = jrStockUuid();
   return true;
 }
-async function jrStockRefresh() {
-  const r = jrStockState.record,
-    request = jrStockState.request;
-  if (
-    !r ||
-    request !== journal.modalRequest ||
-    jrStockState.tab !== "consumables"
-  )
+function jrStockOpenConsumables() {
+  const section = jrSectionOpen("Списание расходников", "jr-consumables");
+  if (!section) return;
+  const side = section.card.querySelector(".jr-card-details");
+  const anchor = document.createComment("record details");
+  if (side) {
+    side.replaceWith(anchor);
+    section.clientNode.hidden = true;
+    section.client.appendChild(side);
+  }
+  jrStockState.consumables = null;
+  section.closeOverlay = () => {
+    const draft = jrStockState.consumables;
+    if (draft?.saving) return true;
+    return !!draft?.dirty && !window.confirm("Закрыть без сохранения изменений расходников?");
+  };
+  section.cleanup = () => {
+    if (side) {
+      anchor.replaceWith(side);
+      section.clientNode.hidden = false;
+    }
+    jrStockState.consumables = null;
+    section.page.onclick = section.page.oninput = null;
+  };
+  return jrStockRefresh();
+}
+
+async function jrStockRefresh(force = false, status = "") {
+  if (!force && (jrStockState.consumables?.dirty || jrStockState.consumables?.saving)) return;
+  const section = journal.section;
+  if (!section?.content.classList.contains("jr-consumables") || section.closing) return;
+  const request = section.request;
+  const load = Symbol();
+  section.consumablesLoad = load;
+  const isCurrent = () => journal.sectionRequest === request &&
+    journal.section === section && section.consumablesLoad === load;
+  const page = section.page;
+  page.textContent = "Загрузка…";
+  try {
+    const data = await stockApi("/records/" + Number(jrStockState.record.id) + "/consumables");
+    if (!isCurrent()) return;
+    const draft = jrStockConsumablesDraft(data);
+    jrStockState.consumables = draft;
+    const render = () => {
+      page.innerHTML = jrStockConsumablesHtml(draft);
+      jrStockSetTotals(page, draft);
+    };
+    render();
+    page.querySelector("[data-stock-status]").textContent = status;
+    page.oninput = (event) => {
+      const field = event.target;
+      if (!field.matches("[data-stock-good]")) return;
+      const service = draft.services.get(Number(field.closest("[data-service-id]").dataset.serviceId));
+      const row = service.lines.get(Number(field.dataset.stockGood));
+      row.perUnit = field.value;
+      row.qtyBase = Math.round(field.valueAsNumber * service.count * 1e4) / 1e4;
+      draft.dirty = true;
+      jrStockSetTotals(page, draft);
+    };
+    page.onclick = async (event) => {
+      const button = event.target.closest("button");
+      if (!button || draft.saving) return;
+      if (button.hasAttribute("data-save-consumables"))
+        return jrStockSaveConsumables(draft, page, button, isCurrent);
+      if (button.hasAttribute("data-reload-consumables")) {
+        if (!draft.dirty || window.confirm("Загрузить складские операции заново и сбросить правки?"))
+          await jrStockRefresh(true);
+        return;
+      }
+      const block = button.closest("[data-service-id]");
+      if (!block) return;
+      const service = draft.services.get(Number(block.dataset.serviceId));
+      if (button.hasAttribute("data-add-stock-good")) {
+        const input = block.querySelector("[data-stock-search]");
+        const good = draft.catalog.get(input.value.trim());
+        if (!good || service.lines.has(Number(good.id))) {
+          input.setCustomValidity(good ? "Этот расходник уже добавлен." : "Выберите расходник из списка.");
+          input.reportValidity();
+          input.setCustomValidity("");
+          return;
+        }
+        service.lines.set(Number(good.id), {
+          goodRowId: Number(good.id), title: good.title, unit: good.service_unit,
+          unitPrice: Number(good.unitPrice) || 0, perUnit: 1, qtyBase: service.count,
+        });
+      } else if (button.hasAttribute("data-remove-stock-good")) {
+        service.lines.delete(Number(button.dataset.removeStockGood));
+      } else return;
+      draft.dirty = true;
+      render();
+    };
+  } catch (error) {
+    if (isCurrent()) page.textContent = error.message;
+  }
+}
+async function jrStockSaveConsumables(draft, page, button, isCurrent) {
+  const pending = [...page.querySelectorAll("[data-stock-search]")].find(input => input.value.trim());
+  if (pending) {
+    pending.setCustomValidity("Добавьте выбранный расходник или очистите поиск.");
+    pending.reportValidity();
+    pending.setCustomValidity("");
     return;
-  const el = jrEl("jrConsumablesPane");
-  if (!el) return;
-  el.textContent = "Загрузка…";
-  try {
-    const d = await stockApi("/records/" + Number(r.id) + "/consumables");
-    if (request !== journal.modalRequest || jrStockState.tab !== "consumables")
-      return;
-    jrStockState.consumables = d;
-    el.innerHTML = jrStockConsumablesHtml(d);
-  } catch (e) {
-    if (request === journal.modalRequest) el.textContent = e.message;
   }
-}
-function jrStockConsumablesHtml(d) {
-  return (
-    `<p>${stockEsc(d.note || "")}</p><p>Материалы визита: факт ${stockMoney(d.summary.actual)} · норма ${stockMoney(d.summary.expected)}</p>` +
-    d.services
-      .map(
-        (s) =>
-          `<h4>${stockEsc(s.title)}</h4><table class="stock-table"><thead><tr><th>Товар</th><th>Норма</th><th>Факт</th><th>Разница</th><th>Сумма</th></tr></thead><tbody>${s.rows.map((r) => `<tr><td data-label="Товар">${stockEsc(r.title)}${r.adjustments ? " · корректировка LoyalPro" : ""}</td><td data-label="Норма">${r.expected} ${stockEsc(r.unit)}</td><td data-label="Факт">${r.actual}</td><td data-label="Разница" class="${r.flag === "over" ? "stock-neg" : ""}">${r.diff}</td><td data-label="Сумма">${stockMoney(r.cost)}</td></tr>`).join("")}</tbody></table>${d.recordId > 0 ? `<button type="button" ${UIEvents.attrs("click","journal-stock-1",[UIEvents.value(Number(s.id))])}>Изменить состав</button><div id="jrStockEdit-${Number(s.id)}"></div>` : ""}`,
-      )
-      .join("") +
-    (d.unassigned?.length
-      ? "<h4>Без привязки к услуге</h4>" +
-        d.unassigned
-          .map(
-            (r) =>
-              `<p>${stockEsc(r.title)}: ${r.qtyBase} ${stockEsc(r.unit)} · ${stockMoney(r.cost)}</p>`,
-          )
-          .join("") +
-        "<p>Требуется сверка привязки к услуге.</p>"
-      : "")
-  );
-}
-function jrStockEdit(id) {
-  const d = jrStockState.consumables,
-    s = d.services.find((s) => s.id === id),
-    actual = new Map(s.rows.map((r) => [r.goodRowId, r.actual]));
-  jrEl("jrStockEdit-" + id).innerHTML =
-    `<p>Укажите полный целевой состав в единицах списания. Ноль убирает товар.</p><div class="jr-stock-editor">${d.goods.filter(g=>g.stock_active!==false||actual.has(Number(g.id))).map(g=>`<label>${stockEsc(g.title)} (${stockEsc(g.service_unit)})<input type="number" min="0" step="any" data-stock-good="${Number(g.id)}" value="${actual.get(Number(g.id))||0}"></label>`).join("")}</div><button type="button" ${UIEvents.attrs("click","journal-stock-2",[UIEvents.value(id)])}>Сохранить расходники</button><p role="alert" id="jrStockError-${id}"></p>`;
-}
-async function jrStockSave(serviceId) {
-  if (jrStockState.busy) return;
-  const request = journal.modalRequest,
-    r = jrStockState.record,
-    lines = [
-      ...jrEl("jrStockEdit-" + serviceId).querySelectorAll("[data-stock-good]"),
-    ]
-      .map((el) => ({
-        goodRowId: Number(el.dataset.stockGood),
-        qtyBase: Number(el.value),
-      }))
-      .filter((l) => l.qtyBase !== 0);
-  jrStockState.busy = true;
+  if ([...page.querySelectorAll("[data-stock-good]")].some(input => !input.reportValidity())) return;
+  draft.saving = true;
+  page.querySelector("fieldset").disabled = true;
+  button.disabled = true;
+  const services = [...draft.services.values()].map(s => ({
+    serviceId: s.id, count: s.count, revision: s.revision,
+    lines: [...s.lines.values()].filter(r => r.qtyBase > 0).map(r => ({
+      goodRowId: r.goodRowId, qtyBase: r.qtyBase,
+    })),
+  }));
   try {
-    await stockApi(
-      "/records/" + Number(r.id) + "/consumables/" + serviceId,
-      { lines },
-      "PUT",
-    );
-    if (request === journal.modalRequest) await jrStockRefresh();
-  } catch (e) {
-    if (request === journal.modalRequest)
-      jrEl("jrStockError-" + serviceId).textContent = e.message;
+    await stockApi("/records/" + Number(draft.data.recordId) + "/consumables", { services }, "PUT");
+    draft.dirty = false;
+    if (!isCurrent()) return;
+    await jrStockRefresh(true, "Списание сохранено.");
+  } catch (error) {
+    if (isCurrent()) {
+      page.querySelector("[data-stock-status]").textContent = error.message;
+      page.querySelector("fieldset").disabled = false;
+      button.disabled = false;
+      page.querySelector("[data-reload-consumables]").hidden = false;
+    }
   } finally {
-    jrStockState.busy = false;
+    draft.saving = false;
   }
+}
+function jrStockConsumablesDraft(data) {
+  const catalog = new Map((data.goods || []).filter(g => g.stock_active !== false).map(g =>
+    [g.title + (g.article ? " · " + g.article : "") + " · №" + g.id, g]));
+  const services = new Map(data.services.map(service => {
+    const count = Number(service.count) || 1;
+    const lines = new Map();
+    for (const row of service.rows) {
+      const previous = Number(service.applied ? row.actual : row.expected);
+      if (previous === 0) continue;
+      const previousCount = service.applied ? Number(service.appliedCount) || count : count;
+      const perUnit = previous / previousCount;
+      lines.set(Number(row.goodRowId), {
+        ...row, qtyBase: Math.round(perUnit * count * 1e4) / 1e4,
+        perUnit: Number(perUnit.toFixed(8)),
+      });
+    }
+    return [Number(service.id), { ...service, count, lines }];
+  }));
+  return { data, services, catalog, dirty: false, saving: false };
+}
+function jrStockConsumablesHtml(draft) {
+  const { data, services, catalog } = draft;
+  const editable = data.recordId > 0 && data.editable !== false;
+  const sections = [...services.values()].map(service => {
+    const rows = [...service.lines.values()].map(row => {
+      const id = Number(row.goodRowId);
+      return `<div class="jr-cons-row">
+        <span class="jr-cons-name">${stockEsc(row.title)}</span>
+        <span class="jr-cons-storage">${stockEsc(row.storageTitle || data.defaultStorage?.title || "Не указан")}</span>
+        <label class="jr-cons-qty"><input type="number" aria-label="Количество за одну услугу: ${stockEsc(row.title)}" min="0" step="any" required data-stock-good="${id}" value="${stockEsc(row.perUnit)}"><small>${stockEsc(row.unit)}</small></label>
+        <span data-line-cost="${id}"></span>
+        ${editable ? `<button type="button" class="jr-cons-remove" data-remove-stock-good="${id}" aria-label="Убрать ${stockEsc(row.title)}">${jrIcon("trash")}</button>` : ""}
+      </div>`;
+    }).join("");
+    return `<section class="jr-cons-service" data-service-id="${Number(service.id)}">
+      <h3>${stockEsc(service.title)} <small>Добавлено: ${service.count}</small></h3>
+      ${service.applied && service.appliedCount !== service.count ? `<p class="jr-hint">Ранее списано за ${Number(service.appliedCount)} усл. После сохранения склад учтёт новое количество.</p>` : ""}
+      <div class="jr-cons-card"><span>Технологическая карта</span><strong>${stockEsc(service.techCard?.title || "Не выбрана")}</strong></div>
+      <div class="jr-cons-head" aria-hidden="true"><span>Расходник</span><span>Склад</span><span>Количество</span><span>Стоимость</span></div>
+      ${rows || '<p class="jr-cons-empty">Расходники не добавлены</p>'}
+      <div class="jr-cons-tools">${editable ? `<div><input type="search" aria-label="Название или артикул расходника" placeholder="Название или артикул" list="jrConsumableGoods" data-stock-search><button type="button" class="btn btn-sec" data-add-stock-good>+ Добавить</button></div>` : ""}
+      <span>Итого: <strong data-service-total></strong></span></div>
+    </section>`;
+  }).join("");
+  const unassigned = (data.unassigned || []).filter(r => Number(r.qtyBase) !== 0);
+  return `<p class="jr-cons-note">Количество расходников указывается за одну услугу.</p>
+    ${data.note ? `<p class="jr-hint">${stockEsc(data.note)}</p>` : ""}
+    ${unassigned.length ? `<section class="jr-cons-unassigned"><h3>Уже списано без привязки к услуге: ${stockMoney(unassigned.reduce((sum, r) => sum + Number(r.cost || 0), 0))}</h3>
+      <p>Эти движения сохранятся на складе. Проверьте состав услуг ниже, чтобы не списать расходники повторно.</p>
+      ${unassigned.map(r => `<div>${stockEsc(r.title)} · ${stockEsc(r.qtyBase)} ${stockEsc(r.unit)} · ${stockMoney(r.cost)}</div>`).join("")}</section>` : ""}
+    <fieldset ${editable ? "" : "disabled"}><datalist id="jrConsumableGoods">${[...catalog.keys()].map(label => `<option value="${stockEsc(label)}"></option>`).join("")}</datalist>
+    ${sections || '<p class="jr-hint">У записи нет услуг.</p>'}</fieldset>
+
+    <footer class="jr-cons-footer"><span>Итого к списанию: <strong data-visit-total></strong></span>
+    ${editable && services.size ? '<button type="button" class="btn btn-pri" data-save-consumables>Списать расходники</button>' : ""}</footer>
+    <p role="status" data-stock-status></p><button hidden type="button" class="btn btn-sec" data-reload-consumables>Обновить данные</button>`;
+}
+function jrStockSetTotals(page, draft) {
+  let total = 0;
+  for (const block of page.querySelectorAll("[data-service-id]")) {
+    const service = draft.services.get(Number(block.dataset.serviceId));
+    let subtotal = 0;
+    for (const cell of block.querySelectorAll("[data-line-cost]")) {
+      const line = service.lines.get(Number(cell.dataset.lineCost));
+      const cost = Number.isFinite(line.qtyBase) ? line.qtyBase * line.unitPrice : 0;
+      cell.textContent = stockMoney(cost);
+      subtotal += cost;
+    }
+    block.querySelector("[data-service-total]").textContent = stockMoney(subtotal);
+    total += subtotal;
+  }
+  page.querySelector("[data-visit-total]").textContent = stockMoney(total);
 }

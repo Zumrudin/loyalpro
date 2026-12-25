@@ -486,8 +486,8 @@ const saleClientById = (salonId, clientId) => db.oneOrNone(`SELECT id,
   FROM clients WHERE salon_id=$1 AND id=$2`, [salonId, clientId]);
 Object.assign(module.exports, { listDocumentPayments, paymentByStepId, salePaymentSummary, saleClientById });
 
-async function consumablesContext(salonId, recordId) {
-  let services, staffId, date;
+async function consumablesContext(salonId, recordId, q = db.query) {
+  let services, staffId, date, deleted = false, pending = false;
   if (recordId < 0) {
     let r;try { r = await require('../journal').detail(salonId, recordId); } catch(e) { if(e.status===404)return null;throw e; }
     services = r.services; staffId = r.staffId; date = r.date;
@@ -496,24 +496,72 @@ async function consumablesContext(salonId, recordId) {
       services = services.map(s=>({...s, yclients_id: local.find(l=>Number(l.id)===Number(s.id))?.economics_yc_id || local.find(l=>Number(l.id)===Number(s.id))?.yclients_id || 0}));
     }
   } else {
-    const r = await db.oneOrNone('SELECT raw_payload, services, staff, visit_date FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, recordId]);
+    const { rows: [r] } = await q(`SELECT raw_payload->'services' AS raw_services, services,
+        COALESCE(raw_payload->>'staff_id',raw_payload->'staff'->>'id',staff->>'id') AS staff_id,
+        visit_date, raw_payload->>'last_change_date' AS last_change_date, COALESCE(status='deleted',false) OR COALESCE(raw_payload->>'deleted','false') IN ('true','1') AS deleted
+      FROM records WHERE salon_id=$1 AND yclients_record_id=$2${q === db.query ? '' : ' FOR SHARE'}`, [salonId, recordId]);
     if (!r) return null;
-    services = r.raw_payload?.services || r.services || []; staffId = r.raw_payload?.staff_id ?? r.raw_payload?.staff?.id ?? r.staff?.id; date = r.visit_date;
+    services = Array.isArray(r.raw_services) ? r.raw_services : r.services;
+    const base = { id: recordId, services, staff_id: r.staff_id, last_change_date: r.last_change_date, deleted: r.deleted };
+    // Only the stock-relevant subset of journal changes is needed here.
+    const { rows: patches } = await q(`SELECT id, yclients_record_id, status, created_at, updated_at,
+      jsonb_build_object('kind','patch', 'localVisit',overlay->'localVisit', 'patch',
+        jsonb_strip_nulls(jsonb_build_object('services',overlay#>'{patch,services}',
+          'staff_id',overlay#>'{patch,staff_id}', 'deleted',overlay#>'{patch,deleted}',
+          'datetime',overlay#>'{patch,datetime}'))) AS overlay
+      FROM journal_outbox WHERE salon_id=$1 AND yclients_record_id=$2 AND overlay->>'kind'='patch'
+        AND overlay->'patch' ?| ARRAY['services','staff_id','deleted','datetime']
+        AND (status IN ('queued','running','failed') OR (status='done' AND updated_at>now()-interval '5 minutes'))
+      ORDER BY id`, [salonId, recordId]);
+    const { applyOverlay } = require('../journal/overlay');
+    const [record] = applyOverlay([base], patches);
+    services = record.services;
+    staffId = record.staff_id;
+    date = record.datetime || r.visit_date;
+    deleted = record.deleted;
+    // localVisit packages are committed locally. Legacy pending packages can still fail.
+    pending = patches.some((row) => row.status !== 'done' && !row.overlay.localVisit);
   }
-  const [goods, links, cards, overrides] = await Promise.all([listGoods(salonId),
-    db.any('SELECT * FROM service_tech_cards WHERE salon_id=$1', [salonId]),
-    db.any('SELECT id, items FROM tech_cards WHERE salon_id=$1', [salonId]),
-    db.any('SELECT good_id, unit_price FROM goods_price_overrides WHERE salon_id=$1', [salonId])]);
-  return { services, staffId, date, goods, links, cards, overrides };
+  const rows = async (sql, params = [salonId]) => (await q(sql, params)).rows;
+  const goods = await rows(`SELECT id, yclients_good_id, title, article, service_unit, unit_equals, stock_active, unit_actual_cost
+    FROM yclients_goods_catalog WHERE salon_id=$1 ORDER BY title,id`);
+  const links = await rows('SELECT service_yc_id, staff_yc_id, tech_card_id, source FROM service_tech_cards WHERE salon_id=$1');
+  const cards = await rows('SELECT id, title, items FROM tech_cards WHERE salon_id=$1');
+  const overrides = await rows('SELECT good_id, unit_price FROM goods_price_overrides WHERE salon_id=$1');
+  const states = await rows(`SELECT service_yc_id, applied_count, movement_revision FROM stock_consumable_service_state
+    WHERE salon_id=$1 AND record_id=$2`, [salonId, recordId]);
+  const storage = await rows(`SELECT s.id,s.title FROM stock_settings o JOIN stock_storages s
+    ON s.salon_id=o.salon_id AND s.id=o.default_service_storage_id AND s.is_active WHERE o.salon_id=$1`);
+  return { services: Array.isArray(services) ? services : [], staffId, date, deleted, pending, goods, links, cards, overrides, states,
+    defaultStorage: storage[0] ? { id: Number(storage[0].id), title: storage[0].title } : null };
 }
-async function recordConsumableMovements(salonId, recordId, q) {
-  const sql = `SELECT m.good_row_id, m.service_yc_id, m.storage_id, m.qty_base, m.cost, d.origin
+async function recordConsumableMovements(salonId, recordId, q = db.query) {
+  return (await q(`SELECT m.id, m.good_row_id, m.service_yc_id, m.storage_id, m.qty_base, m.cost, d.origin, s.title AS storage_title
     FROM stock_movements m JOIN stock_documents d ON d.id=m.document_id AND d.salon_id=m.salon_id
-    WHERE m.salon_id=$1 AND m.record_id=$2 AND d.kind='consumable' AND d.status='posted' AND m.deleted_at IS NULL`;
-  return q ? (await q(sql,[salonId,recordId])).rows : db.any(sql,[salonId,recordId]);
+    JOIN yclients_goods_catalog g ON g.id=m.good_row_id AND g.salon_id=m.salon_id
+    JOIN stock_storages s ON s.id=m.storage_id AND s.salon_id=m.salon_id
+    WHERE m.salon_id=$1 AND m.record_id=$2 AND d.kind='consumable' AND d.status='posted' AND m.deleted_at IS NULL
+    ORDER BY m.id`, [salonId,recordId])).rows;
+}
+async function latestConsumableReceipts(salonId, date, q = db.query) {
+  const { mskDay } = require('../economics/price');
+  return (await q(`SELECT DISTINCT ON (m.good_row_id) m.good_row_id, m.occurred_at AS create_date,
+      m.qty_base AS amount, m.cost, 2 AS operation_unit_type
+    FROM stock_movements m JOIN stock_documents d ON d.id=m.document_id AND d.salon_id=m.salon_id
+    WHERE m.salon_id=$1 AND d.kind='receipt' AND d.status='posted' AND m.deleted_at IS NULL
+      AND m.qty_base>0 AND ROUND(m.cost/NULLIF(m.qty_base,0),4)>0
+      AND ($2::date IS NULL OR m.occurred_at < (($2::date+1)::timestamp AT TIME ZONE 'Europe/Moscow'))
+    ORDER BY m.good_row_id, m.occurred_at DESC, m.id DESC`, [salonId,mskDay(date)])).rows;
+}
+async function saveConsumableState(q, salonId, recordId, serviceId, count, revision) {
+  await q(`INSERT INTO stock_consumable_service_state(salon_id, record_id, service_yc_id, applied_count, movement_revision)
+    VALUES ($1,$2,$3,$4,$5) ON CONFLICT (salon_id,record_id,service_yc_id) DO UPDATE SET
+    applied_count=EXCLUDED.applied_count, movement_revision=EXCLUDED.movement_revision`,
+  [salonId,recordId,serviceId,count,revision]);
 }
 const stockPriceReceipts = (salonId, good) => listReceipts(salonId, good.id);
-Object.assign(module.exports, { consumablesContext, recordConsumableMovements, stockPriceReceipts });
+Object.assign(module.exports, { consumablesContext, recordConsumableMovements, stockPriceReceipts,
+  latestConsumableReceipts, saveConsumableState });
 
 // Replay the current mirror, never a stale queued payload. Deleted rows must also drain.
 const pendingMirrorRows = salonId => db.any(`SELECT g.* FROM stock_ingest_pending p

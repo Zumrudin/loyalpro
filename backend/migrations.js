@@ -2357,6 +2357,7 @@ async function runMigrations(client) {
   // Локальные товары не имеют id YClients: ослабление ограничения, не разрушение.
   await client.query(`ALTER TABLE yclients_goods_catalog ALTER COLUMN yclients_good_id DROP NOT NULL`).catch(() => {});
   for (const ddl of STOCK_DDL) await client.query(ddl).catch(() => {});
+  await client.query(STOCK_CONSUMABLE_STATE_DDL);
   await client.query(FINANCE_REFUND_DDL);
   // Inline journal goods: additive tables only. Codes are globally unique by
   // normalized_code, while every read/write remains tenant scoped by salon_id.
@@ -2944,6 +2945,15 @@ const JOURNAL_HISTORY_INDEX_DDL = `
 CREATE INDEX IF NOT EXISTS idx_webhook_logs_record ON webhook_logs (salon_id, resource_id, created_at) WHERE event_type='record';
 `;
 // ── STOCK (склад, 2026-11-13): только аддитивно; выполняется в runMigrations после колонок каталога ──
+// Applied repetitions are metadata for editing. Quantities remain in stock_movements.
+const STOCK_CONSUMABLE_STATE_DDL = `CREATE TABLE IF NOT EXISTS stock_consumable_service_state (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  record_id BIGINT NOT NULL,
+  service_yc_id BIGINT NOT NULL,
+  applied_count NUMERIC NOT NULL CHECK (applied_count > 0),
+  movement_revision TEXT NOT NULL,
+  PRIMARY KEY (salon_id, record_id, service_yc_id)
+)`;
 const STOCK_DDL = [
   `CREATE TABLE IF NOT EXISTS stock_storages (
     id BIGSERIAL PRIMARY KEY, salon_id INT NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
@@ -3929,3 +3939,4 @@ CREATE INDEX IF NOT EXISTS finance_exchange_rows_document_idx
 `;
 module.exports.FINANCE_EXCHANGE_DDL = FINANCE_EXCHANGE_DDL;
 module.exports.STOCK_DDL = STOCK_DDL;
+module.exports.STOCK_CONSUMABLE_STATE_DDL = STOCK_CONSUMABLE_STATE_DDL;

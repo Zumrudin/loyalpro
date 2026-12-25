@@ -24,6 +24,7 @@ const TABLES = [
   'stock_settings',
   'goods_transactions',
   'finance_operations',
+  'finance_refunds',
   'finance_cashboxes',
   'finance_acquiring_snapshots',
   'finance_payment_defaults',
@@ -33,6 +34,10 @@ const TABLES = [
   'service_catalog',
   'journal_reference_cache',
   'journal_outbox',
+  'appointment_goods_sets',
+  'appointment_goods_codes',
+  'appointment_goods_lines',
+  'appointment_goods_requests',
 ];
 async function withEnvironment(fn) {
   const client = await pool.connect(),
@@ -64,6 +69,7 @@ async function withEnvironment(fn) {
       }
     }
     await q('SET LOCAL search_path TO pg_temp');
+    await q(require('../migrations').STOCK_CONSUMABLE_STATE_DDL.replace('CREATE TABLE', 'CREATE TEMP TABLE'));
     // New sale fields are exercised only in isolated TEMP tables, never public schema.
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_id UUID');
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_hash TEXT');
