@@ -43,6 +43,9 @@ function synthetic(row, o, sync) {
     }) : [],
     client: o.client ? { ...o.client } : {},
     comment: o.comment || '',
+    ...(o.custom_color !== undefined ? { custom_color: o.custom_color } : {}),
+    ...(o.record_labels !== undefined ? { record_labels: o.record_labels } : {}),
+    ...(o.resource_instance_ids !== undefined ? { resource_instance_ids: o.resource_instance_ids } : {}),
     attendance: o.attendance ?? 0,
     deleted: false,
     _sync: sync,
@@ -72,7 +75,7 @@ function applyOverlay(records, rows, now = Date.now()) {
       const p = o.patch || {}, next = { ...out[at] };
       if (p.client !== undefined) delete next._clientDisplayName;
       for (const f of ['datetime', 'staff_id', 'seance_length', 'attendance', 'services', 'comment', 'client',
-        'custom_color', 'record_labels', 'technical_break_duration', 'notify_client']) if (p[f] !== undefined) next[f] = p[f];
+        'custom_color', 'record_labels', 'resource_instance_ids', 'technical_break_duration', 'notify_client']) if (p[f] !== undefined) next[f] = p[f];
       if (p.cancel === true) next.attendance = -1;
       // Deleted locally: the day drops it (recordsForDay), the card shows «удалена (ждёт отправки)».
       // A FAILED delete keeps the record (it is alive in YClients) with its red failed card.

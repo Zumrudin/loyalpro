@@ -107,6 +107,11 @@ router.get('/slots', handle(req => {
       }
     }
   }
+  if (req.query.resourceInstanceIds !== undefined) {
+    const raw = req.query.resourceInstanceIds;
+    if (typeof raw !== 'string' || (raw && !/^\d+(,\d+)*$/.test(raw))) m.fail('Некорректный список аппаратов.');
+    draft.resourceInstanceIds = m.parseResourceInstanceIds(raw ? raw.split(',').map(Number) : []);
+  }
   return service.slots(req.user.salonId, draft);
 }));
 for (const action of ['create', 'move', 'cancel', 'confirm']) {

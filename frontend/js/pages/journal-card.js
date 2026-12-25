@@ -1,24 +1,241 @@
 // Журнал записи: карточка записи. Общая глобальная область с journal.js (префикс jr).
-// Card parity with YClients (12.11.2026). Colour palette: one constant.
-const JR_COLORS = ['#f4a0a0', '#ffad79', '#f7c76d', '#c5e384', '#9ee5d7', '#a8d8f0', '#b3bdfd', '#d7a6e8'];
+const JR_EXTRA_COLORS = [
+  ['#f4a0a0', 'Красный'], ['#ffad79', 'Оранжевый'], ['#f7c76d', 'Жёлтый'],
+  ['#c5e384', 'Зелёный'], ['#a8d8f0', 'Голубой'], ['#b3bdfd', 'Синий'], ['#d7a6e8', 'Фиолетовый'],
+];
+const JR_EXTRA_FIELDS = {
+  comment: 'Комментарий к записи',
+  resourceInstanceIds: 'Ресурсы',
+  labelIds: 'Категории записи',
+  customColor: 'Цвет записи',
+};
+const jrExtraPins = new Set(['comment']);
+
 function jrExtraFields(r) {
   const can = jrCanChange(r), reshape = jrCanReshape(r);
   const off = flag => (flag ? '' : ' disabled');
-  const labels = journal.data?.labels || [];
-  const chosen = new Set((r.labels || []).map(l => Number(l.id)));
   const pauseSec = Number(r.technicalBreak) || 0;
   const pause = Math.round(pauseSec / 60);
   const offGrid = pauseSec > 0 && !(pauseSec % 300 === 0 && pauseSec <= 3600);
-  const known = new Set(labels.map(l => Number(l.id)));
-  const orphans = (r.labels || []).map(l => Number(l.id)).filter(id => !known.has(id));
-  const customOut = JR_HEX.test(r.customColor || '') && !JR_COLORS.includes(r.customColor);
   return `<section class="jr-extra">
     <label class="jr-side-label">Длительность, мин<input id="jrDurationEdit" type="number" min="5" max="720" step="5" value="${jrEscape(r.duration)}"${off(reshape)}></label>
     <label class="jr-side-label">Технический перерыв<select id="jrBreakEdit"${off(can)}>${Array.from({ length: 13 }, (_, i) => i * 5).map(v => `<option value="${v}"${!offGrid && v === pause ? ' selected' : ''}>${v ? v + ' мин' : 'Нет'}</option>`).join('')}${offGrid ? `<option value="${pauseSec / 60}" selected>${jrEscape(Math.round(pauseSec / 6) / 10)} мин</option>` : ''}</select></label>
-    <div class="jr-side-label">Цвет записи<div class="jr-colors" role="group" aria-label="Цвет записи"><button type="button" class="jr-color jr-color-none${r.customColor ? '' : ' is-current'}" data-color="" title="Без цвета"${off(can)}>∅</button>${customOut ? `<button type="button" class="jr-color is-current" data-color="${r.customColor}" style="background:${r.customColor}" title="${r.customColor} (свой цвет)"${off(can)}></button>` : ''}${JR_COLORS.map(c => `<button type="button" class="jr-color${r.customColor === c ? ' is-current' : ''}" data-color="${c}" style="background:${c}" title="${c}"${off(can)}></button>`).join('')}</div></div>
-    <div class="jr-side-label">Метки${labels.length || orphans.length ? `<div class="jr-labels">${labels.map(l => `<label class="jr-label-choice"><input type="checkbox" data-label="${Number(l.id)}"${chosen.has(Number(l.id)) ? ' checked' : ''}${off(can)}><i class="jr-label-dot" style="background:${JR_HEX.test(l.color || '') ? l.color : '#999999'}"></i>${jrEscape(l.title)}</label>`).join('')}${orphans.map(id => `<label class="jr-label-choice"><input type="checkbox" data-label="${id}" checked disabled>№${id} (нет в справочнике)</label>`).join('')}</div>` : '<p class="jr-hint">Меток в салоне нет.</p>'}</div>
     <label class="jr-notify"><input type="checkbox" id="jrNoNotify"${r.notifyClient === false ? ' checked' : ''}${off(can)}> Не уведомлять клиента</label>
   </section>`;
+}
+
+function jrExtraValues(record) {
+  const ids = values => [...new Set(values.map(Number).filter(id => Number.isSafeInteger(id) && id > 0))];
+  const resourceIds = ids(record.resourceInstanceIds || []);
+  return {
+    resources: resourceIds.length ? resourceIds : [null],
+    labels: ids(record.labelIds || (record.labels || []).map(label => label.id)),
+    color: JR_HEX.test(record.customColor || '') ? record.customColor.toLowerCase() : null,
+  };
+}
+function jrExtraComment(id, record, canEdit) {
+  const creating = id === 'jrComment';
+  return `<textarea id="${id}" rows="${creating ? 3 : 4}" maxlength="1000" placeholder="${creating ? 'Добавить комментарий' : 'Комментарий не указан'}"${canEdit ? '' : ' readonly'}>${jrEscape(record.comment || '')}</textarea>`;
+}
+function jrExtraResourceChoices(values, canEdit, pinned) {
+  const resources = journal.data?.resources || [];
+  const selected = new Set(values.filter(Boolean));
+  const hasAvailable = resources.some(resource => !selected.has(Number(resource.id)));
+  return values.map((value, index) => {
+    const unknown = value && !resources.some(resource => Number(resource.id) === value);
+    return `<select data-jr-resource="${index}" aria-label="Ресурс ${index + 1}"${canEdit && (resources.length || value) ? '' : ' disabled'}>
+      <option value="">Не выбран</option>
+      ${unknown ? `<option value="${value}" selected>№${value} (нет в справочнике)</option>` : ''}
+      ${resources.map(resource => {
+        const id = Number(resource.id);
+        return `<option value="${id}"${id === value ? ' selected' : selected.has(id) ? ' disabled' : ''}>${jrEscape(resource.title)}</option>`;
+      }).join('')}
+    </select>`;
+  }).join('') + `<button type="button"${pinned ? '' : ' id="jrExtraResourceAdd"'} class="jr-extra-icon jr-extra-add" data-jr-resource-add aria-label="Добавить аппарат" title="Добавить аппарат"${canEdit && hasAvailable && !values.includes(null) ? '' : ' disabled'}>${jrIcon('plus')}</button>`;
+}
+function jrExtraLabelText(ids) {
+  const labels = journal.data?.labels || [];
+  return ids.map(id => labels.find(label => Number(label.id) === id)?.title || '№' + id).join(', ') || 'Не выбраны';
+}
+function jrExtraColorText(color) {
+  const title = JR_EXTRA_COLORS.find(([value]) => value === color)?.[1] || color || 'По умолчанию';
+  return `<i class="jr-extra-swatch"${color ? ` style="background:${color}"` : ''} aria-hidden="true"></i><span>${jrEscape(title)}</span>`;
+}
+function jrExtraControl(key, values, canEdit, pinned = false) {
+  if (key === 'resourceInstanceIds') {
+    return `<div${pinned ? '' : ' id="jrExtraResources"'} class="jr-extra-resources" data-jr-extra-resources>${jrExtraResourceChoices(values.resources, canEdit, pinned)}</div>`;
+  }
+  if (key === 'labelIds') {
+    const labels = journal.data?.labels || [];
+    const orphans = values.labels.filter(id => !labels.some(label => Number(label.id) === id));
+    const choices = labels.map(label => {
+      const id = Number(label.id);
+      return `<label class="jr-label-choice"><input type="checkbox" data-label="${id}"${values.labels.includes(id) ? ' checked' : ''}${canEdit ? '' : ' disabled'}><i class="jr-label-dot" style="background:${JR_HEX.test(label.color || '') ? label.color : '#999999'}"></i>${jrEscape(label.title)}</label>`;
+    }).concat(orphans.map(id => `<label class="jr-label-choice"><input type="checkbox" data-label="${id}" checked disabled>№${id} (нет в справочнике)</label>`));
+    return `<details${pinned ? '' : ' id="jrExtraLabels"'} class="jr-extra-dropdown" data-jr-extra-labels><summary aria-label="Категории записи"><span data-jr-extra-label-text>${jrEscape(jrExtraLabelText(values.labels))}</span>${jrIcon('chevron')}</summary>
+      <div class="jr-extra-options">${choices.join('') || '<span class="jr-hint">Нет категорий записи</span>'}</div></details>`;
+  }
+  const extraColor = values.color && !JR_EXTRA_COLORS.some(([color]) => color === values.color) ? [[values.color, values.color]] : [];
+  const colors = [['', 'По умолчанию'], ...JR_EXTRA_COLORS, ...extraColor];
+  return `<details${pinned ? '' : ' id="jrExtraColor"'} class="jr-extra-dropdown" data-jr-extra-color><summary aria-label="Цвет записи"><span data-jr-extra-color-text>${jrExtraColorText(values.color)}</span>${jrIcon('chevron')}</summary>
+    <div class="jr-extra-options">${colors.map(([color, title]) => `<button type="button" class="jr-extra-color-choice${(values.color || '') === color ? ' is-current' : ''}" data-color="${color}" aria-pressed="${(values.color || '') === color}"${canEdit ? '' : ' disabled'}><i class="jr-extra-swatch"${color ? ` style="background:${color}"` : ''} aria-hidden="true"></i>${title}</button>`).join('')}</div></details>
+    ${pinned ? '' : `<small id="jrExtraColorHint" class="jr-extra-hint"${values.color ? ' hidden' : ''}>Цвет задан по статусу записи</small>`}`;
+}
+function jrPinnedOptions(values, canEdit) {
+  return Object.entries(JR_EXTRA_FIELDS).filter(([key]) => key !== 'comment' && jrExtraPins.has(key))
+    .map(([key, title]) => `<div class="jr-side-label jr-extra-pinned-field"><span>${title}</span>${jrExtraControl(key, values, canEdit, true)}</div>`).join('');
+}
+function jrPinnedFields(record, canEdit, commentId) {
+  const pinned = jrExtraPins.has('comment');
+  const card = commentId === 'jrCommentEdit' && typeof jrBindMobileRecord === 'function';
+  return `<div id="jrPinnedFields"${jrExtraPins.size ? '' : ' hidden'}><h4 class="jr-pinned">${jrIcon('pin')}Закрепленные поля</h4>
+    ${card && canEdit ? `<button type="button" class="jr-card-mobile jr-card-link" id="jrMobileComment" aria-controls="${commentId}"${!pinned || record.comment ? ' hidden' : ''}>${jrIcon('plus')} Добавить комментарий к записи</button>` : ''}
+    <label class="jr-side-label${card ? ' jr-card-comment' + (!record.comment ? ' is-empty' : '') : ''}"${pinned ? '' : ' hidden'}>${JR_EXTRA_FIELDS.comment}${jrExtraComment(commentId, record, canEdit)}</label>
+    <div id="jrPinnedOptions">${jrPinnedOptions(jrExtraValues(record), canEdit)}</div></div>`;
+}
+function jrExtraPanel(record, canEdit) {
+  const values = jrExtraValues(record);
+  return `<section id="jrExtraPanel" class="jr-extra-panel" aria-labelledby="jrExtraTitle" hidden>
+    <header class="jr-extra-header"><h3 id="jrExtraTitle">Расширенные поля</h3><button type="button" id="jrExtraClose" class="btn btn-sec">Закрыть</button></header>
+    <div class="jr-extra-fields">${Object.entries(JR_EXTRA_FIELDS).map(([key, title]) => `<div class="jr-extra-field">
+      ${key === 'comment' ? `<label class="jr-extra-label" for="jrExtraComment">${title}</label>` : `<span class="jr-extra-label">${title}</span>`}
+      <div class="jr-extra-input">${key === 'comment' ? jrExtraComment('jrExtraComment', record, canEdit) : jrExtraControl(key, values, canEdit)}</div>
+      <button type="button" class="jr-extra-icon jr-extra-pin" data-jr-extra-pin="${key}" aria-label="Закрепить поле «${title}»" aria-pressed="${jrExtraPins.has(key)}" title="Закрепить поле «${title}»">${jrIcon('pin')}</button>
+    </div>`).join('')}</div></section>`;
+}
+function jrBindExtraPanel(record, { canEdit, commentId, onEdit }) {
+  const panel = jrEl('jrExtraPanel'), main = jrEl('jrExtraMain');
+  const openButton = jrEl('jrExtraOpen'), closeButton = jrEl('jrExtraClose');
+  const pinned = jrEl('jrPinnedFields'), pinnedOptions = jrEl('jrPinnedOptions');
+  const sideComment = jrEl(commentId), extraComment = jrEl('jrExtraComment');
+  if (!panel || !main || !openButton || !closeButton || !pinned || !pinnedOptions || !sideComment || !extraComment) return;
+  const roots = [panel, pinned];
+  const values = jrExtraValues(record);
+  const modalBody = jrEl('jrModalBody'), column = main.parentElement;
+  let mainScroll = 0, bodyScroll = 0;
+  const setOpen = open => {
+    if (open) {
+      mainScroll = column?.scrollTop || 0;
+      bodyScroll = modalBody.scrollTop;
+    }
+    main.hidden = open;
+    panel.hidden = !open;
+    openButton.setAttribute?.('aria-expanded', String(open));
+    if (open) {
+      if (column) column.scrollTop = 0;
+      closeButton.focus?.();
+    } else {
+      for (const dropdown of panel.querySelectorAll('details[open]')) dropdown.open = false;
+      openButton.focus?.({ preventScroll: true });
+      if (column) column.scrollTop = mainScroll;
+      modalBody.scrollTop = bodyScroll;
+    }
+  };
+  openButton.onclick = () => setOpen(panel.hidden);
+  closeButton.onclick = () => setOpen(false);
+
+  const mobileComment = jrEl('jrMobileComment');
+  const commentLabel = sideComment.closest?.('label');
+  const bindComment = (source, target) => {
+    source.oninput = () => {
+      target.value = source.value;
+      if (source === extraComment) {
+        commentLabel?.classList.toggle('is-empty', !source.value);
+        if (mobileComment) mobileComment.hidden = !jrExtraPins.has('comment') || !!source.value;
+      }
+      onEdit('comment', source.value);
+    };
+  };
+  if (canEdit) {
+    bindComment(sideComment, extraComment);
+    bindComment(extraComment, sideComment);
+  }
+  for (const button of panel.querySelectorAll('[data-jr-extra-pin]')) {
+    button.onclick = () => {
+      const key = button.dataset.jrExtraPin;
+      const active = !jrExtraPins.has(key);
+      if (active) jrExtraPins.add(key);
+      else jrExtraPins.delete(key);
+      button.setAttribute('aria-pressed', String(active));
+      pinned.hidden = !jrExtraPins.size;
+      if (key === 'comment') {
+        if (commentLabel) commentLabel.hidden = !active;
+        if (mobileComment) mobileComment.hidden = !active || !commentLabel?.classList.contains('is-empty');
+      } else {
+        pinnedOptions.innerHTML = jrPinnedOptions(values, canEdit);
+      }
+    };
+  }
+
+  const all = selector => roots.flatMap(root => Array.from(root.querySelectorAll(selector)));
+  main.closest?.('.jr-booking-layout')?.addEventListener('click', event => {
+    all('details[open]').forEach(dropdown => {
+      if (!dropdown.contains(event.target)) dropdown.open = false;
+    });
+  });
+  const colorHint = jrEl('jrExtraColorHint');
+  const refreshResources = (group, focusIndex) => {
+    for (const node of all('[data-jr-extra-resources]')) {
+      node.innerHTML = jrExtraResourceChoices(values.resources, canEdit, pinned.contains(node));
+    }
+    group.querySelector(`[data-jr-resource="${focusIndex}"]`)?.focus();
+  };
+  for (const root of roots) {
+    root.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      const dropdown = event.target.closest('details[open]');
+      if (!dropdown && (root !== panel || panel.hidden)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (dropdown) {
+        dropdown.open = false;
+        dropdown.querySelector('summary')?.focus();
+      } else {
+        setOpen(false);
+      }
+    });
+    if (!canEdit) continue;
+    root.addEventListener('change', event => {
+      const { jrResource, label } = event.target.dataset;
+      if (jrResource !== undefined) {
+        const index = Number(jrResource), id = Number(event.target.value) || null;
+        if (id && values.resources.includes(id) && values.resources[index] !== id) return;
+        if (!id && values.resources.length > 1) values.resources.splice(index, 1);
+        else values.resources[index] = id;
+        onEdit('resourceInstanceIds', values.resources.filter(Boolean));
+        refreshResources(event.target.closest('[data-jr-extra-resources]'), Math.min(index, values.resources.length - 1));
+      }
+      if (label !== undefined) {
+        const id = Number(label);
+        values.labels = event.target.checked ? [...values.labels, id] : values.labels.filter(value => value !== id);
+        onEdit('labelIds', values.labels);
+        all('[data-label]').forEach(box => { box.checked = values.labels.includes(Number(box.dataset.label)); });
+        all('[data-jr-extra-label-text]').forEach(text => { text.textContent = jrExtraLabelText(values.labels); });
+      }
+    });
+    root.addEventListener('click', event => {
+      const add = event.target.closest('[data-jr-resource-add]');
+      if (add && !add.disabled) {
+        values.resources.push(null);
+        refreshResources(add.closest('[data-jr-extra-resources]'), values.resources.length - 1);
+      }
+      const choice = event.target.closest('[data-color]');
+      if (choice && !choice.disabled) {
+        values.color = choice.dataset.color || null;
+        onEdit('customColor', values.color);
+        if (colorHint) colorHint.hidden = !!values.color;
+        all('[data-color]').forEach(button => {
+          const current = button.dataset.color === (values.color || '');
+          button.classList.toggle('is-current', current);
+          button.setAttribute('aria-pressed', String(current));
+        });
+        all('[data-jr-extra-color-text]').forEach(text => { text.innerHTML = jrExtraColorText(values.color); });
+        const dropdown = choice.closest('details');
+        dropdown.open = false;
+        dropdown.querySelector('summary')?.focus();
+      }
+    });
+  }
 }
 // One field of the card's session edit; enables «Сохранить изменения».
 function jrCardEdit(key, value) {
@@ -79,7 +296,8 @@ function jrPhonePretty(digits) {
 }
 // A tile of the left/right grids: live (own id) or a disabled placeholder.
 function jrTile(title, icon, id = null, extra = '') {
-  return id ? `<button type="button" class="jr-tool-live jr-placeholder${extra}" id="${id}">${jrIcon(icon)}<span>${title}</span></button>` : jrStub(title, icon);
+  const controls = id === 'jrExtraOpen' ? ' aria-controls="jrExtraPanel" aria-expanded="false"' : '';
+  return id ? `<button type="button" class="jr-tool-live jr-placeholder${extra}" id="${id}"${controls}>${jrIcon(icon)}<span>${title}</span></button>` : jrStub(title, icon);
 }
 function jrTools(record, card = false) {
   // Negative IDs are locally queued records.  They already have a LoyalPro
@@ -266,11 +484,10 @@ function jrAppointmentCard(record) {
   const canCompose = canChange && jrAppointmentAllows('editComposition', record);
   const canEditLine = canCompose || canChange && (jrAppointmentAllows('editPrice', record) || jrAppointmentAllows('editDiscount', record));
   return `${jrSyncAlert(record)}<div class="jr-booking-layout"><aside class="jr-booking-side"><div class="jr-visit-summary"><div class="jr-staff-identity">${avatar}<div><strong>${jrEscape(staffName)}</strong><small>${jrEscape(staff?.specialization||"Специалист")}</small></div></div><div class="jr-visit-date"><span class="jr-date-icon">${jrIcon("calendar")}</span><div><strong>${jrEscape(day)}</strong><small>${jrEscape(jrTimeRange(record))}</small></div></div>
-      <div class="jr-move-row">${canEdit?`<button type="button" class="btn btn-sec jr-move-btn" id="jrMove">${jrIcon("move")}Перенести запись</button>`:`<button type="button" class="btn btn-sec jr-move-btn" disabled title="${jrEscape(editNote)}">${jrIcon("move")}Перенести запись</button>`}<button type="button" class="btn btn-sec jr-pencil" id="jrExtraToggle" title="Длительность, перерыв, цвет, метки" aria-label="Длительность, перерыв, цвет, метки" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon("pencil")}</button></div></div>
+      <div class="jr-move-row">${canEdit?`<button type="button" class="btn btn-sec jr-move-btn" id="jrMove">${jrIcon("move")}Перенести запись</button>`:`<button type="button" class="btn btn-sec jr-move-btn" disabled title="${jrEscape(editNote)}">${jrIcon("move")}Перенести запись</button>`}<button type="button" class="btn btn-sec jr-pencil" id="jrExtraToggle" title="Длительность, перерыв, уведомления" aria-label="Длительность, перерыв, уведомления" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon("pencil")}</button></div></div>
     <div id="jrExtraBox" class="jr-extra-box" hidden>${jrExtraFields(record)}</div>
-    <h4 class="jr-pinned">${jrIcon("pin")}Закрепленные поля</h4>
-    <label class="jr-side-label">Комментарий к записи<textarea id="jrCommentEdit" rows="4" maxlength="1000" placeholder="Комментарий не указан"${canChange?"":" readonly"}>${jrEscape(record.comment||"")}</textarea></label>${jrTools(record,true)}</aside>
-    <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canEditLine)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-catalog"><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canEditLine?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+(canCompose ? jrServicePicker(record) : ''):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div></div>${jrPaymentPanel(record,true)}</section>${jrClientPanel(record,false,true)}</div>
+    ${jrPinnedFields(record, canChange, 'jrCommentEdit')}${jrTools(record,true)}</aside>
+    <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canEditLine)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-catalog"><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canEditLine?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+(canCompose ? jrServicePicker(record) : ''):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div></div>${jrPaymentPanel(record,true)}</div>${jrExtraPanel(record, canChange)}</section>${jrClientPanel(record,false,true)}</div>
     <footer class="jr-booking-footer">${canEdit?'<button type="button" class="btn btn-sec" id="jrCancel">Отменить запись</button>':""}${jrCanReshape(record)||jrCanDeleteUnsent(record)?'<button type="button" class="btn btn-sec" id="jrDelete">Удалить запись</button>':""}${canChange?'<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>Сохранить запись</button>':jrStub("Сохранить запись","check","jr-stub-inline")}</footer>`;
 }
 
@@ -325,12 +542,12 @@ function jrRenderRecord(r) {
       extraToggle.classList?.toggle('is-current', !extraBox.hidden);
     };
     if (extraBox && extraToggle) extraToggle.onclick = toggleExtra;
-    if (extraBox && jrEl('jrExtraOpen')) jrEl('jrExtraOpen').onclick = toggleExtra;
     if (r.sync?.status === 'failed') {
       if (r.sync.errorCode !== 'uncertain') jrEl('jrSyncRetry').onclick = () => jrSyncAction(r.sync.outboxId, 'retry');
       if (r.sync.errorCode !== 'uncertain') jrEl('jrSyncDismiss').onclick = () => jrSyncAction(r.sync.outboxId, 'dismiss');
     }
     if (jrCanChange(r)) jrBindRecordEdit(r);
+    jrBindExtraPanel(r, { canEdit: jrCanChange(r), commentId: 'jrCommentEdit', onEdit: jrCardEdit });
     if (canEdit) {
       jrEl('jrMove').onclick = () => jrForm(r, { carry: journal.session?.edit ? { edit: journal.session.edit, servicesVersion: journal.session.servicesVersion } : null });
 
@@ -485,8 +702,6 @@ function jrBindRecordEdit(record) {
   });
   jrEl('jrSaveChanges').onclick = () => jrSave(jrSessionBody());
   // Parity fields (12.11.2026): each goes into the same session edit.
-  const comment = jrEl('jrCommentEdit');
-  if (comment) comment.oninput = () => jrCardEdit('comment', comment.value);
   const duration = jrEl('jrDurationEdit');
   if (duration && !duration.disabled) duration.onchange = () => {
     const n = Number(duration.value);
@@ -498,14 +713,6 @@ function jrBindRecordEdit(record) {
   if (pause) pause.onchange = () => jrCardEdit('technicalBreak', Number(pause.value) * 60);
   const noNotify = jrEl('jrNoNotify');
   if (noNotify) noNotify.onchange = () => jrCardEdit('notifyClient', !noNotify.checked);
-  const body = jrEl('jrModalBody');
-  body.querySelectorAll('[data-color]').forEach(b => { b.onclick = () => {
-    jrCardEdit('customColor', b.dataset.color || null);
-    body.querySelectorAll('[data-color]').forEach(x => x.classList?.toggle('is-current', x === b));
-  }; });
-  body.querySelectorAll('[data-label]').forEach(box => { box.onchange = () => {
-    jrCardEdit('labelIds', Array.from(body.querySelectorAll('[data-label]')).filter(x => x.checked).map(x => Number(x.dataset.label)));
-  }; });
   const pickClient = client => {
     const name = String(client?.name || '').trim();
     let digits = String(client?.phone || '').replace(/\D/g, '');

@@ -693,3 +693,18 @@ test('existing phone under a manually entered name cannot validate or queue a cr
   expect(state.inserted).toHaveLength(0);
   expect(index.availability).not.toHaveBeenCalled();
 });
+
+test('new visit preserves extra fields through local overlay and validates the salon labels', async () => {
+  const local = { kind: 'local', labels: async () => [{ id: 8 }] };
+  sources.forSalon.mockResolvedValueOnce(local).mockResolvedValueOnce(local);
+  const create = { ...CREATE, customColor: '#123abc', labelIds: [8], resourceInstanceIds: [35] };
+  const result = await s.validate(3, parse({ create }));
+  expect(index.availability).toHaveBeenCalledWith(state.salon, expect.objectContaining({ resourceInstanceIds: [35] }), null, local, undefined);
+  const [record] = require('./services/journal/overlay').applyOverlay([], [{ id: 4, status: 'queued', overlay: result.overlay }]);
+  expect(require('./services/journal/model').normalizeRecord(record)).toMatchObject({
+    customColor: '#123abc', labels: [{ id: 8 }], resourceInstanceIds: [35],
+  });
+  expect(result.audit.events[0].changes.map(c => c.field)).toEqual(expect.arrayContaining(['color', 'labels', 'resources']));
+  await expect(s.validate(3, parse({ create: { ...create, labelIds: [99] } }))).rejects.toMatchObject({ status: 409 });
+  expect(() => parse({ create: { ...create, resourceInstanceIds: [false] } })).toThrow();
+});

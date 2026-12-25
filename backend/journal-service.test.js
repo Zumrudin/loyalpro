@@ -403,16 +403,17 @@ describe('parity fields (12.11.2026)', () => {
     await service.mutate(3, 4, { ...d, operationId: '32345678-1234-4123-8123-123456789012' }, { apiId: 'evil; DROP' });
     expect(yc.write.mock.calls[0][2]).not.toHaveProperty('api_id');
   });
-  test('day carries the salon label list, normalised', async () => {
-    const base = yc.list.getMockImplementation();
-    yc.list.mockImplementation(async (s, path) => path === '/labels/30' ? [{ id: 3, title: 'VIP', color: 'FF0000' }] : base(s, path));
-    const out = await service.day(3, '2030-04-01');
-    expect(out.labels).toEqual([{ id: 3, title: 'VIP', color: '#ff0000' }]);
-  });
-  test('day survives a labels failure with an empty list', async () => {
-    const base = yc.list.getMockImplementation();
-    yc.list.mockImplementation(async (s, path) => { if (path === '/labels/30') throw new Error('boom'); return base(s, path); });
-    expect((await service.day(3, '2030-04-01')).labels).toEqual([]);
+  test('even live calendars read appointment categories locally for the authenticated salon', async () => {
+    const cache = require('./services/journal/reference-cache');
+    const read = jest.spyOn(cache, 'getReference').mockResolvedValue([{ id: 3, title: 'VIP', color: 'FF0000' }]);
+    try {
+      const out = await service.day(3, '2030-04-01');
+      expect(out.labels).toEqual([{ id: 3, title: 'VIP', color: '#ff0000' }]);
+      expect(read).toHaveBeenCalledWith(3, 'labels');
+      expect(yc.list.mock.calls.some(([, path]) => path.includes('/labels/'))).toBe(false);
+      read.mockRejectedValueOnce(new Error('unavailable'));
+      expect((await service.day(3, '2030-04-01')).labels).toEqual([]);
+    } finally { read.mockRestore(); }
   });
   test('availability: explicit duration and the record technical break', async () => {
     const salon = { id: 3, yclients_company_id: 30 };
