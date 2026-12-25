@@ -12,27 +12,25 @@ const salon = { id: 1, yclients_company_id: 77 };
 beforeEach(() => { jest.resetAllMocks(); db.query.mockResolvedValue({ rows: [] }); });
 
 describe('refreshReference', () => {
-  test('writes 5 kinds; failure of one does not stop others', async () => {
+  test('writes 4 kinds; failure of one does not stop others', async () => {
     yc.list.mockImplementation(async (s, path) => {
       if (path === '/resources/77') throw new Error('boom');
       return [{ id: 1 }];
     });
     const r = await rc.refreshReference(salon);
-    expect(yc.list.mock.calls.map(c => c[1])).toEqual(['/staff/77', '/company/77/services/', '/resources/77', '/accounts/77', '/labels/77/2']);
-    expect(r).toEqual({ ok: ['staff', 'services', 'accounts', 'labels'], failed: ['resources'] });
+    expect(yc.list.mock.calls.map(c => c[1])).toEqual(['/staff/77', '/company/77/services/', '/resources/77', '/accounts/77']);
+    expect(r).toEqual({ ok: ['staff', 'services', 'accounts'], failed: ['resources'] });
     const kinds = db.query.mock.calls.map(c => c[1][1]);
-    expect(kinds).toEqual(['staff', 'services', 'accounts', 'labels']);
+    expect(kinds).toEqual(['staff', 'services', 'accounts']);
     expect(db.query.mock.calls[0][1][2]).toBe(JSON.stringify([{ id: 1 }]));
   });
 });
 
-test('cache includes only active appointment categories for this location', async () => {
-  const active = { id: 8, salon_id: '77', entity: '2', deleted: '0', title: 'Тест', color: 'abcdef' };
-  yc.list.mockImplementation(async (_, path) => path === '/labels/77/2' ? [
-    active, { ...active, id: 9, deleted: '1' }, { ...active, id: 10, entity: '1' }, { ...active, id: 11, salon_id: 78 },
-  ] : []);
+test('warm-up and scheduled refresh never fetch or overwrite local appointment categories', async () => {
+  yc.list.mockResolvedValue([]);
   await rc.refreshReference(salon);
-  expect(db.query).toHaveBeenCalledWith(expect.any(String), [salon.id, 'labels', JSON.stringify([active])]);
+  expect(yc.list.mock.calls.some(([, path]) => path.includes('/labels/'))).toBe(false);
+  expect(db.query.mock.calls.some(([, args]) => args[1] === 'labels')).toBe(false);
 });
 
 describe('refreshSchedules', () => {

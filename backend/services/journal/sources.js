@@ -28,6 +28,10 @@ function withClientDisplayName(row) {
   return { ...row.raw_payload, _clientDisplayName: row.client_display_name || null };
 }
 
+async function localLabels(salonId) {
+  return (await reference.getReference(salonId, 'labels')) || [];
+}
+
 function live(salon) {
   const cid = salon.yclients_company_id;
   return {
@@ -36,7 +40,7 @@ function live(salon) {
     services: () => yc.list(salon, `/company/${cid}/services/`),
     resources: () => yc.list(salon, `/resources/${cid}`),
     accounts: () => yc.list(salon, `/accounts/${cid}`),
-    labels: () => reference.recordLabels(salon),
+    labels: () => localLabels(salon.id),
     schedule: (staffId, date) => yc.list(salon, `/schedule/${cid}/${staffId}/${date}/${date}`),
     records: (from, to) => yc.records(salon, from, to),
   };
@@ -59,7 +63,7 @@ function local(salon) {
     kind: 'local',
     staff: ref('staff'), services: ref('services'), resources: ref('resources'), accounts: ref('accounts'),
     // Labels are decoration: a cold cache is an empty list, not an error.
-    labels: async () => (await reference.getReference(salon.id, 'labels')) || [],
+    labels: () => localLabels(salon.id),
     // Cache plus local full-day overlays (a miss without an overlay is null,
     // never a YClients call): for scans over many masters/days.
     async cachedSchedule(staffId, date) {

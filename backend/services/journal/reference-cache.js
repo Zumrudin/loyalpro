@@ -5,14 +5,13 @@ const yc = require('./yclients');
 const { isAdministrator } = require('./model');
 const logger = require('../../logger').createLogger('JournalReference');
 
-const KINDS = ['staff', 'services', 'resources', 'accounts', 'labels'];
+// Appointment labels are a local salon directory. Never overwrite them on warm-up or cron.
+const KINDS = ['staff', 'services', 'resources', 'accounts'];
 const PATHS = {
   staff: cid => `/staff/${cid}`,
   services: cid => `/company/${cid}/services/`,
   resources: cid => `/resources/${cid}`,
   accounts: cid => `/accounts/${cid}`,
-  // Record labels (colour + title) of the salon; refreshed with the rest every 30 min.
-  labels: cid => `/labels/${cid}/2`,
 };
 const UPSERT_REF = `INSERT INTO journal_reference_cache(salon_id,kind,payload,fetched_at) VALUES($1,$2,$3,NOW())
   ON CONFLICT (salon_id,kind) DO UPDATE SET payload=EXCLUDED.payload, fetched_at=NOW()`;
@@ -24,21 +23,12 @@ async function getReference(salonId, kind) {
   return row ? row.payload : null;
 }
 
-// YClients entity 2 is appointment categories. The unqualified endpoint
-// returns general labels, which may be empty even in a busy journal.
-async function recordLabels(salon) {
-  const cid = salon.yclients_company_id;
-  const rows = await yc.list(salon, PATHS.labels(cid));
-  return rows.filter(row => row && (row.salon_id == null || Number(row.salon_id) === Number(cid))
-    && (row.entity == null || Number(row.entity) === 2) && !Number(row.deleted));
-}
-
 async function refreshReference(salon) {
   const cid = salon.yclients_company_id;
   const ok = [], failed = [];
   for (const kind of KINDS) {
     try {
-      const value = kind === 'labels' ? await recordLabels(salon) : await yc.list(salon, PATHS[kind](cid));
+      const value = await yc.list(salon, PATHS[kind](cid));
       await db.query(UPSERT_REF, [salon.id, kind, JSON.stringify(value)]);
       ok.push(kind);
     } catch (e) {
@@ -105,4 +95,4 @@ async function learnBonusPercent(salonId, sale) {
   }
 }
 
-module.exports = { KINDS, recordLabels, refreshReference, refreshSchedules, getReference, getSchedule, storeSchedule, getBonusPercent, learnBonusPercent };
+module.exports = { KINDS, refreshReference, refreshSchedules, getReference, getSchedule, storeSchedule, getBonusPercent, learnBonusPercent };
