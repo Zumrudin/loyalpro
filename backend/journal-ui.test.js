@@ -251,6 +251,19 @@ test('late client search response cannot overwrite newer search or a closed moda
   resolve({ok:true,json:async()=>({clients:[{name:'STALE'}]})});await closed;
   expect(h.get('jrClientResults').innerHTML).toBe('CLOSED');
 });
+test('create form offers five previous clients independently of search and handles load failure', async () => {
+  const h = harness();
+  expect(h.context.jrCreateClientPanel()).toContain('Предыдущие клиенты');
+  const clients = Array.from({length: 6}, (_, i) => ({name: 'Fixture ' + i}));
+  h.context.fetch.mockResolvedValueOnce({ok: true, json: async () => ({clients})});
+  await h.context.jrLoadPreviousClients();
+  const panel = h.get('jrPreviousClients');
+  expect(panel.innerHTML).toContain('Fixture 4');
+  expect(panel.innerHTML).not.toContain('Fixture 5');
+  h.context.fetch.mockResolvedValueOnce({ok: false});
+  await h.context.jrLoadPreviousClients();
+  expect(panel.textContent).toContain('Не удалось загрузить');
+});
 test('client search escapes untrusted data and handles API failure without patient output', async () => {
   const h=harness();
   h.context.fetch.mockResolvedValueOnce({ok:true,json:async()=>({clients:[{name:'<script>bad()</script>',phone:'<img>'}]})});

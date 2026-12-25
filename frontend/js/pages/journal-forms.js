@@ -118,7 +118,22 @@ function jrCreateClientPanel() {
     <label id="jrCreateEmailField">Email<input id="jrEmail" type="email" readonly placeholder="Из карточки выбранного клиента"><small>Редактирование — в разделе «Клиенты»</small></label>
     </div><label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя <small>Скоро</small></label>
 
-    <div id="jrClientSummary" class="jr-hint"></div></aside><div id="jrDraftClientCard" hidden></div>`;
+    <div id="jrClientSummary" class="jr-hint"></div>
+    ${jrCanSearchClients() ? '<section aria-labelledby="jrPreviousTitle"><h3 id="jrPreviousTitle">Предыдущие клиенты</h3><div id="jrPreviousClients" aria-live="polite">Загрузка…</div></section>' : ''}</aside><div id="jrDraftClientCard" hidden></div>`;
+}
+function jrRenderClientChoices(container, clients, onPick, emptyText) {
+  container.innerHTML = clients.length ? clients.map((c,i) => `<button type="button" class="jr-client-result" data-client-index="${i}"><span>${jrEscape(c.name || 'Без имени')}</span><small>${jrEscape(c.phone || 'Нет телефона')}</small></button>`).join('') : '<p class="jr-hint">' + emptyText + '</p>';
+  container.querySelectorAll('[data-client-index]').forEach(button => { button.onclick = () => onPick(clients[Number(button.dataset.clientIndex)]); });
+}
+async function jrLoadPreviousClients() {
+  const container = jrEl('jrPreviousClients');
+  if (!container || !jrCanSearchClients() || !jrCanEditJournal()) return;
+  try {
+    const { clients } = await jrApi('clients/search?search=');
+    jrRenderClientChoices(container, clients.slice(0, 5), jrSelectClient, 'Предыдущих клиентов пока нет.');
+  } catch (_) {
+    container.textContent = 'Не удалось загрузить предыдущих клиентов.';
+  }
 }
 async function jrLoadClients(query = '', onPick = jrSelectClient) {
   if (!jrCanEditJournal()) return false;
@@ -134,8 +149,7 @@ async function jrLoadClients(query = '', onPick = jrSelectClient) {
     if (modal !== journal.modalRequest || request !== journal.clientRequest) return;
     journal.clientResults = result.clients || [];
     jrEl('jrClientsTitle').textContent = query ? 'Найденные клиенты' : 'Последние клиенты';
-    jrEl('jrClientResults').innerHTML = journal.clientResults.length ? journal.clientResults.map((c,i) => `<button type="button" class="jr-client-result" data-client-index="${i}"><span>${jrEscape(c.name || 'Без имени')}</span><small>${jrEscape(c.phone || 'Нет телефона')}</small></button>`).join('') : '<p class="jr-hint">Клиенты не найдены. Заполните данные нового клиента.</p>';
-    jrEl('jrClientResults').querySelectorAll('[data-client-index]').forEach(button => { button.onclick = () => onPick(journal.clientResults[Number(button.dataset.clientIndex)]); });
+    jrRenderClientChoices(jrEl('jrClientResults'), journal.clientResults, onPick, 'Клиенты не найдены. Заполните данные нового клиента.');
   } catch (_) {
     if (modal === journal.modalRequest && request === journal.clientRequest) jrEl('jrClientResults').textContent = 'Не удалось загрузить клиентов. Повторите поиск.';
   }
@@ -391,6 +405,7 @@ function jrForm(record, preset = {}) {
       if (jrEl('jrServices').selectedOptions.length) jrFindSlots();
     };
     const search = jrEl('jrClientSearch');
+    jrLoadPreviousClients();
     const lookup = jrEl('jrClientLookup');
     const popup = jrEl('jrLookupPopup');
     search.onfocus = search.oninput = () => {
