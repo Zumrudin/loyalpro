@@ -46,19 +46,26 @@ const weekStart = date => {
   const dow = new Date(date + 'T12:00:00Z').getUTCDay();
   return shiftDate(date, -((dow + 6) % 7));
 };
+async function resourceChoices(src) {
+  try { return m.normalizeResources(await src.resources?.()); }
+  catch (e) {
+    if (e.code === 'cache_cold') return [];
+    throw e;
+  }
+}
 async function day(salonId, date, src) {
   const salon = await salonFor(salonId);
   if (!src) src = await sources.forSalon(salon);
-  const [staffSource, local, records, labels] = await Promise.all([src.staff(), localCatalog.forJournal(salonId),
+  const [staffSource, local, records, labels, resources] = await Promise.all([src.staff(), localCatalog.forJournal(salonId),
     src.records(shiftDate(date, -1), shiftDate(date, 1)),
-    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : []]);
+    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : [], resourceChoices(src)]);
   const data = { staff: staffSource.filter(s => !s.fired && !m.isAdministrator(s)) };
   const staff = await staffForDate(src, data.staff, date);
   return {
     date, fetchedAt: new Date().toISOString(),
     staff,
     services: local.services, categories: local.categories, serviceSource: 'internal',
-    labels: m.normalizeLabels(labels),
+    labels: m.normalizeLabels(labels), resources,
     records: m.recordsForDay(records, date),
     freshness: await mirror.freshness(salonId),
     unsent: await require('./dispatch').summary(salonId).catch(() => null),
@@ -72,8 +79,8 @@ async function week(salonId, date, staffId, src) {
   if (!src) src = await sources.forSalon(salon);
   const from = weekStart(date);
   const dates = Array.from({ length: 7 }, (_, i) => shiftDate(from, i));
-  const [staffSource, records, labels] = await Promise.all([src.staff(), src.records(shiftDate(from, -1), shiftDate(from, 7)),
-    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : []]);
+  const [staffSource, records, labels, resources] = await Promise.all([src.staff(), src.records(shiftDate(from, -1), shiftDate(from, 7)),
+    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : [], resourceChoices(src)]);
   const list = staffSource.filter(s => !s.fired && !m.isAdministrator(s));
   const allStaff = list.map(s => ({ id: Number(s.id), name: String(s.name || 'Сотрудник') }));
   let chosen = staffId ? list.find(s => Number(s.id) === Number(staffId)) : null;
@@ -93,7 +100,7 @@ async function week(salonId, date, staffId, src) {
     }
   }
   chosen = chosen || list[0] || null;
-  const base = { from, to: dates[6], allStaff, labels: m.normalizeLabels(labels), fetchedAt: new Date().toISOString(),
+  const base = { from, to: dates[6], allStaff, labels: m.normalizeLabels(labels), resources, fetchedAt: new Date().toISOString(),
     freshness: await mirror.freshness(salonId), source: src.kind };
   if (!chosen) return { ...base, staff: null, days: dates.map(d => ({ date: d, working: false, workRanges: [], records: [] })) };
   const id = Number(chosen.id);
@@ -217,18 +224,19 @@ async function availability(salon, draft, record, src = sources.live(salon), app
     : record ? record.technical_break_duration : 0) / 60;
   if (!(duration > 0 && duration <= 1440)) m.fail('Некорректная длительность записи.', 409);
   const resourceIds = [...new Set(selected.flatMap(s => (s.resources || []).map(String)))];
-  const [schedule, records, resources] = await Promise.all([
+  const assignedIds = draft.resourceInstanceIds ?? m.recordResourceIds(record || {});
+  const [schedule, rawRecords, resources] = await Promise.all([
     src.schedule(draft.staffId, draft.date),
     src.records(shiftDate(draft.date, -1), shiftDate(draft.date, 1)),
-    resourceIds.length ? src.resources() : Promise.resolve([]),
+    resourceIds.length || assignedIds.length ? src.resources() : [],
   ]);
-  for (const r of records) r._journalResourceIds = (r.services || []).flatMap(s => services.find(x => Number(x.id) === Number(s.id))?.resources || []);
+  const records = m.withResourceGroups(rawRecords, services);
   return { duration, ...(local ? {servicePayload:local.map(s => {const info=localCatalog.journalService(s);const price=info.staffDetails.find(x=>x.id===draft.staffId)?.priceMin ?? info.priceMin;const line=draft.lines?.find(l=>l.serviceId===Number(s.id));return line?{id:Number(s.yclients_id),amount:line.quantity,cost_per_unit:line.unitPrice,first_cost:line.gross,discount:line.discount,cost:line.total}:{id:Number(s.yclients_id),...(price==null?{}:{cost:price})};})}: effective.some(Boolean) ? { servicePayload: ids.map((id, index) => {
     const line = draft.lines?.find(l => l.serviceId === id);
     if (line) return { id, amount: line.quantity, cost_per_unit: line.unitPrice, first_cost: line.gross, discount: line.discount, cost: line.total };
     const price = effective[index]?.priceMin;
     return { id, ...(price == null ? {} : { cost: price }) };
-  }) } : {}), slots: m.slotsFor({ ...draft, duration, breakMinutes, schedule, records, resourceIds, resources, excludeId: record?.id }) };
+  }) } : {}), slots: m.slotsFor({ ...draft, duration, breakMinutes, schedule, records, resourceIds, resources, resourceInstanceIds: assignedIds, excludeId: record?.id }) };
 }
 async function slots(salonId, draft) {
   const salon = await salonFor(salonId);
@@ -238,8 +246,13 @@ async function slots(salonId, draft) {
     if (queued.record) return availability(salon, draft, queued.record, src);
     draft = { ...draft, recordId: queued.syncedId };
   }
-  const record = !draft.recordId ? null
-    : src.kind === 'local' ? await mirroredRecord(salon, draft.recordId) : await yc.getRecord(salon, draft.recordId);
+  let record = null;
+  if (draft.recordId) {
+    if (src.kind === 'local') {
+      const [base, rows] = await Promise.all([mirroredRecord(salon, draft.recordId), sources.openOutbox(salonId)]);
+      record = overlay.applyOverlay([base], rows.filter(row => Number(row.yclients_record_id) === draft.recordId))[0];
+    } else record = await yc.getRecord(salon, draft.recordId);
+  }
   return availability(salon, draft, record, src);
 }
 function editable(r) {
@@ -252,6 +265,7 @@ function verifyClient(record, expectedClientId) {
   }
 }
 async function prepare(salon, draft, opts = {}) {
+  if (draft.edit?.resourceInstanceIds !== undefined) m.fail('Назначение аппаратов сохраняется локально в журнале.', 409);
   if (draft.action === 'create' && draft.selectedClientId && !opts.outboxId && opts.appointmentAccess &&
       (!opts.appointmentAccess.viewPhone || !opts.appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
   if (draft.action === 'delete') {

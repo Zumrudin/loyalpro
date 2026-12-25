@@ -73,6 +73,10 @@ function parseSession(body) {
   } else {
     if (!isObject(body.create)) m.fail('Некорректные данные новой записи.');
     const { operationId, ...draft } = m.parseDraft({ ...body.create, operationId: body.sessionId }, 'create');
+    const { customColor, labelIds, resourceInstanceIds } = body.create;
+    if (customColor !== undefined || labelIds !== undefined || resourceInstanceIds !== undefined) {
+      Object.assign(draft, require('./record-edit').parse({ customColor, labelIds, resourceInstanceIds }));
+    }
     out.create = draft;
   }
   if (present(body.edit)) {
@@ -178,6 +182,8 @@ async function validate(salonId, session, appointmentAccess) {
     const available = await index.availability(salon, d, null, src, appointmentAccess);
     if (!available.slots.includes(d.time)) busy();
     overlay = {
+      ...await require('./record-edit').appearance(d, src),
+      ...(d.resourceInstanceIds !== undefined ? { resource_instance_ids: d.resourceInstanceIds } : {}),
       kind: 'create', date: d.date, time: d.time, staffId: d.staffId, duration: available.duration,
       services: await createServices(salon, d, available, src),
       ...(d.lines ? { lines: d.lines.map(l => ({ serviceId: l.serviceId, quantity: l.quantity, total: l.total })) } : {}),
@@ -227,6 +233,7 @@ async function validate(salonId, session, appointmentAccess) {
     if (session.move) {
       // A move saved together with a new length/break is checked with them.
       const draft = { action: 'move', recordId: session.recordId, ...session.move,
+        ...(session.edit?.resourceInstanceIds !== undefined ? { resourceInstanceIds: session.edit.resourceInstanceIds } : {}),
         ...(session.edit?.seanceLength !== undefined ? { durationOverride: session.edit.seanceLength } : {}),
         ...(session.edit?.technicalBreak !== undefined ? { technicalBreak: session.edit.technicalBreak } : {}) };
       const available = await index.availability(salon, draft, record, src);

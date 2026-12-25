@@ -51,6 +51,7 @@ const read = {
   client: r => String(r?.client?.name || '').trim() || null,
   color: r => String(r?.custom_color || '').replace(/^#/, '') || null,
   labels: r => labels(r?.record_labels),
+  resources: r => labels(r?.resource_instance_ids),
   notify: r => r?.notify_client === false ? 'выключены' : r?.notify_client === true ? 'включены' : null,
   deleted: r => r?.deleted ? 'да' : 'нет',
 };
@@ -58,7 +59,7 @@ const FIELD = {
   datetime: ['Время', read.datetime], staff: ['Специалист', read.staff], services: ['Услуги, количество, цена и скидка', read.services],
   total: ['Итог визита', read.total], discount: ['Скидка', read.discount], duration: ['Длительность', read.duration],
   technical_break: ['Технический перерыв', read.technical_break], attendance: ['Статус', read.attendance], comment: ['Комментарий', read.comment],
-  client: ['Клиент', read.client], color: ['Цвет', read.color], labels: ['Метки', read.labels], notify: ['Уведомления клиенту', read.notify], deleted: ['Удалена', read.deleted],
+  client: ['Клиент', read.client], color: ['Цвет', read.color], labels: ['Метки', read.labels], resources: ['Аппараты', read.resources], notify: ['Уведомления клиенту', read.notify], deleted: ['Удалена', read.deleted],
 };
 function fields(before, after, names, includeUnchanged = false) {
   return compact(names.map(field => {
@@ -79,6 +80,7 @@ function recordAfter(before, overlay, session) {
     datetime: `${overlay.date}T${overlay.time}:00+03:00`, staff_id: overlay.staffId,
     services: recordServices, seance_length: Number(overlay.duration) * 60,
     attendance: overlay.attendance ?? 0, comment: overlay.comment || '', client: { name: overlay.client?.name || '' },
+    custom_color: overlay.custom_color, record_labels: overlay.record_labels, resource_instance_ids: overlay.resource_instance_ids,
     notify_client: session?.create?.notifyClient !== false,
     };
   }
@@ -108,7 +110,8 @@ function build({ session, overlay, beforeRecord, droppedPayments = [], accounts 
   const titled = p => ({ ...p, methodTitle: p.method === 'loyalty_card' ? 'Бонусы'
     : String(accounts.find(a => Number(a.id) === Number(p.methodId))?.title || `Касса #${Number(p.methodId)}`) });
   if (session.create) events.push(withStep({ action: 'create', changes: fields(null, after,
-    ['datetime', 'staff', 'services', 'total', 'discount', 'duration', 'attendance', 'comment', 'client', 'notify'], true) }, stepFor('create')));
+    ['datetime', 'staff', 'services', 'total', 'discount', 'duration', 'attendance', 'comment', 'client', 'notify',
+      ...['color', 'labels', 'resources'].filter(key => read[key](after))], true) }, stepFor('create')));
   if (session.move) events.push(withStep({ action: 'move', changes: fields(beforeRecord, after, ['datetime', 'staff', 'duration', 'technical_break']) }, stepFor('move')));
   if (session.edit) {
     const selected = [];
@@ -119,6 +122,7 @@ function build({ session, overlay, beforeRecord, droppedPayments = [], accounts 
     if (session.edit.client) selected.push('client');
     if (session.edit.customColor !== undefined) selected.push('color');
     if (session.edit.labelIds !== undefined) selected.push('labels');
+    if (session.edit.resourceInstanceIds !== undefined) selected.push('resources');
     if (session.edit.technicalBreak !== undefined) selected.push('technical_break');
     if (session.edit.notifyClient !== undefined) selected.push('notify');
     const changes = fields(beforeRecord, after, selected);

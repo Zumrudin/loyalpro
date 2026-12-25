@@ -252,3 +252,14 @@ test('cashier requests move slots for a queued booking in their salon', async ()
   expect(result.status).toBe(200);
   expect(service.slots).toHaveBeenCalledWith(3, { date: '2030-04-01', staffId: 2, recordId: -8 });
 });
+test('slots use the authenticated salon and validate explicit equipment selections', async () => {
+  service.slots.mockResolvedValue({ slots: [] });
+  const slots = resourceInstanceIds => call('GET', '/slots', { user: { role: 'admin', salonId: 3 },
+    query: { date: '2030-04-01', staffId: '2', serviceIds: '1', salonId: '99', resourceInstanceIds } });
+  expect((await slots('12,13')).status).toBe(200);
+  expect(service.slots).toHaveBeenCalledWith(3, expect.objectContaining({ resourceInstanceIds: [12, 13] }));
+  expect((await slots('')).status).toBe(200);
+  expect(service.slots).toHaveBeenLastCalledWith(3, expect.objectContaining({ resourceInstanceIds: [] }));
+  expect((await slots('12,,13')).status).toBe(400);
+  expect(service.slots).toHaveBeenCalledTimes(2);
+});

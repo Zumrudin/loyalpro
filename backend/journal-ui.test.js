@@ -1294,8 +1294,11 @@ test('card shows phone, editable comment, duration, break, palette, labels and t
   expect(html).toMatch(/<textarea id="jrCommentEdit" rows="4" maxlength="1000" placeholder="Комментарий не указан">/);
   expect(html).toMatch(/id="jrDurationEdit" type="number" min="5" max="720" step="5" value="60">/);
   expect(html).toContain('<option value="10" selected>10 мин</option>');
-  expect((html.match(/data-color="/g) || []).length).toBe(9);
-  expect(html).toContain('class="jr-color is-current" data-color="#f4a0a0"');
+  expect((html.match(/data-color="/g) || []).length).toBe(8);
+  for (const title of ['По умолчанию', 'Красный', 'Оранжевый', 'Жёлтый', 'Зелёный', 'Голубой', 'Синий', 'Фиолетовый']) {
+    expect(html).toContain(title);
+  }
+  expect(html).toContain('class="jr-extra-color-choice is-current" data-color="#f4a0a0"');
   expect(html).toContain('data-label="3" checked');
   expect(html).toContain('&lt;i&gt;VIP&lt;/i&gt;');
   expect(html).toContain('id="jrNoNotify" checked');
@@ -1428,7 +1431,7 @@ test('change client: invalid phone or name is rejected before the session', () =
 test('colour outside the palette, off-grid break and unknown labels are kept visible', () => {
   const h = cardHarness();
   const html = h.context.jrAppointmentCard({ ...CARD, customColor: '#123456', technicalBreak: 420, labels: [{ id: 99, title: '', color: '' }] });
-  expect(html).toContain('class="jr-color is-current" data-color="#123456"');
+  expect(html).toContain('class="jr-extra-color-choice is-current" data-color="#123456"');
   expect(html).toContain('<option value="7" selected>7 мин</option>');
   expect(html).not.toContain('<option value="0" selected>');
   expect(html).toContain('data-label="99" checked disabled');

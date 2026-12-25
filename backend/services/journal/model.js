@@ -43,7 +43,7 @@ function editRevision(r) {
       Number(s.discount) || 0]).sort((a,b) => a[0]-b[0]),
     Number(r.client?.id) || null, Number(r.attendance) || 0, !!r.deleted,
     Number(r.paid_full) > 0, Number(r.paid_amount) || 0, r.comment || '',
-    (r.resource_instance_ids || []).map(Number).sort((a,b)=>a-b)]);
+    recordResourceIds(r).sort((a,b)=>a-b)]);
 }
 // Fingerprint of the visit's service lines only. An edit of services is
 // compared against it; status, time, payments and the user's own earlier
@@ -79,6 +79,31 @@ function normalizeLabels(list) {
     .filter(Boolean)
     .filter(l => Number.isSafeInteger(l.id) && l.id > 0);
 }
+function parseResourceInstanceIds(ids) {
+  if (!Array.isArray(ids) || ids.length > 100 || ids.some(id => !Number.isSafeInteger(id) || id < 1)) fail('Некорректный список аппаратов.');
+  return [...new Set(ids)];
+}
+function resourceId(value) {
+  return typeof value === 'number' || typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
+}
+function recordResourceIds(record) {
+  const ids = record.resource_instance_ids;
+  return Array.isArray(ids) ? [...new Set(ids.map(resourceId).filter(id => Number.isSafeInteger(id) && id > 0))] : [];
+}
+function normalizeResources(groups) {
+  const items = new Map();
+  for (const group of Array.isArray(groups) ? groups : []) {
+    for (const instance of Array.isArray(group?.instances) ? group.instances : []) {
+      const id = resourceId(instance?.id);
+      if (!Number.isSafeInteger(id) || id < 1 || items.has(id)) continue;
+      const name = String(instance.title || '').trim();
+      const groupName = String(group.title || '').trim();
+      const title = groupName && /^№?\s*\d+$/.test(name) ? `${groupName} · ${name}` : name || groupName || `Аппарат №${id}`;
+      items.set(id, { id, title });
+    }
+  }
+  return [...items.values()];
+}
 // Seconds that must be a real non-negative number («Infinity» would make a
 // visit occupy the whole day and break the slot search).
 function nonNegSeconds(v) {
@@ -104,6 +129,7 @@ function normalizeRecord(r, opts = {}) {
     comment: String(r.comment || ''),
     customColor: normColor(r.custom_color), fontColor: normColor(r.custom_font_color),
     labels: normalizeLabels(r.record_labels),
+    resourceInstanceIds: recordResourceIds(r),
     technicalBreak: nonNegSeconds(r.technical_break_duration),
     visitCounts: { success: countOf(r.client?.success_visits_count), fail: countOf(r.client?.fail_visits_count) },
     // The phone is for the card only (owner/admin router); the day grid never carries it.
@@ -204,42 +230,75 @@ function workRanges(schedule, date) {
     return { start: mins(s.from), end: mins(s.to) };
   }));
 }
-function slotsFor({ date, staffId, duration, breakMinutes = 0, schedule, records, resourceIds, resources, excludeId, now = Date.now() }) {
-  // The visit's own technical break (12.11.2026) is occupied time after it.
-  const span = duration + nonNegSeconds(breakMinutes);
+function occupiedWindows(date, records, excludeId) {
+  const dayStart = Date.parse(date + 'T00:00:00+03:00');
   const relevant = records.filter(r => !r.deleted && Number(r.attendance) !== -1 && Number(r.id) !== Number(excludeId));
-  const windows = relevant.map(r => {
+  return relevant.map(r => {
     const at = moscowParts(r.datetime || r.date);
     const length = Number(r.seance_length) / 60;
     // Unknown intervals cannot be treated as free time.
     if (!at || !(length > 0)) fail('Не удалось проверить длительность записей. Откройте YClients.', 502);
-    const dayStart = Date.parse(date + 'T00:00:00+03:00');
     // A technical break after the visit is occupied time too (12.11.2026).
     const pause = nonNegSeconds(r.technical_break_duration) / 60;
     return { r, start: (at.ms - dayStart) / 60000, end: (at.ms - dayStart) / 60000 + length + pause };
   });
-  const free = subtractRanges(workRanges(schedule, date), windows.filter(x => Number(x.r.staff_id || x.r.staff?.id) === staffId));
-  const groups = resourceIds.map(id => {
-    const r = resources.find(x => String(x.id) === String(id));
-    if (!r || !Array.isArray(r.instances) || !r.instances.length) fail('Не удалось проверить оборудование.', 502);
-    return r.instances.map(i => String(i.id));
+}
+function withResourceGroups(records, services) {
+  const byService = new Map(services.map(service => [Number(service.id), service.resources || []]));
+  return records.map(r => ({ ...r, _journalResourceIds: (r.services || []).flatMap(s => byService.get(Number(s.id)) || []) }));
+}
+function equipmentCheck(windows, resources, resourceIds, assignedIds) {
+  if (!resourceIds.length && !assignedIds.length) return () => true;
+  const byGroup = new Map((Array.isArray(resources) ? resources : []).filter(group => group?.id != null)
+    .map(group => [String(group.id), normalizeResources([group]).map(i => i.id)]));
+  const known = new Set([...byGroup.values()].flat());
+  if (assignedIds.some(id => !known.has(id))) fail('Аппарат не найден. Обновите журнал.', 409);
+  const required = resourceIds.map(id => {
+    const instances = byGroup.get(String(id));
+    if (!instances?.length) fail('Не удалось проверить оборудование.', 502);
+    return instances;
   });
+  const occupied = windows.map(w => {
+    const ids = recordResourceIds(w.r);
+    const busy = new Set(ids);
+    // A service with no identified instance still occupies its equipment group.
+    for (const groupId of w.r._journalResourceIds || []) {
+      const group = byGroup.get(String(groupId)) || [];
+      if (!group.some(id => ids.includes(id))) group.forEach(id => busy.add(id));
+    }
+    return { start: w.start, end: w.end, busy };
+  });
+  return (start, span) => {
+    const busy = new Set();
+    for (const w of occupied) {
+      if (start < w.end && start + span > w.start) w.busy.forEach(id => busy.add(id));
+    }
+    return assignedIds.every(id => !busy.has(id)) && required.every(group => group.some(id => !busy.has(id)));
+  };
+}
+function checkAssignedResources(record, records, resources) {
+  const at = moscowParts(record.datetime || record.date);
+  const duration = Number(record.seance_length) / 60;
+  if (!at || !(duration > 0)) fail('Не удалось проверить время записи.', 409);
+  const windows = occupiedWindows(at.date, records, record.id);
+  const start = (at.ms - Date.parse(at.date + 'T00:00:00+03:00')) / 60000;
+  const check = equipmentCheck(windows, resources, [], recordResourceIds(record));
+  if (!check(start, duration + nonNegSeconds(record.technical_break_duration) / 60)) {
+    fail('Аппарат занят в это время.', 409, 'slot_taken');
+  }
+}
+function slotsFor({ date, staffId, duration, breakMinutes = 0, schedule, records, resourceIds, resources, resourceInstanceIds = [], excludeId, now = Date.now() }) {
+  const span = duration + nonNegSeconds(breakMinutes);
+  const windows = occupiedWindows(date, records, excludeId);
+  const free = subtractRanges(workRanges(schedule, date), windows.filter(x => Number(x.r.staff_id || x.r.staff?.id) === staffId));
+  const equipmentFree = equipmentCheck(windows, resources, resourceIds, resourceInstanceIds);
   const result = [];
   for (const range of free) for (let t = Math.ceil(range.start / 5) * 5; t + span <= range.end && t + span <= 1440; t += 5) {
     if (Date.parse(date + 'T00:00:00+03:00') + t * 60000 <= now) continue;
-    const busy = new Set();
-    for (const w of windows) if (t < w.end && t + span > w.start) {
-      for (const id of (w.r.resource_instance_ids || [])) busy.add(String(id));
-      // Older records may omit instance ids. Conservatively reserve every
-      // instance of any required group shared by their service list.
-      for (const g of (w.r._journalResourceIds || [])) {
-        const index = resourceIds.findIndex(id => String(id) === String(g));
-        if (index >= 0 && !(w.r.resource_instance_ids || []).length) groups[index].forEach(id => busy.add(id));
-      }
-    }
-    if (!groups.every(ids => ids.some(id => !busy.has(id)))) continue;
+    if (!equipmentFree(t, span)) continue;
     result.push(`${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`);
   }
   return result;
 }
-module.exports = { JournalError, fail, isNotFound, nonNegSeconds, dateKey, positiveId, nonZeroId, fingerprint, revision, editRevision, servicesRevision, normalizeRecord, normColor, normalizeLabels, recordsForDay, parseDraft, moscowParts, slotsFor, recordExtras, isAdministrator, staffSchedule };
+module.exports = { JournalError, fail, isNotFound, nonNegSeconds, dateKey, positiveId, nonZeroId, fingerprint, revision, editRevision, servicesRevision, normalizeRecord, normColor, normalizeLabels, recordsForDay, parseDraft, moscowParts, slotsFor, recordExtras, isAdministrator, staffSchedule,
+  normalizeResources, recordResourceIds, parseResourceInstanceIds, checkAssignedResources, withResourceGroups };

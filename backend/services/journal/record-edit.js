@@ -1,6 +1,7 @@
 'use strict';
 const m = require('./model');
 const pricing = require('./pricing');
+const { shiftDate } = require('./mirror');
 const HEX = /^#[0-9a-f]{6}$/i;
 const MAX_LABELS = 20;
 const EDIT_META = new Set(['version', 'servicesVersion']);
@@ -78,11 +79,26 @@ function parse(input) {
     if (!Number.isInteger(n) || n < 0 || n > 3600 || n % 300 !== 0) m.fail('Технический перерыв — от 0 до 60 минут, кратно 5.');
     out.technicalBreak = n;
   }
+  if (input.resourceInstanceIds !== undefined) out.resourceInstanceIds = m.parseResourceInstanceIds(input.resourceInstanceIds);
   if (input.notifyClient !== undefined) {
     if (typeof input.notifyClient !== 'boolean') m.fail('Некорректный флаг уведомления.');
     out.notifyClient = input.notifyClient;
   }
   if (!Object.keys(out).some(k => k !== 'servicesVersion')) m.fail('Нет изменений для сохранения.');
+  return out;
+}
+async function appearance(edit, src) {
+  const out = {};
+  if (edit.customColor !== undefined) out.custom_color = edit.customColor ? edit.customColor.slice(1) : '';
+  if (edit.labelIds !== undefined) {
+    if (edit.labelIds.length) {
+      const known = typeof src.labels === 'function' ? await src.labels() : null;
+      if (!Array.isArray(known) || !known.length) m.fail('Справочник меток ещё не загружен. Повторите позже.', 503, 'cache_cold');
+      const ids = new Set(m.normalizeLabels(known).map(l => l.id));
+      if (edit.labelIds.some(id => !ids.has(id))) m.fail('Метка не найдена. Обновите журнал.', 409);
+    }
+    out.record_labels = edit.labelIds;
+  }
   return out;
 }
 async function patch(salon, record, input, src, availability, paid = false, appointmentAccess) {
@@ -103,17 +119,9 @@ async function patch(salon, record, input, src, availability, paid = false, appo
   // YClients re-links the visit to the card found by this phone.
   if (edit.client) out.client = { phone: edit.client.phone, name: edit.client.name };
   // YClients stores the colour without «#» (ffeb3b); inside LoyalPro it is #rrggbb.
-  if (edit.customColor !== undefined) out.custom_color = edit.customColor ? edit.customColor.slice(1) : '';
-  if (edit.labelIds !== undefined) {
-    if (edit.labelIds.length) {
-      const known = typeof src.labels === 'function' ? await src.labels() : null;
-      if (!Array.isArray(known) || !known.length) m.fail('Справочник меток ещё не загружен. Повторите позже.', 503, 'cache_cold');
-      const ids = new Set(m.normalizeLabels(known).map(l => l.id));
-      if (edit.labelIds.some(id => !ids.has(id))) m.fail('Метка не найдена. Обновите журнал.', 409);
-    }
-    out.record_labels = edit.labelIds;
-  }
+  Object.assign(out, await appearance(edit, src));
   if (edit.technicalBreak !== undefined) out.technical_break_duration = edit.technicalBreak;
+  if (edit.resourceInstanceIds !== undefined) out.resource_instance_ids = edit.resourceInstanceIds;
   if (edit.seanceLength !== undefined) out.seance_length = edit.seanceLength * 60;
   let compositionChanged = false;
   if (edit.lines) {
@@ -150,14 +158,29 @@ async function patch(salon, record, input, src, availability, paid = false, appo
   // A visit that has already started occupies its time regardless — free-time
   // search excludes the past and would refuse every after-visit correction.
   const at = m.moscowParts(record.datetime);
+  const updated = { ...record, ...out };
+  const assigned = m.recordResourceIds(updated);
+  const reactivate = Number(record.attendance) === -1 && edit.attendance !== undefined && edit.attendance !== -1;
+  const checkSlots = (compositionChanged || lengthChanged) && !shortening && !(at && at.ms <= Date.now());
+  if (!checkSlots && assigned.length && (edit.resourceInstanceIds !== undefined || reactivate || (lengthChanged && !shortening))) {
+    const groups = await src.resources();
+    if (Number(updated.attendance) === -1) {
+      const known = new Set(m.normalizeResources(groups).map(r => r.id));
+      if (assigned.some(id => !known.has(id))) m.fail('Аппарат не найден. Обновите журнал.', 409);
+    } else {
+      if (!at) m.fail('Некорректное время записи.', 409);
+      const [records, services] = await Promise.all([src.records(shiftDate(at.date, -1), shiftDate(at.date, 1)), src.services()]);
+      m.checkAssignedResources(updated, m.withResourceGroups(records, services), groups);
+    }
+  }
   // Shrinking the existing interval cannot collide with another visit and must
   // remain possible after the old shift/date has fallen out of the cache.
-  if ((compositionChanged || lengthChanged) && !shortening && !(at && at.ms <= Date.now())) {
+  if (checkSlots) {
     if (!at) m.fail('Некорректное время записи.', 409);
     const draft = { staffId: Number(record.staff_id), date: at.date, time: at.time,
       ...(edit.seanceLength !== undefined ? { durationOverride: edit.seanceLength } : {}),
       ...(edit.technicalBreak !== undefined ? { technicalBreak: edit.technicalBreak } : {}) };
-    const available = await availability(salon, draft, { ...record, ...(out.services ? { services: out.services } : {}) }, src);
+    const available = await availability(salon, draft, updated, src);
     if (!available.slots.includes(at.time)) {
       m.fail(compositionChanged ? 'Новый состав услуг недоступен в этом времени. Перенесите запись.' : 'Новая длительность не помещается: время занято.', 409, 'slot_taken');
     }
@@ -174,4 +197,4 @@ function hasActivePayments(rows) {
     (!Array.isArray(r.external_ids) || !r.external_ids.length ||
       r.external_ids.some(id => !removed.has(r.method + ':' + String(id)))));
 }
-module.exports = { parse, patch, hasActivePayments, isDurationOnlyEdit, isDurationOnlyShortening };
+module.exports = { parse, patch, appearance, hasActivePayments, isDurationOnlyEdit, isDurationOnlyShortening };

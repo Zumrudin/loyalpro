@@ -324,11 +324,16 @@ function jrForm(record, preset = {}) {
   journal.draft = { action: record ? 'move' : 'create', ...(record ? { recordId: record.id } : {}) };
   journal.session = record ? jrNewSession({ recordId: record.id, ...(preset.carry || {}) }) : jrNewSession({ create: null, payments: [] });
   journal.payment = null;
+  const extra = { ...record, ...journal.session.edit };
+  const commentId = 'jrComment';
+  const canEditExtra = !record || jrCanChange(record);
   jrShowModal(record ? 'Перенести запись' : 'Новая запись', true);
   jrEl('jrModal').classList?.add('jr-dialog-card', 'jr-dialog-form');
   jrEl('jrModalBody').innerHTML = `<form id="jrForm"><div class="jr-booking-layout"><aside class="jr-booking-side"><div class="jr-visit-summary jr-fields"><label>${jrIcon('user')} Сотрудник<select id="jrStaff" required><option value="">Выберите сотрудника</option>${journal.data.staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('')}</select></label><label>${jrIcon('calendar')} Дата<input id="jrFormDate" type="date" required min="${jrToday()}"></label><label>${jrIcon('clock')} Начало визита<select id="jrTime" required disabled><option value="">Выберите услуги</option></select></label><label>Окончание<input id="jrEndTime" readonly value="—"></label><label>Длительность<input id="jrDuration" readonly value="По выбранным услугам"></label><p id="jrSlotInfo" class="jr-hint" role="status"></p>${record ? '' : jrStub('Технический перерыв','plus','jr-stub-inline')}</div>
-    ${record ? `<label class="jr-side-label">Комментарий к записи<textarea readonly rows="3">${jrEscape(record.comment || '')}</textarea></label>` : '<label class="jr-side-label">Комментарий к записи<textarea id="jrComment" maxlength="1000" rows="3" placeholder="Добавить комментарий"></textarea></label>'}${record ? jrTools() : '<div class="jr-tools">' + [['Расширенные поля','list'],['Повторение записи','repeat'],['Уведомления о визите','bell']].map(([label,icon]) => jrStub(label,icon)).join('') + '</div>'}</aside>
-    <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record && preset.carry?.edit?.attendance !== undefined ? { ...record, attendance: preset.carry.edit.attendance } : record)}${record && preset.carry?.edit ? '<p class="jr-hint" role="status">Изменения статуса и услуг из карточки сохранятся вместе с переносом.</p>' : ''}${record ? jrMoveServices(record, preset.carry?.edit?.lines) : `<div id="jrServiceSelection" class="jr-selected-services" aria-live="polite"></div><section class="jr-service-panel"><div class="jr-service-tabs"><span class="is-active">${jrIcon('list')} Услуги</span>${jrStub('Товары','box','jr-tab-stub')}</div><label class="jr-service-search">Поиск по услугам<input id="jrServiceSearch" type="search" placeholder="Название услуги" autocomplete="off"></label><select id="jrServices" multiple hidden aria-label="Выбранные услуги"></select><p id="jrServicesHint" class="jr-hint">Услуги специалиста · нажмите, чтобы выбрать</p><div id="jrQuickServices" class="jr-service-choices"></div><details class="jr-all-services"><summary>Все услуги</summary><div id="jrAllServices" class="jr-service-tree"></div></details></section>`}${record ? jrPaymentPanel(record) : jrCreatePaymentPanel()}</section>${record ? jrClientPanel(record) : jrCreateClientPanel()}</div>
+    ${record ? '' : '<button type="button" class="btn btn-sec jr-create-extra" id="jrExtraOpen" aria-controls="jrExtraPanel" aria-expanded="false">' + jrIcon('list') + 'Расширенные поля</button>'}
+    ${jrPinnedFields(extra, canEditExtra, commentId)}
+    ${record ? jrTools(null, true) : '<div class="jr-tools">' + jrStub('Повторение записи','repeat') + jrStub('Уведомления о визите','bell') + '</div>'}</aside>
+    <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">${jrStatusBar(record && preset.carry?.edit?.attendance !== undefined ? { ...record, attendance: preset.carry.edit.attendance } : record)}${record && preset.carry?.edit ? '<p class="jr-hint" role="status">Изменения из карточки сохранятся вместе с переносом.</p>' : ''}${record ? jrMoveServices(record, preset.carry?.edit?.lines) : `<div id="jrServiceSelection" class="jr-selected-services" aria-live="polite"></div><section class="jr-service-panel"><div class="jr-service-tabs"><span class="is-active">${jrIcon('list')} Услуги</span>${jrStub('Товары','box','jr-tab-stub')}</div><label class="jr-service-search">Поиск по услугам<input id="jrServiceSearch" type="search" placeholder="Название услуги" autocomplete="off"></label><select id="jrServices" multiple hidden aria-label="Выбранные услуги"></select><p id="jrServicesHint" class="jr-hint">Услуги специалиста · нажмите, чтобы выбрать</p><div id="jrQuickServices" class="jr-service-choices"></div><details class="jr-all-services"><summary>Все услуги</summary><div id="jrAllServices" class="jr-service-tree"></div></details></section>`}${record ? jrPaymentPanel(record) : jrCreatePaymentPanel()}</div>${jrExtraPanel(extra, canEditExtra)}</section>${record ? jrClientPanel(record) : jrCreateClientPanel()}</div>
     <footer class="jr-booking-footer">${record ? '' : '<label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>'}<span class="jr-hint">Запись сохранится в журнале.</span><div><button type="button" class="btn btn-sec" id="jrFormClose">Закрыть</button><button type="submit" class="btn btn-pri" id="jrApply" disabled>${record ? 'Сохранить перенос' : 'Создать запись'}</button></div></footer></form>`;
   jrEl('jrFormClose').onclick = jrClose;
   journal.formTouched = false;
@@ -366,6 +371,16 @@ function jrForm(record, preset = {}) {
     jrEl('jrTime').innerHTML = `<option value="">${jrEscape(journal.preferredTime)} — проверим после выбора услуг</option>`;
     jrEl('jrSlotInfo').textContent = 'Выберите услуги: проверим выбранное время и длительность визита.';
   }
+  jrBindExtraPanel(extra, { canEdit: canEditExtra, commentId, onEdit(key, value) {
+    journal.formTouched = true;
+    const target = record ? (journal.session.edit ||= {}) : (journal.draft.extra ||= {});
+    target[key] = value;
+    if (key === 'resourceInstanceIds') {
+      journal.preferredTime = jrEl('jrTime').value || journal.preferredTime;
+      invalidate();
+      jrFindSlots();
+    }
+  } });
   jrEl('jrStaff').onchange = () => { journal.preferredTime = null; invalidate(); services(); return jrFindSlots(); };
   jrEl('jrFormDate').onchange = () => { journal.preferredTime = null; invalidate(); return jrFindSlots(); };
   if (!record) {
@@ -429,7 +444,7 @@ function jrBookingPhone(client) {
 }
 function jrFormDraft(record) {
   const draft = { date: jrEl('jrFormDate').value, time: jrEl('jrTime').value, staffId: Number(jrEl('jrStaff').value) };
-  if (!record) Object.assign(draft, { serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), ...(journal.selectedClient?.id ? {selectedClientId:journal.selectedClient.id} : {}), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: jrBookingPhone(journal.selectedClient), comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
+  if (!record) Object.assign(draft, { ...journal.draft?.extra, serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), ...(journal.selectedClient?.id ? {selectedClientId:journal.selectedClient.id} : {}), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: jrBookingPhone(journal.selectedClient), comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
   return draft;
 }
 async function jrFindSlots() {
@@ -439,6 +454,8 @@ async function jrFindSlots() {
   if (journal.draft.recordId) params.recordId = journal.draft.recordId;
   else params.serviceIds = Array.from(jrEl('jrServices').selectedOptions).map(o => o.value).join(',');
   if (!params.recordId && journal.data.serviceSource) { params.serviceSource = journal.data.serviceSource; params.quantities = Array.from(jrEl('jrServices').selectedOptions).map(o=>journal.lines?.[o.value]?.quantity || 1).join(','); }
+  const assigned = (params.recordId ? journal.session?.edit : journal.draft.extra)?.resourceInstanceIds;
+  if (assigned) params.resourceInstanceIds = assigned.join(',');
   if (!params.date || !params.staffId || (!params.recordId && !params.serviceIds)) return;
   jrMessage('');
   journal.slots = []; jrEl('jrApply').disabled = true; jrEl('jrTime').disabled = true;
