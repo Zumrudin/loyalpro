@@ -111,6 +111,7 @@ async function loadJournal(opts = {}) {
     jrEl('jrGrid').innerHTML = '';
     jrEl('jrNew').disabled = true;
     journal.data = null;
+    journal.week = null;
   }
   if (typeof jrToolbarSummarySync === 'function') jrToolbarSummarySync();
   try {
@@ -128,6 +129,7 @@ async function loadJournal(opts = {}) {
     jrApplyPermissions();
     if (typeof jrToolbarSummarySync === 'function') jrToolbarSummarySync();
     jrUpdateStaffFilter();
+    journal.loadedWeekStaffId = week?.staff?.id;
     if (typeof jrToolbarSync === 'function') jrToolbarSync();
     jrEl('jrState').textContent = jrFreshnessText(data);
     jrEl('jrState').classList?.toggle('jr-state-ready', true);
@@ -136,7 +138,12 @@ async function loadJournal(opts = {}) {
     jrRender();
     if (silent) { if (scroll[0] != null) grid.scrollTop = scroll[0]; if (scroll[1] != null) grid.scrollLeft = scroll[1]; }
   } catch (e) {
-    if (request === journal.request && !silent) jrEl('jrState').textContent = e.message;
+    if (request === journal.request && !silent) {
+      if (opts?.staffChanged && journal.loadedWeekStaffId != null) {
+        jrEl('jrStaffFilter').value = String(journal.loadedWeekStaffId);
+      }
+      jrEl('jrState').textContent = e.message;
+    }
   }
   if (request === journal.request) jrSchedulePoll();
 }
@@ -150,14 +157,27 @@ const jrSyncing = r => ['queued', 'running'].includes(r?.sync?.status) && r.sync
 const jrUnsent = r => r?.sync?.status === 'queued' && r.sync.released === false;
 // Poll only our own DB (no YClients) while packages are still on their way.
 function jrSchedulePoll() {
-  clearTimeout(journal.pollTimer); journal.pollTimer = null;
+  const request = journal.request;
+  journal.pollRequest = request;
   const onPage = () => document.body?.dataset?.page === 'journal';
+  if (journal.pollTimer != null || document.hidden || !onPage()) return;
   const scheduleSending = (journal.data?.staff || []).some(s => jrSyncing({ sync: s.scheduleSync })) || (journal.week?.days || []).some(d => jrSyncing({ sync: d.scheduleSync }));
-  if (!onPage() || (!scheduleSending && !(journal.view === 'week' && journal.week ? journal.week.days.flatMap(d => d.records || []) : (journal.data?.records || [])).some(jrSyncing))) return;
-  journal.pollTimer = setTimeout(() => {
+  const records = journal.view === 'week' && journal.week
+    ? journal.week.days.flatMap(d => d.records || [])
+    : journal.data?.records || [];
+  if (!scheduleSending && !records.some(jrSyncing)) return;
+  const timer = setTimeout(() => {
+    if (journal.pollTimer !== timer || journal.request !== request) return;
     journal.pollTimer = null;
-    if (onPage() && !document.hidden) loadJournal({ silent: true });
+    if (onPage() && !document.hidden) return loadJournal({ silent: true });
   }, 5000);
+  journal.pollTimer = timer;
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener?.('visibilitychange', () => {
+    // The current load schedules its own poll when it finishes.
+    if (!document.hidden && journal.pollRequest === journal.request) jrSchedulePoll();
+  });
 }
 function jrStaffList() {
   // Do not resurrect administrators/off-day staff from existing appointments.
@@ -195,8 +215,8 @@ function jrSyncViewButtons() {
 }
 // In the week the master is part of the request; in the day the filter is local.
 function jrStaffChanged() {
-  if (journal.view === 'week') loadJournal({ silent: true });
-  else jrRender();
+  if (journal.view === 'week') return loadJournal({ staffChanged: true });
+  jrRender();
 }
 // Shared appointment-window components. Placeholder controls never issue API calls.
 function jrIcon(name) {

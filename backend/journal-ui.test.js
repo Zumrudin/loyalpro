@@ -9,7 +9,7 @@ const readJr = file => fs.readFileSync(path.join(__dirname, '../frontend/js/page
 const JR_SOURCES = JR_FILES.map(file => ({ file, code: readJr(file) }));
 const JR_ALL = JR_SOURCES.map(s => s.code).join('\n');
 const phoneBundle = fs.readFileSync(path.join(__dirname, '../frontend/vendor/libphonenumber-1.13.19.js'), 'utf8');
-function harness() {
+function harness(documentOverrides = {}) {
   const nodes = new Map();
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, { value: '', textContent: '', innerHTML: '', hidden: false, disabled: false, open: false,
@@ -18,7 +18,7 @@ function harness() {
     return nodes.get(id);
   };
   let uuid = 0;
-  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get, createElement: () => ({}) }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
+  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get, createElement: () => ({}), ...documentOverrides }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
   vm.runInContext(phoneBundle, context);
   for (const s of JR_SOURCES) vm.runInContext(s.code, context, { filename: s.file });
   // Financial request races are covered separately; these tests isolate grid/card APIs.
@@ -685,6 +685,77 @@ test('polling is scheduled only while a package is queued or running, on the jou
  h.context.jrApi.mockResolvedValue(day('running'));h.context.document.body.dataset.page='clients';
  await h.context.loadJournal({silent:true});expect(h.run('journal.pollTimer')).toBe(null);
 });
+function journalPollHarness() {
+  const document = { body: { dataset: { page: 'journal' } }, hidden: false, addEventListener: jest.fn() };
+  const h = harness(document);
+  const timers = [];
+  h.context.setTimeout = jest.fn((callback, delay) => {
+    timers.push({ callback, delay });
+    return timers.length;
+  });
+  h.context.clearTimeout = jest.fn();
+  const setVisibility = hidden => {
+    h.context.document.hidden = hidden;
+    for (const [type, handler] of document.addEventListener.mock.calls) {
+      if (type === 'visibilitychange') handler();
+    }
+  };
+  const day = sync => ({ date: '2030-04-01', staff: [], records: [{ id: -3, staffId: 1, time: '09:00', services: [], sync }] });
+  h.context.jrApi = jest.fn().mockResolvedValue(day({ status: 'queued', released: true }));
+  h.get('jrDate').value = '2030-04-01';
+  return { ...h, timers, setVisibility, day };
+}
+test('polling resumes once after its timer expires in a hidden tab', async () => {
+  const h = journalPollHarness();
+  await h.context.loadJournal();
+  h.setVisibility(true);
+  await h.timers[0].callback();
+  expect(h.context.jrApi).toHaveBeenCalledTimes(1);
+  expect(h.run('journal.pollTimer')).toBe(null);
+
+  h.setVisibility(false);
+  h.setVisibility(false);
+  expect(h.timers.map(timer => timer.delay)).toEqual([5000, 5000]);
+  h.context.jrApi.mockResolvedValue(h.day({ status: 'done' }));
+  await h.timers[1].callback();
+  expect(h.context.jrApi).toHaveBeenCalledTimes(2);
+  expect(h.run('journal.pollTimer')).toBe(null);
+});
+test.each([
+  ['another page', 'clients', { status: 'running' }],
+  ['an unreleased package', 'journal', { status: 'queued', released: false }],
+  ['a completed package', 'journal', { status: 'done' }],
+])('visibility does not resume journal polling for %s', async (_label, page, sync) => {
+  const h = journalPollHarness();
+  h.setVisibility(true);
+  h.context.jrApi.mockResolvedValue(h.day(sync));
+  await h.context.loadJournal();
+  h.context.document.body.dataset.page = page;
+  h.setVisibility(false);
+  expect(h.timers).toHaveLength(0);
+  expect(h.context.jrApi).toHaveBeenCalledTimes(1);
+});
+test('visibility keeps a scheduled poll and waits for an in-flight journal reload', async () => {
+  const h = journalPollHarness();
+  await h.context.loadJournal();
+  h.setVisibility(true);
+  h.setVisibility(false);
+  expect(h.timers).toHaveLength(1);
+
+  let resolve;
+  h.context.jrApi.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const reload = h.context.loadJournal({ silent: true });
+  h.setVisibility(true);
+  h.setVisibility(false);
+  expect(h.timers).toHaveLength(1);
+  const completion = h.day({ status: 'running' });
+  resolve(completion);
+  await reload;
+  expect(h.timers).toHaveLength(2);
+  await h.timers[0].callback(); // An obsolete timer cannot overwrite the new timer.
+  expect(h.run('journal.pollTimer')).toBe(2);
+  expect(h.context.jrApi).toHaveBeenCalledTimes(2);
+});
 test('silent reload keeps the grid; freshness does not mention YClients',async()=>{
  const h=harness();h.get('jrDate').value='2030-04-01';h.get('jrGrid').innerHTML='OLD GRID';h.get('jrState').textContent='Обновлено 09:00';
  let resolve;h.context.jrApi=jest.fn(()=>new Promise(r=>resolve=r));
@@ -916,6 +987,47 @@ test('week: staff filter is sent; arrows move by 7 days', async () => {
   h.context.loadJournal = jest.fn();
   h.context.jrShift(1);
   expect(h.get('jrDate').value).toBe('2030-04-10');
+});
+test.each([true, false])('week staff switch clears stale actions and ignores late replies (latest fails: %s)', async latestFails => {
+  const h = harness();
+  h.run("journal.view = 'week'");
+  h.get('jrDate').value = DAY.date;
+  const staff = [1, 2, 3].map(id => ({ id, name: 'Master ' + id }));
+  const weekFor = id => ({ ...WEEK, staff: staff[id - 1], allStaff: staff });
+  h.context.jrUpdateDispatchButton = jest.fn();
+  h.context.jrApi = jest.fn(async path => path.startsWith('day?') ? DAY : weekFor(1));
+  await h.context.loadJournal();
+  expect(h.get('jrGrid').innerHTML).toContain('Master 1');
+  const pending = new Map();
+  h.context.jrApi = jest.fn(path => path.startsWith('day?') ? Promise.resolve(DAY) :
+    new Promise((resolve, reject) => pending.set(new URLSearchParams(path.split('?')[1]).get('staffId'), { resolve, reject })));
+  const filter = h.get('jrStaffFilter');
+  filter.value = '2';
+  const earlier = h.context.jrStaffChanged();
+  expect(h.get('jrGrid').innerHTML).toBe('');
+  expect(h.get('jrNew').disabled).toBe(true);
+  expect(h.get('jrState').textContent).toContain('Загружаем');
+  filter.value = '3';
+  const latest = h.context.jrStaffChanged();
+  if (latestFails) {
+    pending.get('3').reject(new Error('Ошибка загрузки'));
+    await latest;
+    pending.get('2').resolve(weekFor(2));
+    await earlier;
+    expect(h.get('jrState').textContent).toBe('Ошибка загрузки');
+    expect(filter.value).toBe('1');
+    expect(h.get('jrGrid').innerHTML).toBe('');
+    expect(h.run('journal.week')).toBeNull();
+    expect(h.get('jrNew').disabled).toBe(true);
+  } else {
+    pending.get('3').resolve(weekFor(3));
+    await latest;
+    pending.get('2').reject(new Error('Поздняя ошибка'));
+    await earlier;
+    expect(filter.value).toBe('3');
+    expect(h.get('jrGrid').innerHTML).toContain('Master 3');
+    expect(h.get('jrState').textContent).toContain('Обновлено');
+  }
 });
 test('week: a free cell of another day opens the form on that day', () => {
   const h = harness();
