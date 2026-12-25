@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-import pathlib,subprocess,os,json,hashlib,time,fcntl,shutil
+import re,pathlib,subprocess,os,json,hashlib,time,fcntl,shutil
+from loyalpro_retention import prune, staging
 lock=open('/run/loyalpro-replica-sync.lock','w');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 state=pathlib.Path('/var/lib/loyalpro-replica');base=pathlib.Path('/srv/loyalpro')
 if pathlib.Path('/etc/loyalpro-replica/ACTIVE').exists(): raise SystemExit('Active node: synchronization refused')
@@ -15,22 +16,28 @@ def link(target,path):
  temp=path.with_name(path.name+'.next')
  os.symlink(str(target),temp);os.replace(temp,path)
 def owner(path):subprocess.run(['chown','-R','loyalpro:loyalpro',str(path)],check=True)
+def selected(name):
+ path=base/name
+ return path.readlink() if path.is_symlink() else None
+old_release=selected('current')
+old_files=selected('files')
 manifest=get('manifest')
 if len(manifest)!=64 or not all(c in '0123456789abcdef' for c in manifest):raise RuntimeError('invalid manifest')
 if not (state/'release-hash').exists() or (state/'release-hash').read_text()!=manifest:
  if shutil.disk_usage(base).free<1500*1024**2:raise RuntimeError('Insufficient disk space; enlarge disk before syncing release')
  stage=base/'releases'/('replica-'+manifest[:16]+'-'+str(time.time_ns()))
- extract('release',stage)
- runtime=json.loads(get('runtime'))
- (stage/'runtime.json').write_text(json.dumps(runtime));(stage/'runtime.json').chmod(0o600)
- # Backend logs remain local; mutable data and public assets are atomically versioned separately.
- (stage/'backend/logs').mkdir(exist_ok=True)
- os.symlink('/srv/loyalpro/files/data',stage/'backend/data')
- os.symlink('/srv/loyalpro/files/uploads',stage/'frontend/uploads')
- conf=stage/'replica-config';extract('config',conf)
- if get('manifest')!=manifest:raise RuntimeError('Production changed during transfer; next timer will retry')
- owner(stage)
- link(stage,base/'current')
+ with staging(stage,base/'current'):
+  extract('release',stage)
+  runtime=json.loads(get('runtime'))
+  (stage/'runtime.json').write_text(json.dumps(runtime));(stage/'runtime.json').chmod(0o600)
+  # Backend logs remain local; mutable data and public assets are atomically versioned separately.
+  (stage/'backend/logs').mkdir(exist_ok=True)
+  os.symlink('/srv/loyalpro/files/data',stage/'backend/data')
+  os.symlink('/srv/loyalpro/files/uploads',stage/'frontend/uploads')
+  conf=stage/'replica-config';extract('config',conf)
+  if get('manifest')!=manifest:raise RuntimeError('Production changed during transfer; next timer will retry')
+  owner(stage)
+  link(stage,base/'current')
  certdir=conf/'etc/letsencrypt/live/loyalpro';certdir.chmod(0o700)
  # Config and private certificate are root-owned, outside the web root.
  subprocess.run(['chown','-R','root:root',str(conf)],check=True)
@@ -38,17 +45,21 @@ if not (state/'release-hash').exists() or (state/'release-hash').read_text()!=ma
  text=(conf/'etc/nginx/sites-enabled/loyalpro.conf').read_text()
  text=text.replace('http2 on;', '').replace('listen 443 ssl;', 'listen 443 ssl http2;').replace('listen [::]:443 ssl;', 'listen [::]:443 ssl http2;')
  text=text.replace('/etc/letsencrypt/live/loyalpro/',str(certdir)+'/')
- import re
  text=re.sub(r'(\bserver\s*\{)',r'\1\n    if (-f /etc/nginx/loyalpro-standby) { return 503; }',text)
  pathlib.Path('/etc/nginx/conf.d/loyalpro-replica.conf').write_text(text)
  subprocess.run(['nginx','-t'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
  subprocess.run(['systemctl','reload','nginx'],check=True)
  (state/'release-hash').write_text(manifest)
+prune(base,state,previous=old_release if old_release!=selected('current') else None)
 fhash=get('files-manifest')
+if not re.fullmatch('[a-f0-9]{64}', fhash):raise RuntimeError('invalid files manifest')
 if not (state/'files-hash').exists() or (state/'files-hash').read_text()!=fhash:
  if shutil.disk_usage(base).free<750*1024**2:raise RuntimeError('Insufficient disk space for file snapshot')
- dst=base/'file-snapshots'/(fhash[:16]+'-'+str(time.time_ns()));extract('files',dst)
- if get('files-manifest')!=fhash:raise RuntimeError('Files changed during transfer; next timer will retry')
- owner(dst);link(dst,base/'files');(state/'files-hash').write_text(fhash)
+ dst=base/'file-snapshots'/(fhash[:16]+'-'+str(time.time_ns()))
+ with staging(dst,base/'files'):
+  extract('files',dst)
+  if get('files-manifest')!=fhash:raise RuntimeError('Files changed during transfer; next timer will retry')
+  owner(dst);link(dst,base/'files');(state/'files-hash').write_text(fhash)
+prune(base,state,files=True,previous=old_files if old_files!=selected('files') else None)
 (state/'last-sync').write_text(str(int(time.time())))
 print('Replica release/config/files synchronized; application remains inactive')
