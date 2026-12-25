@@ -1,0 +1,7 @@
+[Unit]
+Description=LoyalPro: ежедневный дамп прод-БД (00:30 UTC = 03:30 мск)
+[Timer]
+OnCalendar=*-*-* 00:30:00
+Persistent=true
+[Install]
+WantedBy=timers.target

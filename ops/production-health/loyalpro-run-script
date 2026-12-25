@@ -1,0 +1,19 @@
+#!/bin/bash
+# Installed root-owned, invoked by an administrator. No inherited NODE_OPTIONS,
+# root HOME, log destination, or credentials; scripts use their existing config.
+set -euo pipefail
+if [[ $# -lt 1 || "$1" != scripts/*.js || "$1" == *..* ]]; then
+  echo 'usage: loyalpro-run-script scripts/name.js [arguments]' >&2
+  exit 2
+fi
+release=$(readlink -f /srv/loyalpro/current)
+script=$(realpath -e "$release/backend/$1")
+if [[ "$script" != "$release/backend/scripts/"* ]]; then
+  echo 'script outside release scripts directory' >&2
+  exit 2
+fi
+shift
+cd "$release/backend"
+exec sudo -u loyalpro env -i HOME=/srv/loyalpro \
+  PATH=/usr/local/bin:/usr/bin:/bin TZ=Europe/Moscow NODE_ENV=production \
+  LOYALPRO_LOG_MODE=console /usr/bin/env node "$script" "$@"

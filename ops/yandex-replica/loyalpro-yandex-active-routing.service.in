@@ -1,0 +1,10 @@
+[Unit]
+Description=LoyalPro Yandex active application routing
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/usr/bin/ssh -N -T -i /root/.ssh/loyalpro_yandex_replica -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:5441:127.0.0.1:5432 -L 127.0.0.1:3111:127.0.0.1:3001 {{STANDBY_SSH_USER}}@{{STANDBY_IP}}
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

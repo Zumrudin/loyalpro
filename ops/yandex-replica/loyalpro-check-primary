@@ -1,0 +1,7 @@
+#!/usr/local/bin/node
+const fs=require('fs');
+const root='/srv/loyalpro/current';
+Object.assign(process.env, JSON.parse(fs.readFileSync(root+'/runtime.json','utf8')));
+require(root+'/backend/node_modules/dotenv').config({path:root+'/backend/.env',quiet:true});
+const {Client}=require(root+'/backend/node_modules/pg');
+(async()=>{const c=new Client({connectionString:process.env.DATABASE_URL,ssl:process.env.DB_SSL==='true'?{rejectUnauthorized:false}:false,connectionTimeoutMillis:5000});await c.connect();const r=await c.query('SELECT pg_is_in_recovery() AS standby');await c.end();if(r.rows[0].standby)throw Error();console.log('Writable database verified');})().catch(()=>{console.error('Refusing application start: database is unavailable or still a standby');process.exit(1)});

@@ -1,0 +1,12 @@
+Host loyalpro-health
+    HostName primary.example.invalid
+    User loyalpro
+    IdentityFile /etc/loyalpro/production-health.key
+    UserKnownHostsFile /etc/loyalpro/production-health.known_hosts
+    StrictHostKeyChecking yes
+    BatchMode yes
+    ConnectTimeout 8
+    ConnectionAttempts 1
+    IdentitiesOnly yes
+    RequestTTY no
+    ClearAllForwardings yes

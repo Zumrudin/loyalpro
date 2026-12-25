@@ -1,0 +1,17 @@
+[Unit]
+Description=LoyalPro application (activated disaster recovery node)
+After=network-online.target postgresql@18-main.service
+Requires=postgresql@18-main.service
+ConditionPathExists=/etc/loyalpro-replica/ACTIVE
+[Service]
+User=loyalpro
+Group=loyalpro
+WorkingDirectory=/srv/loyalpro/current/backend
+ExecStartPre=/usr/local/bin/loyalpro-check-primary
+ExecStart=/usr/local/bin/loyalpro-start
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target

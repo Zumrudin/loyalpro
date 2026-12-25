@@ -1,0 +1,17 @@
+[Unit]
+Description=LoyalPro independent production availability observer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=loyalpro-monitor
+ExecStart=/usr/bin/python3 /opt/loyalpro-production-health/observer.py
+StateDirectory=loyalpro-production-health
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+TimeoutStartSec=50
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+if [[ "${1:-}" != "--primary-fenced" ]]; then
+ echo 'First isolate the old primary (including outbound access), then invoke --primary-fenced. No automatic fencing is provided.' >&2; exit 2
+fi
+remote=(ssh -i /root/.ssh/loyalpro_yandex_replica -o BatchMode=yes -o StrictHostKeyChecking=yes {{STANDBY_SSH_USER}}@{{STANDBY_IP}} sudo -n)
+systemctl is-active --quiet loyalpro-yandex-standby-tunnel
+"${remote[@]}" /usr/local/sbin/loyalpro-replica-activate --primary-fenced --promote-only
+systemctl stop loyalpro-selectel-tunnel loyalpro-max-webhook-tunnel
+systemctl disable loyalpro-selectel-tunnel loyalpro-max-webhook-tunnel
+systemctl enable --now loyalpro-yandex-active-routing
+sleep 2
+systemctl is-active --quiet loyalpro-yandex-active-routing
+"${remote[@]}" /usr/local/sbin/loyalpro-replica-activate --primary-fenced
+curl --fail --silent --show-error --resolve zumrudin.ru:443:{{STANDBY_IP}} https://zumrudin.ru/ -o /dev/null
+echo 'Yandex is active. Change the required DNS A records to {{STANDBY_IP}}; review AAAA and webhook routes. Do not re-enable the former primary.'

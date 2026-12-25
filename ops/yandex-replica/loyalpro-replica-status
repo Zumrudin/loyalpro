@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+import subprocess,pathlib,json,time,shutil,ssl,datetime
+state=pathlib.Path('/var/lib/loyalpro-replica')
+def sql(s):return subprocess.check_output(['sudo','-u','postgres','psql','-XAt','-c',s],stderr=subprocess.DEVNULL,text=True).strip()
+r={'active':pathlib.Path('/etc/loyalpro-replica/ACTIVE').exists(),'db_recovery':sql('SELECT pg_is_in_recovery()')=='t','wal_receiver':sql('SELECT status FROM pg_stat_wal_receiver'),'sync_age_seconds':int(time.time())-int((state/'last-sync').read_text()),'free_disk_mb':shutil.disk_usage('/').free//1024**2,'application':subprocess.run(['systemctl','is-active','--quiet','loyalpro']).returncode==0}
+r['receive_replay_gap_bytes']=sql('SELECT coalesce(pg_wal_lsn_diff(pg_last_wal_receive_lsn(),pg_last_wal_replay_lsn()),0)::bigint')
+cert=pathlib.Path('/srv/loyalpro/current/replica-config/etc/letsencrypt/live/loyalpro/fullchain.pem')
+info=ssl._ssl._test_decode_cert(str(cert));r['certificate_days_left']=int((ssl.cert_time_to_seconds(info['notAfter'])-time.time())/86400)
+r['https_status']=subprocess.check_output(['curl','--noproxy','*','--max-time','5','-sS','-o','/dev/null','-w','%{http_code}','--resolve','zumrudin.ru:443:127.0.0.1','https://zumrudin.ru/'],text=True)
+print(json.dumps(r))
+ok=(not r['active'] and r['db_recovery'] and r['wal_receiver']=='streaming' and r['sync_age_seconds']<300 and r['free_disk_mb']>1500 and r['https_status']=='503' and int(r['receive_replay_gap_bytes'])<16777216 and not r['application'] and r['certificate_days_left']>7)
+raise SystemExit(0 if ok else 1)

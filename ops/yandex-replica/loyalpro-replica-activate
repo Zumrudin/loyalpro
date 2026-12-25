@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+if [[ "${1:-}" != "--primary-fenced" ]]; then
+ echo 'Refusing activation: isolate the old primary and invoke with --primary-fenced.' >&2; exit 2
+fi
+nginx -t
+systemctl stop loyalpro-replica-sync.timer loyalpro-replica-sync.service
+systemctl stop loyalpro-replication-tunnel.service
+if [[ "$(sudo -u postgres psql -XAt -c 'SELECT pg_is_in_recovery()')" = t ]]; then
+ sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c 'SELECT pg_promote(true, 60);'
+fi
+test "$(sudo -u postgres psql -XAt -c 'SELECT pg_is_in_recovery()')" = f
+touch /etc/loyalpro-replica/ACTIVE
+if [[ "${2:-}" = "--promote-only" ]]; then echo 'Database promoted; application remains gated. Switch integration routes, then complete activation.'; exit 0; fi
+systemctl enable --now loyalpro.service
+for i in $(seq 1 30); do
+ code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/clients || true)
+ if [[ "$code" = 401 ]]; then
+  if [[ -f /etc/nginx/loyalpro-standby ]]; then mv /etc/nginx/loyalpro-standby /etc/nginx/loyalpro-standby.before-activation; fi
+  echo 'Application active. Verify HTTPS using --resolve before DNS cutover.'; exit 0
+ fi
+ sleep 1
+done
+echo 'Readiness failed; public traffic remains blocked. Do not switch DNS.' >&2
+exit 1

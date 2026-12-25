@@ -1,0 +1,7 @@
+#!/usr/bin/python3
+import os,json,pathlib
+root=pathlib.Path('/srv/loyalpro/current')
+env=os.environ.copy();env.update(json.loads((root/'runtime.json').read_text()))
+env.update({'HOME':'/srv/loyalpro','PATH':'/usr/local/bin:/usr/bin:/bin'})
+os.chdir(root/'backend')
+os.execve('/usr/local/bin/node',['node','server.js'],env)

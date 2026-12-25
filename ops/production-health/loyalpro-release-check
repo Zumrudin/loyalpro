@@ -1,0 +1,16 @@
+#!/bin/bash
+# Mandatory read-only gate before switching current; never loads app modules.
+set -euo pipefail
+if [[ $# != 1 ]]; then
+  echo 'usage: loyalpro-release-check /srv/loyalpro/releases/CANDIDATE' >&2
+  exit 2
+fi
+candidate=$(realpath -e "$1")
+if [[ "$candidate" != /srv/loyalpro/releases/* ]]; then
+  echo 'candidate outside releases' >&2
+  exit 2
+fi
+sudo -u loyalpro env -i HOME=/srv/loyalpro PATH=/usr/local/bin:/usr/bin:/bin \
+  /usr/bin/env node --check "$candidate/backend/logger.js"
+exec sudo -u loyalpro /usr/bin/python3 \
+  /opt/loyalpro-production-health/log-preflight.py "$candidate"

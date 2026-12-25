@@ -1,0 +1,11 @@
+[Unit]
+Description=LoyalPro replication tunnel to primary
+ConditionPathExists=!/etc/loyalpro-replica/ACTIVE
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/usr/bin/ssh -N -T -i /etc/loyalpro-replica/source_key -o UserKnownHostsFile=/etc/loyalpro-replica/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:55432:127.0.0.1:5432 {{PRIMARY_SSH_USER}}@{{PRIMARY_IP}}
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

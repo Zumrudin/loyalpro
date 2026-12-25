@@ -1,0 +1,7 @@
+[Unit]
+Description=Check LoyalPro standby health every minute
+[Timer]
+OnBootSec=120
+OnUnitInactiveSec=60
+[Install]
+WantedBy=timers.target

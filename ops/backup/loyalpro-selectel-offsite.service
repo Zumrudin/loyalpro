@@ -1,0 +1,5 @@
+[Unit]
+Description=LoyalPro: копия дампа прод-БД с Selectel
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/loyalpro-selectel-offsite
