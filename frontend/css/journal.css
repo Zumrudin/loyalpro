@@ -278,14 +278,7 @@ button.jr-service-line:hover,button.jr-service-line:focus-visible{border-color:v
 
 /* History and client panel (13.11.2026). */
 .jr-placeholder.jr-tool-live{cursor:pointer}
-.jr-history-box{margin:0 0 16px;max-height:320px;overflow:auto;font-size:12px}
-.jr-history-box[hidden]{display:none}
-.jr-history{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-.jr-history>li{padding:8px;border:1px solid var(--bd);border-radius:8px}
-.jr-history-head{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
-.jr-history-head time{color:var(--t3)}
-.jr-history ul,.jr-last-visits,.jr-abonements{margin:4px 0 0;padding-left:16px;font-size:12px}
-.jr-history .jr-sync-failed-note{color:var(--danger,#a64635)}
+.jr-last-visits,.jr-abonements{margin:4px 0 0;padding-left:16px;font-size:12px}
 /* «История посещений» (13.11.2026) */
 .jr-dialog-visits #jrModalBody{display:grid;gap:12px}
 .jr-vh-toolbar{display:flex;gap:8px;align-items:center;justify-content:space-between}
@@ -394,6 +387,17 @@ button.jr-service-line:hover,button.jr-service-line:focus-visible{border-color:v
 .jr-extra-header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 26px}
 .jr-extra-header h3{margin:0;font-size:clamp(20px,1.6vw,24px);font-weight:600;line-height:1.15}
 .jr-extra-header .btn{flex:none}
+.jr-history-panel{overflow-wrap:anywhere}
+.jr-readonly-card .jr-history-panel{margin-top:20px}
+.jr-history{display:grid;gap:1.25em;list-style:none;margin:0;padding:0}
+.jr-history-head{display:flex;align-items:flex-start;gap:.45em;color:var(--t1)}
+.jr-history svg{width:1em;height:1em;flex:none;margin-top:.18em;color:var(--t3)}
+.jr-history-head strong{font-weight:600}
+.jr-history-head span{color:var(--t3)}
+.jr-history-changes{display:grid;gap:.25em;margin:.45em 0 0;padding-inline-start:1.65em;list-style:none;color:var(--t2);font-size:.875em}
+.jr-history-changes li{display:flex;align-items:flex-start;gap:.55em}
+.jr-history-changes svg{opacity:.7}
+.jr-history .jr-sync-failed-note{margin:.45em 0 0 1.45em;color:var(--danger,#a64635);font-size:.875em}
 .jr-extra-fields{display:grid;gap:20px;margin-bottom:12px}
 .jr-extra-field{display:grid;grid-template-columns:minmax(0,1fr) 40px;align-items:start;gap:6px 2px;max-width:420px}
 .jr-extra-field:has(#jrExtraResources){max-width:318px}
@@ -435,7 +439,7 @@ button.jr-service-line:hover,button.jr-service-line:focus-visible{border-color:v
 .jr-extra-pin[aria-pressed="true"] svg{fill:currentColor}
 .jr-extra-add{color:var(--t1)}
 .jr-extra-add:disabled{opacity:.45;cursor:default}
-.jr-extra-icon:hover:not(:disabled),#jrExtraOpen[aria-expanded="true"]{
+.jr-extra-icon:hover:not(:disabled),:is(#jrExtraOpen,#jrHistoryOpen)[aria-expanded="true"]{
   border-color:var(--a);background:var(--as);color:var(--a)
 }
 .jr-extra-pinned-field{min-width:0}
@@ -445,6 +449,7 @@ button.jr-service-line:hover,button.jr-service-line:focus-visible{border-color:v
 }
 @media(max-width:700px){
   #jrModal.jr-dialog-card:not(.jr-dialog-form) .jr-extra-panel{order:1;padding:17px 15px;border-radius:22px}
+  #jrModal.jr-dialog-card .jr-history-panel .btn{min-height:44px}
   .jr-extra-header{margin-bottom:20px}
   .jr-extra-fields{gap:16px}
   .jr-extra-icon{min-width:40px}

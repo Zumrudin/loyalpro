@@ -1572,32 +1572,47 @@ test('unsaved card edit with new fields: kind is edit and closing asks', () => {
 // ---- History and client panel (12.11.2026) ----
 const SUMMARY = { name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 650, loyaltyLevel: 'Золото', totalSpent: 42000,
   lastVisits: [{ date: '2026-11-01', staffName: '<b>Юлия</b>', services: ['Чистка'], attendance: 1 }], abonements: null, bonusesSource: 'card' };
-test('card has a live history button and the client panel box', () => {
+test('card opens history from the record tools into the center column', () => {
   const h = cardHarness();
   const html = h.context.jrAppointmentCard(CARD);
-  expect(html).toContain('class="jr-tool-live jr-placeholder" id="jrHistoryOpen"');
-  expect(html).toContain('<div id="jrHistory" class="jr-history-box" hidden></div>');
+  expect(html).toContain('class="jr-tool-live jr-placeholder" id="jrHistoryOpen" aria-controls="jrHistoryPanel" aria-expanded="false"');
+  expect(html).toMatch(/<section class="jr-booking-main jr-booking-panel">[\s\S]*id="jrExtraPanel"[\s\S]*<section id="jrHistoryPanel"[^>]*hidden>[\s\S]*id="jrHistoryClose"/);
   expect(html).toContain('<div id="jrClientSummaryBox">');
   expect(h.context.jrClientPanel(CARD)).not.toContain('jrClientSummaryBox');
 });
-test('history: lazy load, escaped changes, package errors, empty state', async () => {
+test('history loads on demand and shows escaped author, action, Moscow timestamp and changes', async () => {
   const h = cardHarness();
+  h.context.jrRenderRecord(CARD);
   h.context.jrApi = jest.fn().mockResolvedValue({ recordId: 8, events: [
-    { at: '2026-11-12T07:10:00Z', source: 'yclients', author: 'Синхронизация', title: 'Запись изменена', changes: [{ field: 'comment', label: 'Комментарий', from: null, to: '<script>x</script>' }] },
-    { at: '2026-11-12T07:07:00Z', source: 'journal', author: 'LoyalPro: Мария', title: 'перенос — ошибка', changes: [], error: 'Время занято', errorCode: 'slot_taken' },
+    { at: '2026-11-11T22:10:37Z', source: 'yclients', author: '<Сотрудник А>', title: 'Запись изменена', changes: [{ field: 'comment', label: 'Комментарий', from: null, to: '<script>x</script>' }] },
+    { at: '2026-11-11T22:07:00Z', source: 'journal', author: 'LoyalPro: Сотрудник Б', title: 'перенос — ошибка', changes: [], error: 'Время занято', errorCode: 'slot_taken' },
   ] });
-  await h.context.jrLoadHistory(8);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
+  expect(h.context.jrApi).not.toHaveBeenCalled();
+  await h.get('jrHistoryOpen').onclick();
   expect(h.context.jrApi).toHaveBeenCalledWith('records/8/history');
   const html = h.get('jrHistory').innerHTML;
-  expect(h.get('jrHistory').hidden).toBe(false);
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
   expect(html).toContain('Комментарий: — → &lt;script&gt;x&lt;/script&gt;');
-  expect(html).toContain('LoyalPro: Мария');
+  expect(html).toContain('LoyalPro: Сотрудник Б');
   expect(html).toContain('Время занято (slot_taken)');
-  expect(html).toContain('12.11, 10:10:00');
+  expect(html).toContain('<strong>&lt;Сотрудник А&gt;</strong> <span>— Запись изменена —</span> <time datetime="2026-11-11T22:10:37.000Z">Чт, 12 ноября 2026, 01:10:37</time>');
   expect(h.context.jrHistoryHtml([])).toContain('Изменений не зафиксировано');
-  h.context.jrApi = jest.fn().mockRejectedValue(new Error('Нет связи'));
-  await h.context.jrLoadHistory(8);
-  expect(h.get('jrHistory').innerHTML).toContain('Нет связи');
+});
+test.each([{ action: 'create', title: 'Создание' }, { title: 'Запись создана' }, { title: 'создание — сохранено' }])('history shows initial values and only resolves available specialist IDs for %j', event => {
+  const h = cardHarness();
+  h.run(`journal.data.staff = [{ id: 1, name: '<Тестовый специалист>' }];`);
+  const html = h.context.jrHistoryHtml([{ ...event, author: '#1', changes: [
+    { field: 'staff', label: 'Специалист', from: null, to: '#1' },
+    { field: 'staff', label: 'Специалист', from: null, to: '#2' },
+    { field: 'comment', label: 'Комментарий', from: null, to: '#1' },
+  ] }]);
+  expect(html).toContain('<strong>#1</strong>');
+  expect(html).toContain('Специалист: &lt;Тестовый специалист&gt;');
+  expect(html).toContain('Специалист: #2');
+  expect(html).toContain('Комментарий: #1');
+  expect(html).toContain('d="M5 12l4 4L19 6"');
+  expect(html).not.toContain('→');
 });
 test('client panel: visits, no-shows, bonuses, abonements, last visits escaped', () => {
   const h = harness();
@@ -1649,23 +1664,29 @@ test('history survives a re-render of the same card', async () => {
   const h = cardHarness();
   h.context.jrApi = jest.fn().mockResolvedValue({ events: [{ at: '2026-11-12T07:10:37Z', source: 'yclients', author: 'Синхронизация', title: 'Запись изменена', changes: [] }] });
   h.context.jrRenderRecord(CARD);
-  await h.context.jrLoadHistory(8);
+  await h.get('jrHistoryOpen').onclick();
   h.get('jrHistory').innerHTML = '';
-  h.get('jrHistory').hidden = true;
+  h.get('jrHistoryPanel').hidden = true;
   h.context.jrRenderRecord(CARD);
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(h.get('jrHistory').hidden).toBe(false);
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
+  expect(h.get('jrExtraMain').hidden).toBe(true);
   expect(h.get('jrHistory').innerHTML).toContain('Запись изменена');
   expect(h.get('jrHistory').innerHTML).toContain('10:10:37');
 });
-test('history error is visible even if the box was hidden by a re-render', async () => {
+test('history keeps one pending request through a re-render and displays its error', async () => {
   const h = cardHarness();
-  h.context.jrApi = jest.fn().mockRejectedValue(new Error('Нет связи'));
-  h.get('jrHistory').hidden = true;
-  const p = h.context.jrLoadHistory(8);
-  h.get('jrHistory').hidden = true;
-  await p;
-  expect(h.get('jrHistory').hidden).toBe(false);
+  h.context.jrRenderRecord(CARD);
+  let reject;
+  h.context.jrApi = jest.fn(() => new Promise((resolve, onError) => { reject = onError; }));
+  const pending = h.get('jrHistoryOpen').onclick();
+  h.context.jrRenderRecord(CARD);
+  expect(h.get('jrHistory').innerHTML).toContain('Загрузка истории…');
+  expect(h.context.jrApi.mock.calls.filter(([path]) => path.endsWith('/history'))).toHaveLength(1);
+  reject(new Error('Нет связи'));
+  await pending;
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
+  expect(h.get('jrHistory').innerHTML).toContain('Нет связи');
 });
 test('history button toggles closed and a late response cannot reopen it', async () => {
   const h = cardHarness(); let resolve;
@@ -1673,13 +1694,68 @@ test('history button toggles closed and a late response cannot reopen it', async
   h.context.jrApi = jest.fn(() => new Promise(r => { resolve = r; }));
   const button = h.get('jrHistoryOpen');
   const pending = button.onclick();
-  expect(h.get('jrHistory').hidden).toBe(false);
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
   button.onclick();
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
   resolve({ events: [{ at: '2026-11-12T07:10:00Z', author: 'Мария', title: 'Изменено', changes: [] }] });
   await pending;
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
   expect(h.get('jrHistory').innerHTML).toContain('Изменено');
+});
+test('closing history by button or Escape restores the card and retains its draft', async () => {
+  const h = cardHarness();
+  h.get('jrExtraPanel').hidden = true;
+  h.context.jrRenderRecord(CARD);
+  h.context.jrApi = jest.fn().mockResolvedValue({ events: [] });
+  h.context.jrCardEdit('comment', 'Черновик');
+  const panel = h.get('jrHistoryPanel'), toggle = h.get('jrHistoryOpen'), close = h.get('jrHistoryClose');
+  const column = panel.parentElement = { scrollTop: 70 };
+  toggle.setAttribute = jest.fn();
+  toggle.focus = jest.fn();
+  close.focus = jest.fn();
+  const body = h.get('jrModalBody');
+  body.scrollTop = 90;
+  await toggle.onclick();
+  expect(toggle.setAttribute).toHaveBeenLastCalledWith('aria-expanded', 'true');
+  expect(h.get('jrExtraMain').hidden).toBe(true);
+  expect(close.focus).toHaveBeenCalled();
+  expect(column.scrollTop).toBe(0);
+  close.onclick();
+  expect(panel.hidden).toBe(true);
+  expect(h.get('jrExtraMain').hidden).toBe(false);
+  expect(toggle.focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(column.scrollTop).toBe(70);
+  expect(body.scrollTop).toBe(90);
+
+  await toggle.onclick();
+  const escape = { key: 'Escape', preventDefault: jest.fn(), stopPropagation: jest.fn() };
+  panel.addEventListener.mock.calls.find(([event]) => event === 'keydown')[1](escape);
+  expect(escape.stopPropagation).toHaveBeenCalled();
+  expect(panel.hidden).toBe(true);
+  expect(toggle.setAttribute).toHaveBeenLastCalledWith('aria-expanded', 'false');
+  expect(h.run('journal.session.edit.comment')).toBe('Черновик');
+});
+test('extended fields and history switch in place while a history read is pending', async () => {
+  const h = cardHarness();
+  const extra = h.get('jrExtraPanel'), history = h.get('jrHistoryPanel');
+  extra.hidden = true;
+  h.context.jrRenderRecord(CARD);
+  let resolve;
+  h.context.jrApi = jest.fn(() => new Promise(r => { resolve = r; }));
+  h.get('jrExtraOpen').onclick();
+  expect(extra.hidden).toBe(false);
+
+  const pending = h.get('jrHistoryOpen').onclick();
+  expect(extra.hidden).toBe(true);
+  expect(history.hidden).toBe(false);
+  h.get('jrExtraOpen').onclick();
+  resolve({ events: [] });
+  await pending;
+  expect(extra.hidden).toBe(false);
+  expect(history.hidden).toBe(true);
+  expect(h.get('jrExtraMain').hidden).toBe(true);
+  h.get('jrExtraClose').onclick();
+  expect(h.get('jrExtraMain').hidden).toBe(false);
 });
 test('history response from a previous card is ignored after opening another card', async () => {
   const h = cardHarness(); let resolve;
@@ -1701,9 +1777,9 @@ test('history re-render preserves an intentionally closed panel', async () => {
   h.context.jrApi = jest.fn().mockResolvedValue({ events: [{ at: '2026-11-12T07:10:00Z', author: 'Мария', title: 'Изменено', changes: [] }] });
   await h.get('jrHistoryOpen').onclick();
   h.get('jrHistoryOpen').onclick();
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
   h.context.jrRenderRecord(CARD);
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
 });
 test('open history refreshes when a queued local package becomes done', async () => {
   const h = cardHarness();

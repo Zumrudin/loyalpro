@@ -12,16 +12,16 @@ const salon = { id: 1, yclients_company_id: 77 };
 beforeEach(() => { jest.resetAllMocks(); db.query.mockResolvedValue({ rows: [] }); });
 
 describe('refreshReference', () => {
-  test('writes 4 kinds; failure of one does not stop others', async () => {
+  test('writes reference kinds; failure of one does not stop others', async () => {
     yc.list.mockImplementation(async (s, path) => {
       if (path === '/resources/77') throw new Error('boom');
       return [{ id: 1 }];
     });
     const r = await rc.refreshReference(salon);
-    expect(yc.list.mock.calls.map(c => c[1])).toEqual(['/staff/77', '/company/77/services/', '/resources/77', '/accounts/77']);
-    expect(r).toEqual({ ok: ['staff', 'services', 'accounts'], failed: ['resources'] });
+    expect(yc.list.mock.calls.map(c => c[1])).toEqual(['/staff/77', '/company/77/services/', '/resources/77', '/accounts/77', '/company/77/users']);
+    expect(r).toEqual({ ok: ['staff', 'services', 'accounts', 'history_users'], failed: ['resources'] });
     const kinds = db.query.mock.calls.map(c => c[1][1]);
-    expect(kinds).toEqual(['staff', 'services', 'accounts']);
+    expect(kinds).toEqual(['staff', 'services', 'accounts', 'history_users']);
     expect(db.query.mock.calls[0][1][2]).toBe(JSON.stringify([{ id: 1 }]));
   });
 });
@@ -101,4 +101,23 @@ describe('getBonusPercent', () => {
     db.oneOrNone.mockResolvedValueOnce(null);
     expect(await rc.getBonusPercent(1)).toBeNull();
   });
+});
+
+test('history cache stores only user ids and display names for this salon', async () => {
+  yc.list.mockImplementation(async (_, path) => path === '/company/77/users' ? [
+    { id: '32', name: ' Оператор А ', information: 'private', is_approved: true },
+    { id: 33, name: 'login@example.invalid' }, { id: -1, name: 'Ошибка' }, { id: '0x20', name: 'Ошибка' }, null,
+  ] : []);
+  await rc.refreshReference(salon);
+  expect(db.query.mock.calls.find(([, args]) => args[1] === 'history_users')[1])
+    .toEqual([1, 'history_users', JSON.stringify([{ id: 32, name: 'Оператор А' }])]);
+});
+
+test('missing company user permission preserves the previous directory and other refreshes', async () => {
+  yc.list.mockImplementation(async (_, path) => {
+    if (path.endsWith('/users')) throw Object.assign(new Error(), { status: 403 });
+    return [];
+  });
+  expect((await rc.refreshReference(salon)).failed).toEqual(['history_users']);
+  expect(db.query.mock.calls.some(([, args]) => args[1] === 'history_users')).toBe(false);
 });

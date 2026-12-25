@@ -6,11 +6,12 @@ const { isAdministrator } = require('./model');
 const logger = require('../../logger').createLogger('JournalReference');
 
 // Appointment labels are a local salon directory. Never overwrite them on warm-up or cron.
-const KINDS = ['staff', 'services', 'resources', 'accounts'];
+const KINDS = ['staff', 'services', 'resources', 'accounts', 'history_users'];
 const PATHS = {
   staff: cid => `/staff/${cid}`,
   services: cid => `/company/${cid}/services/`,
   resources: cid => `/resources/${cid}`,
+  history_users: cid => `/company/${cid}/users`,
   accounts: cid => `/accounts/${cid}`,
 };
 const UPSERT_REF = `INSERT INTO journal_reference_cache(salon_id,kind,payload,fetched_at) VALUES($1,$2,$3,NOW())
@@ -29,7 +30,8 @@ async function refreshReference(salon) {
   for (const kind of KINDS) {
     try {
       const value = await yc.list(salon, PATHS[kind](cid));
-      await db.query(UPSERT_REF, [salon.id, kind, JSON.stringify(value)]);
+      const payload = kind === 'history_users' ? require('./history-users').directory(value) : value;
+      await db.query(UPSERT_REF, [salon.id, kind, JSON.stringify(payload)]);
       ok.push(kind);
     } catch (e) {
       failed.push(kind);

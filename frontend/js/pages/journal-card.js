@@ -113,8 +113,9 @@ function jrBindExtraPanel(record, { canEdit, commentId, onEdit }) {
   const values = jrExtraValues(record);
   const modalBody = jrEl('jrModalBody'), column = main.parentElement;
   let mainScroll = 0, bodyScroll = 0;
-  const setOpen = open => {
+  const setOpen = (open, restoreFocus = true) => {
     if (open) {
+      jrCloseHistory(record.id, false);
       mainScroll = column?.scrollTop || 0;
       bodyScroll = modalBody.scrollTop;
     }
@@ -126,7 +127,7 @@ function jrBindExtraPanel(record, { canEdit, commentId, onEdit }) {
       closeButton.focus?.();
     } else {
       for (const dropdown of panel.querySelectorAll('details[open]')) dropdown.open = false;
-      openButton.focus?.({ preventScroll: true });
+      if (restoreFocus) openButton.focus?.({ preventScroll: true });
       if (column) column.scrollTop = mainScroll;
       modalBody.scrollTop = bodyScroll;
     }
@@ -236,6 +237,7 @@ function jrBindExtraPanel(record, { canEdit, commentId, onEdit }) {
       }
     });
   }
+  return () => { if (!panel.hidden) setOpen(false, false); };
 }
 // One field of the card's session edit; enables «Сохранить изменения».
 function jrCardEdit(key, value) {
@@ -296,7 +298,8 @@ function jrPhonePretty(digits) {
 }
 // A tile of the left/right grids: live (own id) or a disabled placeholder.
 function jrTile(title, icon, id = null, extra = '') {
-  const controls = id === 'jrExtraOpen' ? ' aria-controls="jrExtraPanel" aria-expanded="false"' : '';
+  const panel = { jrExtraOpen: 'jrExtraPanel', jrHistoryOpen: 'jrHistoryPanel' }[id];
+  const controls = panel ? ` aria-controls="${panel}" aria-expanded="false"` : '';
   return id ? `<button type="button" class="jr-tool-live jr-placeholder${extra}" id="${id}"${controls}>${jrIcon(icon)}<span>${title}</span></button>` : jrStub(title, icon);
 }
 function jrTools(record, card = false) {
@@ -307,7 +310,7 @@ function jrTools(record, card = false) {
     'Расширенные поля': card ? 'jrExtraOpen' : null,
     'Повторение записи': card && record && !record.deleted && jrAppointmentAllows('editComposition', record) ? 'jrRebook' : null };
   return `<div class="jr-tools">${[['ЕГИСЗ','egisz'],['Текущий прием','plus'],['Расширенные поля','list'],['Повторение записи','repeat'],['Уведомления о визите','bell'],['Списание расходников','box'],['История изменений','receipt']]
-    .map(([title, icon]) => jrTile(title, icon, ids[title])).join('')}</div>${live ? '<div id="jrHistory" class="jr-history-box" hidden></div>' : ''}`;
+    .map(([title, icon]) => jrTile(title, icon, ids[title])).join('')}</div>`;
 }
 function jrPhoneHtml(r) {
   if (!jrCanViewPhones(r)) return '<p class="jr-client-phone" aria-label="Телефон клиента скрыт">***********</p>';
@@ -448,7 +451,7 @@ function jrReadonlyAppointmentCard(record) {
     ${editLines && jrAppointmentAllows('editComposition', record) ? jrServicePicker(record) : ''}
     ${editLines ? '<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>Сохранить услуги</button>' : ''}
     ${record.comment ? '<h4>Комментарий к записи</h4><p>' + jrEscape(record.comment) + '</p>' : ''}
-    <button type="button" class="btn btn-sec" id="jrHistoryOpen">История изменений</button><div id="jrHistory" class="jr-history-box" hidden></div></section>`;
+    <button type="button" class="btn btn-sec" id="jrHistoryOpen" aria-controls="jrHistoryPanel" aria-expanded="false">История изменений</button>${jrHistoryPanel()}</section>`;
 }
 function jrAppointmentCard(record) {
   if (!jrCanEditJournal() || record.capabilities?.canEdit === false) return jrReadonlyAppointmentCard(record);
@@ -487,7 +490,7 @@ function jrAppointmentCard(record) {
       <div class="jr-move-row">${canEdit?`<button type="button" class="btn btn-sec jr-move-btn" id="jrMove">${jrIcon("move")}Перенести запись</button>`:`<button type="button" class="btn btn-sec jr-move-btn" disabled title="${jrEscape(editNote)}">${jrIcon("move")}Перенести запись</button>`}<button type="button" class="btn btn-sec jr-pencil" id="jrExtraToggle" title="Длительность, перерыв, уведомления" aria-label="Длительность, перерыв, уведомления" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon("pencil")}</button></div></div>
     <div id="jrExtraBox" class="jr-extra-box" hidden>${jrExtraFields(record)}</div>
     ${jrPinnedFields(record, canChange, 'jrCommentEdit')}${jrTools(record,true)}</aside>
-    <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canEditLine)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-catalog"><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canEditLine?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+(canCompose ? jrServicePicker(record) : ''):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div></div>${jrPaymentPanel(record,true)}</div>${jrExtraPanel(record, canChange)}</section>${jrClientPanel(record,false,true)}</div>
+    <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">${jrStatusBar(record,canChange)}${!canEdit?`<p class="jr-hint">${jrEscape(editNote)}</p>`:""}${jrServicesPanel(record,canEditLine)}<div id="jrGoodsLines" class="jr-goods-lines" aria-live="polite"></div><p id="jrGoodsSummary" class="jr-goods-summary"></p><div id="jrGoodsPayment"></div><p id="jrGoodsError" role="alert"></p><div class="jr-service-catalog"><div class="jr-service-tabs"><button type="button" id="jrTabServices" class="is-active" ${UIEvents.attrs("click","journal-card-1",[])}>${jrIcon("list")} Услуги</button><button type="button" id="jrTabGoods" ${UIEvents.attrs("click","journal-card-2",[])}>${jrIcon("box")} Товары</button></div><div id="jrServicesPane">${canEditLine?'<button type="button" id="jrEditServices" hidden>Изменить услуги, количество и стоимость</button>'+(canCompose ? jrServicePicker(record) : ''):""}</div><div id="jrGoodsPane" hidden></div><div id="jrConsumablesPane" hidden></div></div>${jrPaymentPanel(record,true)}</div>${jrExtraPanel(record, canChange)}${jrHistoryPanel()}</section>${jrClientPanel(record,false,true)}</div>
     <footer class="jr-booking-footer">${canEdit?'<button type="button" class="btn btn-sec" id="jrCancel">Отменить запись</button>':""}${jrCanReshape(record)||jrCanDeleteUnsent(record)?'<button type="button" class="btn btn-sec" id="jrDelete">Удалить запись</button>':""}${canChange?'<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>Сохранить запись</button>':jrStub("Сохранить запись","check","jr-stub-inline")}</footer>`;
 }
 
@@ -515,13 +518,14 @@ async function jrOpen(id) {
 }
 function jrRenderRecord(r) {
     const canEdit = jrCanEdit(r);
+    const historyFocused = document.activeElement?.id === 'jrHistoryClose';
     jrEl('jrModalBody').innerHTML = jrAppointmentCard(r);
     jrEl('jrModal').classList?.add('jr-dialog-card');
     jrSetCardStatus(r.deleted ? null : r.attendance);
     if (jrEl('jrModal')?.dataset) { if (r.paidFull) jrEl('jrModal').dataset.paidFull = '1'; else delete jrEl('jrModal').dataset.paidFull; }
     jrBindCopyPhone();
     if (!jrCanEditJournal() || r.capabilities?.canEdit === false) {
-      jrBindHistory(r);
+      jrBindHistory(r.id, null, historyFocused);
       if (jrCanViewPrescription(r) && jrEl('jrPrescriptionsOpen')) jrEl('jrPrescriptionsOpen').onclick = () => jrOpenPrescriptions(r);
       if (jrSpecialistCanEditLines(r)) {
         journal.session = jrNewSession({ recordId: r.id, servicesVersion: r.servicesVersion, specialistLines: true });
@@ -547,7 +551,7 @@ function jrRenderRecord(r) {
       if (r.sync.errorCode !== 'uncertain') jrEl('jrSyncDismiss').onclick = () => jrSyncAction(r.sync.outboxId, 'dismiss');
     }
     if (jrCanChange(r)) jrBindRecordEdit(r);
-    jrBindExtraPanel(r, { canEdit: jrCanChange(r), commentId: 'jrCommentEdit', onEdit: jrCardEdit });
+    const closeExtra = jrBindExtraPanel(r, { canEdit: jrCanChange(r), commentId: 'jrCommentEdit', onEdit: jrCardEdit });
     if (canEdit) {
       jrEl('jrMove').onclick = () => jrForm(r, { carry: journal.session?.edit ? { edit: journal.session.edit, servicesVersion: journal.session.servicesVersion } : null });
 
@@ -556,7 +560,7 @@ function jrRenderRecord(r) {
     if ((jrCanReshape(r) || jrCanDeleteUnsent(r)) && jrEl('jrDelete')) jrEl('jrDelete').onclick = () => jrDeleteRecord(r);
     if (!r.deleted && jrEl('jrRebook')) jrEl('jrRebook').onclick = () => jrRebook(r);
     jrBindClientPanel(r);
-    jrBindHistory(r);
+    jrBindHistory(r.id, closeExtra, historyFocused);
     // Lazy, once per opened card; errors stay inside the panel.
     if (jrCanUseStock() && typeof jrStockBind === 'function') jrStockBind(r);
     if (!jrCanUseStock()) for (const id of ['jrTabGoods', 'jrConsumablesOpen']) { const el = jrEl(id); if (el) { el.disabled = true; el.hidden = true; } }
@@ -585,27 +589,6 @@ function jrBindClientPanel(r) {
     if (jrCanViewPhones(r) && jrEl('jrTabChat')) {
       jrEl('jrTabChat').onclick = () => jrChatShowTab(r, 'chat');
       jrEl('jrTabClient').onclick = () => jrChatShowTab(r, 'client');
-    }
-}
-function jrBindHistory(r) {
-    const historyBtn = jrEl('jrHistoryOpen');
-    if (historyBtn) {
-      historyBtn.setAttribute?.('aria-controls', 'jrHistory');
-      historyBtn.setAttribute?.('aria-expanded', String(!!jrHistoryState(r.id)?.open));
-      historyBtn.onclick = () => jrToggleHistory(r.id);
-      // Polling while a package is being sent re-renders the card. Preserve
-      // both states: an intentionally closed panel must stay closed, and a
-      // loaded/open panel must retain its contents.
-      const kept = jrHistoryState(r.id), history = jrEl('jrHistory');
-      if (kept && history) {
-        history.hidden = !kept.open;
-        history.innerHTML = kept.html || (kept.loading ? '<p class="jr-hint">Загрузка истории…</p>' : '');
-        historyBtn.setAttribute?.('aria-expanded', String(kept.open));
-        // The card may be re-rendered by the local outbox poll. Refresh an
-        // open audit trail at once; jrLoadHistory's loading flag prevents a
-        // second request while the previous refresh is still in flight.
-        if (kept.open && !kept.loading) void jrLoadHistory(r.id);
-      }
     }
 }
 // The card is tinted by the visit status (like the block in the grid) and
@@ -805,76 +788,131 @@ function jrBindServiceLines(record, changed) {
 }
 
 // ---- History of changes (spec 4.2) and client panel (4.4) ----
-const jrMskStamp = iso => {
+function jrHistoryPanel() {
+  return `<section id="jrHistoryPanel" class="jr-extra-panel jr-history-panel" aria-labelledby="jrHistoryTitle" hidden>
+    <header class="jr-extra-header"><h3 id="jrHistoryTitle">История изменений</h3><button type="button" class="btn btn-sec" id="jrHistoryClose">Закрыть</button></header>
+    <div id="jrHistory" aria-live="polite"></div></section>`;
+}
+function jrHistoryTime(iso) {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('ru', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-};
-const jrHistoryValue = value => {
+  if (!iso || Number.isNaN(date.getTime())) return '—';
+  const timeZone = 'Europe/Moscow';
+  const day = date.toLocaleDateString('ru', { timeZone, weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })
+    .replace(/\s*г\.$/u, '').replace(/^./u, letter => letter.toLocaleUpperCase('ru'));
+  const time = date.toLocaleTimeString('ru', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return `<time datetime="${date.toISOString()}">${jrEscape(`${day}, ${time}`)}</time>`;
+}
+const jrHistoryValue = (value, field) => {
   if (value === null || value === undefined || value === '') return '—';
+  const staff = field === 'staff' && /^#([1-9]\d*)$/.exec(value);
+  if (staff) return journal.data?.staff?.find(item => String(item.id) === staff[1])?.name || value;
   return String(value);
 };
-const jrHistoryAuthor = event => event?.author || 'Автор не указан';
+const JR_HISTORY_FIELD_ICONS = new Map([
+  ['datetime', 'calendar'], ['staff', 'user'], ['client', 'user'], ['attendance', 'user'], ['services', 'list'],
+  ['duration', 'clock'], ['seance_length', 'clock'], ['technical_break', 'clock'], ['technical_break_duration', 'clock'],
+  ['comment', 'chat'], ['payment', 'card'], ['bonus_payment', 'wallet'],
+]);
 function jrHistoryHtml(events) {
   if (!events?.length) return '<p class="jr-hint">Изменений не зафиксировано. История изменений ведётся с 04.11.2026.</p>';
-  return `<ol class="jr-history">${events.map(e => `<li><div class="jr-history-head"><time>${jrEscape(jrMskStamp(e.at))}</time><strong>${jrEscape(jrHistoryAuthor(e))}</strong><span>${jrEscape(e.title || 'Изменение')}</span></div>${(e.changes || []).length ? `<ul>${e.changes.map(c => `<li>${jrEscape(c.label || c.field || 'Поле')}: ${jrEscape(jrHistoryValue(c.from))} → ${jrEscape(jrHistoryValue(c.to))}</li>`).join('')}</ul>` : ''}${e.error ? `<p class="jr-sync-failed-note">${jrEscape(e.error)}${e.errorCode ? ' (' + jrEscape(e.errorCode) + ')' : ''}</p>` : ''}</li>`).join('')}</ol>`;
+  return `<ol class="jr-history">${events.map(event => {
+    const creation = event.action === 'create' || !event.action && /^(?:Запись создана(?:\s|$)|создание(?:[,\s]|$))/iu.test(event.title || '');
+    const icon = creation ? 'check' : event.source === 'finance' ? 'receipt' : 'pencil';
+    const changes = (event.changes || []).map(change => {
+      const { field, label, from, to } = change;
+      const after = jrEscape(jrHistoryValue(to, field));
+      const values = creation && from == null ? after : `${jrEscape(jrHistoryValue(from, field))} → ${after}`;
+      return `<li>${jrIcon(JR_HISTORY_FIELD_ICONS.get(field) || 'file')}<span>${jrEscape(label || field || 'Поле')}: ${values}</span></li>`;
+    }).join('');
+    const error = event.error ? `<p class="jr-sync-failed-note">${jrEscape(event.error)}${event.errorCode ? ' (' + jrEscape(event.errorCode) + ')' : ''}</p>` : '';
+    return `<li><div class="jr-history-head">${jrIcon(icon)}<div><strong>${jrEscape(event.author || 'Автор не указан')}</strong> <span>— ${jrEscape(event.title || 'Изменение')} —</span> ${jrHistoryTime(event.at)}</div></div>${changes ? `<ul class="jr-history-changes">${changes}</ul>` : ''}${error}</li>`;
+  }).join('')}</ol>`;
 }
 function jrHistoryState(id) {
   const state = journal.history;
   return state && state.request === journal.modalRequest && String(state.id) === String(id) ? state : null;
 }
-function jrToggleHistory(id) {
+function jrBindHistory(id, closeExtra, restoreFocus) {
+  const button = jrEl('jrHistoryOpen'), panel = jrEl('jrHistoryPanel'), close = jrEl('jrHistoryClose');
+  if (!button || !panel || !close) return;
+  button.onclick = () => {
+    if (jrHistoryState(id)?.open) return jrCloseHistory(id);
+    closeExtra?.();
+    return jrOpenHistory(id);
+  };
+  close.onclick = () => jrCloseHistory(id);
+  panel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || panel.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    jrCloseHistory(id);
+  });
+  const state = jrHistoryState(id);
+  if (!state) journal.history = null;
+  jrShowHistory(!!state?.open);
+  if (state?.open) {
+    // Outbox polling can replace the card while history is open.
+    void jrLoadHistory(state);
+    if (restoreFocus) close.focus?.({ preventScroll: true });
+  }
+}
+function jrShowHistory(open) {
+  const panel = jrEl('jrHistoryPanel'), main = jrEl('jrExtraMain');
+  if (!panel) return;
+  panel.hidden = !open;
+  if (main) main.hidden = open;
+  jrEl('jrHistoryOpen')?.setAttribute?.('aria-expanded', String(open));
+}
+function jrOpenHistory(id) {
+  const state = jrHistoryState(id) || { id, request: journal.modalRequest };
+  const column = jrEl('jrHistoryPanel').parentElement;
+  state.mainScroll = column?.scrollTop || 0;
+  state.bodyScroll = jrEl('jrModalBody').scrollTop;
+  journal.history = state;
+  state.open = true;
+  jrShowHistory(true);
+  if (column) column.scrollTop = 0;
+  jrEl('jrHistoryClose').focus?.();
+  return jrLoadHistory(state);
+}
+function jrCloseHistory(id, restoreFocus = true) {
+  const state = jrHistoryState(id);
+  if (!state?.open) return;
+  state.open = false;
+  jrShowHistory(false);
+  const column = jrEl('jrHistoryPanel')?.parentElement;
+  if (restoreFocus) {
+    const button = jrEl('jrHistoryOpen');
+    const target = button?.getClientRects?.().length === 0 ? jrEl('jrMobileRecordTools') : button;
+    target?.focus?.({ preventScroll: true });
+  }
+  if (column) column.scrollTop = state.mainScroll;
+  jrEl('jrModalBody').scrollTop = state.bodyScroll;
+}
+function jrDrawHistory(state) {
   const box = jrEl('jrHistory');
   if (!box) return;
-  const current = jrHistoryState(id);
-  if (current?.open) {
-    current.open = false;
-    box.hidden = true;
-    jrEl('jrHistoryOpen')?.setAttribute?.('aria-expanded', 'false');
-    return;
-  }
-  if (current) {
-    current.open = true;
-    box.hidden = false;
-    jrEl('jrHistoryOpen')?.setAttribute?.('aria-expanded', 'true');
-    if (current.loading) {
-      box.innerHTML = current.html || '<p class="jr-hint">Загрузка истории…</p>';
-      return;
-    }
-    // The panel is a live audit trail. Reopening it refreshes local events
-    // immediately, including payments and queued edits.
-    return jrLoadHistory(id);
-  }
-  jrEl('jrHistoryOpen')?.setAttribute?.('aria-expanded', 'true');
-  return jrLoadHistory(id);
+  box.setAttribute?.('aria-busy', String(state.loading));
+  box.innerHTML = state.html || '<p class="jr-hint">Загрузка истории…</p>';
 }
-async function jrLoadHistory(id) {
-  const box = jrEl('jrHistory'), request = journal.modalRequest;
-  if (!box) return;
-  let state = jrHistoryState(id);
-  if (state?.loading) {
-    box.hidden = !state.open;
+async function jrLoadHistory(state) {
+  if (state.loading) {
+    jrDrawHistory(state);
     return;
   }
-  state = { request, id, open: true, loading: true, html: state?.html || null };
-  journal.history = state;
-  box.hidden = false;
-  box.innerHTML = '<p class="jr-hint">Загрузка истории…</p>';
+  state.loading = true;
+  jrDrawHistory(state);
+  let html;
   try {
-    const data = await jrApi(`records/${encodeURIComponent(id)}/history`);
-    if (request !== journal.modalRequest || journal.history !== state) return;
-    const html = jrHistoryHtml(data.events);
-    state.loading = false;
-    state.html = html;
-    const now = jrEl('jrHistory');
-    if (now) { now.hidden = !state.open; now.innerHTML = html; }
+    const data = await jrApi(`records/${encodeURIComponent(state.id)}/history`);
+    html = jrHistoryHtml(data.events);
   } catch (e) {
-    if (request !== journal.modalRequest || journal.history !== state) return;
-    state.loading = false;
-    state.html = `<p class="jr-hint">${jrEscape(e.message)}</p>`;
-    const now = jrEl('jrHistory');
-    if (now) { now.hidden = !state.open; now.innerHTML = state.html; }
+    html = `<p class="jr-hint">${jrEscape(e.message)}</p>`;
   }
+  if (state.request !== journal.modalRequest || journal.history !== state) return;
+  state.loading = false;
+  state.html = html;
+  jrDrawHistory(state);
 }
 const jrLongDate = iso => /^\d{4}-\d{2}-\d{2}/.test(String(iso || '')) ? new Date(String(iso).slice(0, 10) + 'T12:00:00+03:00').toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Moscow' }).replace(/\s*г\.$/, '') : null;
 function jrAge(iso, now = new Date()) {

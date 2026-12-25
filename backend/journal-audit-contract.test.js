@@ -87,3 +87,27 @@ test('an uncertain payment is not described as definitely failed or confirmed', 
   expect(event.title).toContain('результат не подтверждён');
   expect(event.error).toBe('Требуется сверка');
 });
+
+test('only a bound completed legacy create absorbs its YClients echo, never a later editor', () => {
+  const stored = row({ create: {} }, { kind: 'create', date: '2030-04-01', time: '10:00', staffId: 5, duration: 30 });
+  Object.assign(stored, { yclients_record_id: 17, status: 'done', steps: [{ kind: 'create', state: 'done' }] });
+  const create = { status: 'create', created_at: '2030-04-01T06:13:00Z',
+    data: { id: 17, api_id: '1', attendance: 0, staff: { name: 'Исполнитель' } } };
+  const update = { status: 'update', created_at: '2030-04-01T06:14:00Z', data: { ...create.data, attendance: 2 } };
+  const events = history.mergeHistory([create, update], [stored], new Map([[4, 'Renamed']]));
+  expect(events.map(e => e.author)).toEqual(['Неизвестно (YClients)', 'LoyalPro: Synthetic operator']);
+  expect(events[0].changes).toEqual([{ field: 'attendance', label: 'Статус', from: 'Ожидание', to: 'Подтвердил' }]);
+  for (const binding of [null, 18]) {
+    const separate = history.mergeHistory([create, create], [{ ...stored, yclients_record_id: binding }]);
+    expect(separate).toHaveLength(2);
+    expect(separate[0].changes.map(c => c.to)).toEqual(['Исполнитель', 'Ожидание']);
+  }
+});
+
+test('missing local snapshot name uses the package owner and retains changed resources', () => {
+  const stored = row({ edit: { resourceInstanceIds: [9] } }, { kind: 'patch', patch: { resource_instance_ids: [9] } });
+  stored.overlay.audit.actor.name = 'Неизвестный сотрудник';
+  expect(history.mergeHistory([], [stored], new Map([[4, 'Оператор']]))[0]).toMatchObject({
+    author: 'LoyalPro: Оператор', changes: [{ field: 'resources', to: '9' }],
+  });
+});
