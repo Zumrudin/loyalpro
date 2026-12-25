@@ -36,7 +36,7 @@ function live(salon) {
     services: () => yc.list(salon, `/company/${cid}/services/`),
     resources: () => yc.list(salon, `/resources/${cid}`),
     accounts: () => yc.list(salon, `/accounts/${cid}`),
-    labels: () => yc.list(salon, `/labels/${cid}`),
+    labels: () => reference.recordLabels(salon),
     schedule: (staffId, date) => yc.list(salon, `/schedule/${cid}/${staffId}/${date}/${date}`),
     records: (from, to) => yc.records(salon, from, to),
   };

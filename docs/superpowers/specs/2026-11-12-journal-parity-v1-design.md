@@ -148,7 +148,7 @@ DOM формы и несохранённые изменения сохраняю
 - `record-edit.js`: `patch` собирает `comment`, `seance_length`, `client`, `custom_color`, `record_labels`, `technical_break_duration`.
 - `outbox-worker.js`: шаг `delete` → `DELETE /record` (409/404 от YClients — «запись уже удалена» → `done`), запись `journal_record_prefs` перед `PUT` при наличии `notifyClient` в параметрах.
 - `model.js` `normalizeRecord`: добавить `online, isNew, comment, customColor, fontColor, labels, technicalBreak, clientPhone, visitCounts`; `recordsForDay` учитывает технический перерыв в занятости (слоты).
-- `reference-cache.js`: вид `labels` (`GET /labels/{cid}`), обновляется с остальными справочниками; `GET /day` отдаёт `labels`.
+- `reference-cache.js`: вид `labels` (`GET /labels/{cid}/2`, категории записей), обновляется с остальными справочниками; `GET /day` отдаёт `labels`.
 - Новые маршруты (`routes/journal.js`, owner/admin, no-store): `GET /week`, `GET /month`, `GET /records/:id/history`, `GET /clients/summary`.
 - Миграция: только `CREATE TABLE IF NOT EXISTS journal_record_prefs`; индексов сверх PK нет.
 - Безопасность: все запросы по `salon_id`; телефон — только в ответах роутера журнала; тексты YClients наружу не отдаются (502 `unavailable`); `api_id` формируется кодом, не из тела запроса.

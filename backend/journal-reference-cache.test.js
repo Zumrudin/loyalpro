@@ -18,12 +18,21 @@ describe('refreshReference', () => {
       return [{ id: 1 }];
     });
     const r = await rc.refreshReference(salon);
-    expect(yc.list.mock.calls.map(c => c[1])).toEqual(['/staff/77', '/company/77/services/', '/resources/77', '/accounts/77', '/labels/77']);
+    expect(yc.list.mock.calls.map(c => c[1])).toEqual(['/staff/77', '/company/77/services/', '/resources/77', '/accounts/77', '/labels/77/2']);
     expect(r).toEqual({ ok: ['staff', 'services', 'accounts', 'labels'], failed: ['resources'] });
     const kinds = db.query.mock.calls.map(c => c[1][1]);
     expect(kinds).toEqual(['staff', 'services', 'accounts', 'labels']);
     expect(db.query.mock.calls[0][1][2]).toBe(JSON.stringify([{ id: 1 }]));
   });
+});
+
+test('cache includes only active appointment categories for this location', async () => {
+  const active = { id: 8, salon_id: '77', entity: '2', deleted: '0', title: 'Тест', color: 'abcdef' };
+  yc.list.mockImplementation(async (_, path) => path === '/labels/77/2' ? [
+    active, { ...active, id: 9, deleted: '1' }, { ...active, id: 10, entity: '1' }, { ...active, id: 11, salon_id: 78 },
+  ] : []);
+  await rc.refreshReference(salon);
+  expect(db.query).toHaveBeenCalledWith(expect.any(String), [salon.id, 'labels', JSON.stringify([active])]);
 });
 
 describe('refreshSchedules', () => {
