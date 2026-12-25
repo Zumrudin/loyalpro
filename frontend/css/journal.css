@@ -1039,3 +1039,18 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 @media (min-width: 701px) {
   .jr-section-split:has(.jr-consumables) { grid-template-columns: minmax(210px, 23%) minmax(0, 1fr); }
 }
+
+.jr-material-picker { width: min(540px, 94vw); max-height: 85dvh; box-sizing: border-box; padding: 18px; border: 1px solid var(--bd); border-radius: 12px; color: var(--t); background: var(--card); }
+.jr-material-picker[open] { display: flex; flex-direction: column; gap: 12px; }
+.jr-material-picker::backdrop { background: rgb(0 0 0 / 35%); }
+.jr-material-picker header h3 { margin: 0 0 4px; }
+.jr-material-picker header span, .jr-material-tree small { color: var(--t2); }
+.jr-material-tree { overflow: auto; min-height: 0; }
+.jr-material-tree details { border-top: 1px solid var(--bd); }
+.jr-material-tree details > div { padding-left: 14px; }
+.jr-material-tree summary, .jr-material-tree label { padding: 9px 4px; cursor: pointer; }
+.jr-material-tree label { display: flex; align-items: center; gap: 8px; }
+.jr-material-tree label span { flex: 1; overflow-wrap: anywhere; }
+.jr-material-tree input[type=checkbox] { width: 16px; height: 16px; flex: none; }
+.jr-material-picker [hidden] { display: none; }
+.jr-material-picker footer { display: flex; justify-content: flex-end; gap: 8px; }

@@ -523,7 +523,7 @@ async function consumablesContext(salonId, recordId, q = db.query) {
     pending = patches.some((row) => row.status !== 'done' && !row.overlay.localVisit);
   }
   const rows = async (sql, params = [salonId]) => (await q(sql, params)).rows;
-  const goods = await rows(`SELECT id, yclients_good_id, title, article, service_unit, unit_equals, stock_active, unit_actual_cost
+  const goods = await rows(`SELECT id, yclients_good_id, title, article, category_path, category_title, local_category, service_unit, unit_equals, stock_active, unit_actual_cost
     FROM yclients_goods_catalog WHERE salon_id=$1 ORDER BY title,id`);
   const links = await rows('SELECT service_yc_id, staff_yc_id, tech_card_id, source FROM service_tech_cards WHERE salon_id=$1');
   const cards = await rows('SELECT id, title, items FROM tech_cards WHERE salon_id=$1');

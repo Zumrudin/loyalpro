@@ -35,7 +35,7 @@ isolated('visit consumables on PostgreSQL', () => {
         services JSONB, staff JSONB, visit_date DATE, status TEXT, PRIMARY KEY(salon_id,yclients_record_id));
       CREATE TABLE journal_outbox(id BIGINT PRIMARY KEY, salon_id INTEGER, yclients_record_id BIGINT,
         overlay JSONB, status TEXT, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
-      CREATE TABLE yclients_goods_catalog(id BIGINT PRIMARY KEY, salon_id INTEGER, yclients_good_id BIGINT, title TEXT,
+      CREATE TABLE yclients_goods_catalog(id BIGINT PRIMARY KEY, salon_id INTEGER, yclients_good_id BIGINT, title TEXT, category_path JSONB, category_title TEXT, local_category TEXT,
         service_unit TEXT, unit_equals NUMERIC, stock_active BOOLEAN DEFAULT TRUE, article TEXT, unit_actual_cost NUMERIC);
       CREATE TABLE tech_cards(id INTEGER PRIMARY KEY, salon_id INTEGER, title TEXT, items JSONB);
       CREATE TABLE service_tech_cards(salon_id INTEGER, service_yc_id BIGINT, staff_yc_id BIGINT,

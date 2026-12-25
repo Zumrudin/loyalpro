@@ -141,6 +141,7 @@ async function forRecord(salonId, recordId) {
     recordId, services, unassigned, defaultStorage: ctx.defaultStorage || null,
     goods: ctx.goods.map((g) => ({
       id: g.id, title: g.title, article: g.article, service_unit: g.service_unit,
+      category_path: g.category_path, category_title: g.category_title, local_category: g.local_category,
       stock_active: g.stock_active, unitPrice: priceMap.get(Number(g.id)) || 0,
     })),
     summary: {

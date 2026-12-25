@@ -8,6 +8,11 @@ const { withEnvironment } = require('./stock-e2e');
 const { pool } = require('../db');
 const root = path.join(__dirname, '../../frontend');
 async function checkConsumables(page, request, q) {
+  await q(`UPDATE yclients_goods_catalog SET category_path=$1 WHERE salon_id=1 AND id=1`,
+    [JSON.stringify([{ id: 8, title: 'Materials' }, { id: 9, title: 'Creams' }])]);
+  await q(`INSERT INTO yclients_goods_catalog(salon_id,yclients_good_id,title,source,article,category_path)
+    VALUES(1,901,'Synthetic gauze','loyalpro','GAUZE-1',$1)`,
+    [JSON.stringify([{ id: 8, title: 'Materials' }, { id: 10, title: 'Dressings' }])]);
   await page.setViewport({ width: 1280, height: 850 });
   await page.evaluate(() => {
     journal.modalRequest = 1;
@@ -48,8 +53,29 @@ async function checkConsumables(page, request, q) {
   await open();
   await page.click('[data-remove-stock-good="1"]');
   assert.equal(await page.$(qty), null);
-  await page.$eval('[data-stock-search]', el => { el.value = document.querySelector('#jrConsumableGoods option').value; });
   await page.click('[data-add-stock-good]');
+  await page.$eval('[data-stock-search]', el => {
+    el.value = [...document.querySelectorAll('#jrConsumableGoods option')].find(o => o.value.includes('cream')).value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.equal(await page.$eval(qty, el => Number(el.value)), 1);
+  await page.click('[data-remove-stock-good="1"]');
+  await page.click('[data-stock-picker]');
+  const picker = '.jr-material-picker[open]';
+  assert.equal(await page.$$eval(picker + ' details[open]', els => els.length), 0);
+  await page.click(picker + ' summary');
+  await page.click(picker + ' details details summary');
+  await page.click(picker + ' input[value="1"]');
+  await page.type(picker + ' input[type=search]', 'GAUZE-1');
+  await page.click(picker + ' label:not([hidden]) input[type=checkbox]');
+  await page.click(picker + ' [data-picker-add]');
+  assert.equal(await page.$$eval(qty, els => els.length), 2);
+  await page.click('[data-stock-picker]');
+  assert.equal(await page.$$eval(picker + ' details[open]', els => els.length), 0);
+  assert.equal(await page.$$eval(picker + ' input:disabled:checked', els => els.length), 2);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector(picker, {hidden: true});
+  await page.click('[data-remove-stock-good]:not([data-remove-stock-good="1"])');
   await page.$eval(qty, el => {
     el.value = '1.5';
     el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -76,6 +102,9 @@ async function checkConsumables(page, request, q) {
   assert.equal((await request('GET', path)).summary.actual, 9);
   await page.setViewport({ width: 390, height: 844 });
   assert(await page.$eval('.jr-consumables', el => el.scrollWidth <= el.clientWidth + 1));
+  await page.click('[data-stock-picker]');
+  assert(await page.$eval(picker, el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1));
+  await page.click(picker + ' [data-picker-close]');
   await page.evaluate(() => jrSectionClose(true));
   assert.equal(await page.$eval('#jrCommentEdit', el => el.value), 'synthetic draft');
   await page.evaluate(() => document.getElementById('jrModal').close());

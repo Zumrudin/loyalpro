@@ -506,6 +506,89 @@ function jrStockOpenConsumables() {
   return jrStockRefresh();
 }
 
+function jrStockAddMaterial(service, good, perUnit = 1) {
+  const goodRowId = Number(good.id);
+  if (service.lines.has(goodRowId)) return;
+  service.lines.set(goodRowId, {
+    goodRowId, title: good.title, unit: good.service_unit, unitPrice: Number(good.unitPrice) || 0,
+    perUnit, qtyBase: Math.round(Number(perUnit) * service.count * 1e4) / 1e4,
+  });
+}
+
+function jrStockMaterialTree(goods, service) {
+  const root = { children: new Map(), goods: [] };
+  for (const good of goods) {
+    let parts = good.category_path;
+    if (good.local_category) parts = [{ title: good.local_category }];
+    if (!Array.isArray(parts) || !parts.length) parts = [{ title: good.category_title || "Без категории" }];
+    let node = root;
+    for (const part of parts) {
+      const title = part?.title || "Без категории";
+      const key = part?.id ?? title;
+      if (!node.children.has(key)) node.children.set(key, { title, children: new Map(), goods: [] });
+      node = node.children.get(key);
+    }
+    node.goods.push(good);
+  }
+  function branches(node) {
+    return [...node.children.values()].sort((a,b) => a.title.localeCompare(b.title, "ru")).map(child =>
+      `<details><summary>${stockEsc(child.title)}</summary><div>${branches(child)}${child.goods.map(g => {
+        const used = service.lines.has(Number(g.id));
+        return `<label><input type="checkbox" value="${Number(g.id)}" ${used ? "checked disabled" : ""}>
+          <span>${stockEsc(g.title)}${g.article ? ` <small>${stockEsc(g.article)}</small>` : ""}</span>
+          <small>${used ? "Уже добавлен" : stockEsc(g.service_unit)}</small></label>`;
+      }).join("")}</div></details>`).join("");
+  }
+  return branches(root);
+}
+
+function jrStockChooseMaterials(draft, service, trigger, apply) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "jr-material-picker";
+  dialog.setAttribute("aria-labelledby", "jrMaterialPickerTitle");
+  dialog.innerHTML = `<header><h3 id="jrMaterialPickerTitle">Добавить из каталога</h3><span>${stockEsc(service.title)}</span></header>
+    <input type="search" aria-label="Поиск по названию или артикулу" placeholder="Название или артикул">
+    <div class="jr-material-tree">${jrStockMaterialTree(draft.catalog.values(), service)}</div>
+    <p data-picker-empty hidden>Расходники не найдены</p>
+    <footer><button type="button" class="btn btn-sec" data-picker-close>Отмена</button>
+    <button type="button" class="btn btn-pri" data-picker-add disabled>Добавить выбранные</button></footer>`;
+  trigger.closest(".jr-consumables").appendChild(dialog);
+  const search = dialog.querySelector("input[type=search]");
+  const labels = [...dialog.querySelectorAll(".jr-material-tree label")];
+  const branches = [...dialog.querySelectorAll("details")].reverse();
+  const confirm = dialog.querySelector("[data-picker-add]");
+  const selected = () => [...dialog.querySelectorAll("input[type=checkbox]:checked:not(:disabled)")];
+  dialog.querySelector("[data-picker-empty]").hidden = labels.length > 0;
+  search.oninput = () => {
+    const term = search.value.trim().toLocaleLowerCase("ru");
+    for (const label of labels)
+      label.hidden = !label.querySelector("span").textContent.toLocaleLowerCase("ru").includes(term);
+    for (const branch of branches) {
+      branch.hidden = !branch.querySelector("label:not([hidden])");
+      branch.open = !!term && !branch.hidden;
+    }
+    dialog.querySelector("[data-picker-empty]").hidden = labels.some(label => !label.hidden);
+  };
+  dialog.onchange = () => {
+    const count = selected().length;
+    confirm.disabled = !count;
+    confirm.textContent = count ? `Добавить выбранные (${count})` : "Добавить выбранные";
+  };
+  dialog.querySelector("[data-picker-close]").onclick = () => dialog.close();
+  confirm.onclick = () => {
+    const ids = new Set(selected().map(input => Number(input.value)));
+    for (const good of draft.catalog.values()) if (ids.has(Number(good.id))) jrStockAddMaterial(service, good);
+    dialog.close();
+    apply();
+  };
+  dialog.onkeydown = event => {
+    if (event.key === "Escape") event.stopPropagation();
+  };
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+  search.focus();
+}
+
 async function jrStockRefresh(force = false, status = "") {
   if (!force && (jrStockState.consumables?.dirty || jrStockState.consumables?.saving)) return;
   const section = journal.section;
@@ -530,6 +613,25 @@ async function jrStockRefresh(force = false, status = "") {
     page.querySelector("[data-stock-status]").textContent = status;
     page.oninput = (event) => {
       const field = event.target;
+      const pending = field.closest("[data-pending-row]");
+      if (pending) {
+        const service = draft.services.get(Number(pending.closest("[data-service-id]").dataset.serviceId));
+        const key = Number(pending.dataset.pendingRow);
+        const row = service.pending.get(key);
+        if (field.matches("[data-stock-search]")) {
+          row.search = field.value;
+          const good = draft.catalog.get(field.value.trim());
+          field.setCustomValidity(good && service.lines.has(Number(good.id)) ? "Этот расходник уже добавлен." : "");
+          if (good && field.validity.valid) {
+            jrStockAddMaterial(service, good, row.perUnit);
+            service.pending.delete(key);
+            render();
+            page.querySelector(`[data-service-id="${service.id}"] [data-stock-good="${Number(good.id)}"]`).focus();
+          }
+        } else row.perUnit = field.value;
+        draft.dirty = true;
+        return;
+      }
       if (!field.matches("[data-stock-good]")) return;
       const service = draft.services.get(Number(field.closest("[data-service-id]").dataset.serviceId));
       const row = service.lines.get(Number(field.dataset.stockGood));
@@ -552,18 +654,20 @@ async function jrStockRefresh(force = false, status = "") {
       if (!block) return;
       const service = draft.services.get(Number(block.dataset.serviceId));
       if (button.hasAttribute("data-add-stock-good")) {
-        const input = block.querySelector("[data-stock-search]");
-        const good = draft.catalog.get(input.value.trim());
-        if (!good || service.lines.has(Number(good.id))) {
-          input.setCustomValidity(good ? "Этот расходник уже добавлен." : "Выберите расходник из списка.");
-          input.reportValidity();
-          input.setCustomValidity("");
-          return;
-        }
-        service.lines.set(Number(good.id), {
-          goodRowId: Number(good.id), title: good.title, unit: good.service_unit,
-          unitPrice: Number(good.unitPrice) || 0, perUnit: 1, qtyBase: service.count,
+        const key = ++draft.nextRow;
+        service.pending.set(key, { search: "", perUnit: 1 });
+        render();
+        page.querySelector(`[data-pending-row="${key}"] [data-stock-search]`).focus();
+        return;
+      } else if (button.hasAttribute("data-stock-picker")) {
+        jrStockChooseMaterials(draft, service, button, () => {
+          draft.dirty = true;
+          render();
+          page.querySelector(`[data-service-id="${service.id}"] [data-stock-picker]`).focus();
         });
+        return;
+      } else if (button.hasAttribute("data-remove-pending")) {
+        service.pending.delete(Number(button.dataset.removePending));
       } else if (button.hasAttribute("data-remove-stock-good")) {
         service.lines.delete(Number(button.dataset.removeStockGood));
       } else return;
@@ -575,9 +679,9 @@ async function jrStockRefresh(force = false, status = "") {
   }
 }
 async function jrStockSaveConsumables(draft, page, button, isCurrent) {
-  const pending = [...page.querySelectorAll("[data-stock-search]")].find(input => input.value.trim());
+  const pending = [...page.querySelectorAll("[data-stock-search]")].find(input => input.value.trim() || input.closest('[data-pending-row]').querySelector('input[type=number]').value !== '1');
   if (pending) {
-    pending.setCustomValidity("Добавьте выбранный расходник или очистите поиск.");
+    pending.setCustomValidity("Выберите расходник из подсказок или удалите незаполненную строку.");
     pending.reportValidity();
     pending.setCustomValidity("");
     return;
@@ -624,9 +728,9 @@ function jrStockConsumablesDraft(data) {
         perUnit: Number(perUnit.toFixed(8)),
       });
     }
-    return [Number(service.id), { ...service, count, lines }];
+    return [Number(service.id), { ...service, count, lines, pending: new Map() }];
   }));
-  return { data, services, catalog, dirty: false, saving: false };
+  return { data, services, catalog, nextRow: 0, dirty: false, saving: false };
 }
 function jrStockConsumablesHtml(draft) {
   const { data, services, catalog } = draft;
@@ -647,8 +751,14 @@ function jrStockConsumablesHtml(draft) {
       ${service.applied && service.appliedCount !== service.count ? `<p class="jr-hint">Ранее списано за ${Number(service.appliedCount)} усл. После сохранения склад учтёт новое количество.</p>` : ""}
       <div class="jr-cons-card"><span>Технологическая карта</span><strong>${stockEsc(service.techCard?.title || "Не выбрана")}</strong></div>
       <div class="jr-cons-head" aria-hidden="true"><span>Расходник</span><span>Склад</span><span>Количество</span><span>Стоимость</span></div>
-      ${rows || '<p class="jr-cons-empty">Расходники не добавлены</p>'}
-      <div class="jr-cons-tools">${editable ? `<div><input type="search" aria-label="Название или артикул расходника" placeholder="Название или артикул" list="jrConsumableGoods" data-stock-search><button type="button" class="btn btn-sec" data-add-stock-good>+ Добавить</button></div>` : ""}
+      ${rows}
+      ${[...service.pending].map(([key,row]) => `<div class="jr-cons-row" data-pending-row="${key}">
+        <input class="jr-cons-name" type="search" aria-label="Название или артикул расходника" placeholder="Название или артикул" list="jrConsumableGoods" data-stock-search value="${stockEsc(row.search)}">
+        <span class="jr-cons-storage">${stockEsc(data.defaultStorage?.title || "Не указан")}</span>
+        <label class="jr-cons-qty"><input type="number" aria-label="Количество за одну услугу" min="0" step="any" value="${stockEsc(row.perUnit)}"></label><span>—</span>
+        <button type="button" class="jr-cons-remove" data-remove-pending="${key}" aria-label="Убрать пустую строку">${jrIcon("trash")}</button></div>`).join("")}
+      ${rows || service.pending.size ? '' : '<p class="jr-cons-empty">Расходники не добавлены</p>'}
+      <div class="jr-cons-tools">${editable ? `<div><button type="button" class="btn btn-sec" data-add-stock-good>+ Добавить</button><button type="button" class="btn btn-sec" data-stock-picker>Добавить из списка</button></div>` : ""}
       <span>Итого: <strong data-service-total></strong></span></div>
     </section>`;
   }).join("");
