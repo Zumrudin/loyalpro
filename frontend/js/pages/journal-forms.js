@@ -358,7 +358,7 @@ function jrMoveServices(record, lines) {
   if (!lines) return jrServicesPanel(record);
   const services = lines.map(line => {
     const saved = record.services.find(s => Number(s.id) === Number(line.serviceId));
-    const title = saved?.title || journal.data.services.find(s => Number(s.yclientsId) === Number(line.serviceId))?.title;
+    const title = saved?.title || journal.data.services.find(s => jrRecordServiceKey(s) === Number(line.serviceId))?.title;
     return { ...saved, id: line.serviceId, title, quantity: line.quantity, unitPrice: line.unitPrice,
       cost: jrLineCalculation(line)?.total };
   });

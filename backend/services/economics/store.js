@@ -287,8 +287,10 @@ const RECEIPTS_SQL = `
   ORDER BY good_id, create_date DESC`;
 
 const CATALOG_SQL = `
-  SELECT yclients_good_id AS good_id, title, unit, service_unit, unit_equals, actual_cost, unit_actual_cost, last_receipt_price, last_receipt_at
-  FROM yclients_goods_catalog WHERE salon_id = $1 AND yclients_good_id = ANY($2::bigint[])`;
+  SELECT requested.good_id, c.title, c.unit, c.service_unit, c.unit_equals, c.actual_cost, c.unit_actual_cost, c.last_receipt_price, c.last_receipt_at
+  FROM unnest($2::bigint[]) AS requested(good_id) JOIN yclients_goods_catalog c ON c.salon_id = $1
+    AND ((requested.good_id > 0 AND c.yclients_good_id = requested.good_id)
+      OR (requested.good_id < 0 AND c.id = -requested.good_id))`;
 
 const OVERRIDES_SQL = `SELECT good_id, unit_price, note FROM goods_price_overrides WHERE salon_id = $1`;
 const CARDS_SQL = `SELECT id, yc_card_id, title, items, source, synced_at, updated_at FROM tech_cards WHERE salon_id = $1`;
@@ -350,12 +352,12 @@ async function loadPeriod(salonId, from, to) {
     db.oneOrNone(SETTINGS_SQL, [salonId]), db.any(FIXED_SQL, [salonId]), db.any(EQUIPMENT_SQL, [salonId]),
     db.oneOrNone(CAPACITY_SQL, [salonId, from, to]), db.any(OVERRIDES_SQL, [salonId]),
   ]);
-  const cards = new Map(cardRows.map(c => [Number(c.id), { ...c, id: Number(c.id), yc_card_id: toInt(c.yc_card_id), items: Array.isArray(c.items) ? c.items : [] }]));
+  const cards = new Map(cardRows.map(c => [Number(c.id), { ...c, id: Number(c.id), yc_card_id: toInt(c.yc_card_id), items: (Array.isArray(c.items) ? c.items : []).map(it => it.good_row_id ? { ...it, good_id: -Number(it.good_row_id) } : it) }]));
   const links = linkRows.map(l => ({ ...l, service_yc_id: toInt(l.service_yc_id), staff_yc_id: toInt(l.staff_yc_id), tech_card_id: toInt(l.tech_card_id) }));
 
   const goodIds = new Set();
   for (const c of cons) if (c.good_id) goodIds.add(toInt(c.good_id));
-  for (const card of cards.values()) for (const it of card.items) if (it && Number(it.good_id) > 0) goodIds.add(Number(it.good_id));
+  for (const card of cards.values()) for (const it of card.items) if (it && Number(it.good_id) !== 0 && Number.isSafeInteger(Number(it.good_id))) goodIds.add(Number(it.good_id));
   const goodList = [...goodIds];
   const [receiptRows, catalogRows] = goodList.length
     ? await Promise.all([db.any(RECEIPTS_SQL, [salonId, goodList, to]), db.any(CATALOG_SQL, [salonId, goodList])])
@@ -390,7 +392,7 @@ async function listGoods(salonId, { search = '', onlyConsumables = false } = {})
   if (search) { params.push(`%${String(search).replace(/[\\%_]/g, '\\$&')}%`); where += ` AND c.title ILIKE $${params.length}`; }
   if (onlyConsumables) where += ` AND EXISTS (SELECT 1 FROM goods_transactions t WHERE t.salon_id = c.salon_id AND t.good_id = c.yclients_good_id AND t.type_id = 2 AND t.deleted_at IS NULL)`;
   return db.any(`
-    SELECT c.yclients_good_id AS good_id, c.title, c.category_title, c.unit, c.service_unit, c.unit_equals, c.actual_cost, c.unit_actual_cost,
+    SELECT c.id AS good_row_id, c.yclients_good_id AS good_id, c.title, c.category_title, c.unit, c.service_unit, c.unit_equals, c.actual_cost, c.unit_actual_cost,
            c.last_receipt_price, c.last_receipt_at, o.unit_price AS override_price, o.note AS override_note
     FROM yclients_goods_catalog c
     LEFT JOIN goods_price_overrides o ON o.salon_id = c.salon_id AND o.good_id = c.yclients_good_id
@@ -414,6 +416,22 @@ async function listTechCards(salonId) {
     SELECT c.id, c.yc_card_id, c.title, c.items, c.source, c.synced_at, c.updated_at,
            (SELECT count(*)::int FROM service_tech_cards l WHERE l.tech_card_id = c.id AND l.salon_id = c.salon_id) AS links
     FROM tech_cards c WHERE c.salon_id = $1 ORDER BY c.source, c.title`, [salonId]);
+}
+// Signed service keys use a distinct namespace for catalog services with no
+// external service. Their technical cards are ordinary salon-owned cards.
+async function listCardBindingServices(salonId) {
+  return db.any(`WITH catalog AS (
+    SELECT c.title, CASE WHEN c.yclients_company_id::text=s.yclients_company_id::text AND c.yclients_id>0
+      THEN c.yclients_id ELSE -c.id END AS service_key
+    FROM service_catalog c JOIN salons s ON s.id=c.salon_id WHERE c.salon_id=$1 AND c.active)
+    SELECT c.title, c.service_key AS service_yc_id, l.tech_card_id, l.source AS link_source
+    FROM catalog c LEFT JOIN service_tech_cards l ON l.salon_id=$1 AND l.service_yc_id=c.service_key
+      AND l.staff_yc_id IS NULL ORDER BY c.title,c.service_key`, [salonId]);
+}
+async function localCardServiceExists(salonId, localId) {
+  return !!(await db.oneOrNone(`SELECT c.id FROM service_catalog c JOIN salons s ON s.id=c.salon_id
+    WHERE c.salon_id=$1 AND c.id=$2 AND (c.yclients_id IS NULL OR c.yclients_company_id::text
+      IS DISTINCT FROM s.yclients_company_id::text)`, [salonId, localId]));
 }
 async function insertManualCard(salonId, card) {
   const r = await db.one(`INSERT INTO tech_cards (salon_id, yc_card_id, title, items, source, updated_at) VALUES ($1, NULL, $2, $3::jsonb, 'manual', NOW()) RETURNING id`,
@@ -561,5 +579,5 @@ module.exports = { listFixedCosts, insertFixedCost, updateFixedCost, deleteFixed
   upsertTechCard, upsertServiceTechCard, listTechCardIdsByYc, listRecordsToLearn, RECORDS_TO_LEARN_SQL, listWriteoffGapDays, GAP_DAYS_SQL,
   loadPeriod, normSettings, DEFAULT_SETTINGS, RECORDS_SQL, CONSUMABLES_SQL, PAYMENTS_SQL, RECEIPTS_SQL, CATALOG_SQL,
   OVERRIDES_SQL, CARDS_SQL, LINKS_SQL, PAY_SCHEMES_SQL, PAY_ASSIGNMENTS_SQL, SETTINGS_SQL, FIXED_SQL, EQUIPMENT_SQL, CAPACITY_SQL,
-  listGoods, listReceipts, setPriceOverride, listTechCards, insertManualCard, updateManualCard, deleteManualCard, techCardExists,
+  listGoods, listReceipts, setPriceOverride, listTechCards, listCardBindingServices, localCardServiceExists, insertManualCard, updateManualCard, deleteManualCard, techCardExists,
   clearServiceTechCard, listDictionaryStaff, listRecentServices, DICT_STAFF_SQL, RECENT_SERVICES_SQL, listPaySchemes, listPayAssignments, paySchemeExists, insertPayScheme, updatePayScheme, deletePayScheme, insertPayAssignment, updatePayAssignment, deletePayAssignment, getSettings, saveSettings, listAccounts };

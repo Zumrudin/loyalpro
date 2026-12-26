@@ -390,20 +390,27 @@ async function ecoLoadTechCards(containerId = 'ecoTechCards') {
   const el = document.getElementById(containerId);
   const qs = ecoQs(); const seq = ++_ecoCardsSeq;
   try {
-    const [cov, cards] = await Promise.all([api('GET', `/api/economics/coverage?${qs}`), api('GET', '/api/economics/tech-cards')]);
+    const [cov, cards] = await Promise.all([api('GET', `/api/economics/coverage?${qs}`), api('GET', '/api/economics/tech-cards?catalog=1')]);
     if (seq !== _ecoCardsSeq || qs !== ecoQs()) return;
     el.className = '';
     _eco.cards = cards.cards || [];
     const cardOpts = (sel) => `<option value="">— выбрать техкарту —</option>` + _eco.cards.map(c => `<option value="${Number(c.id)}" ${sel === c.id ? 'selected' : ''}>${esc(c.title)}${c.source === 'manual' ? ' (норма LoyalPro)' : ''}</option>`).join('');
-    const rows = (cov.services || []).map(s => {
+    const services = [...(cov.services || [])];
+    const periodIds = new Set(services.map(service => Number(service.service_yc_id)));
+    for (const service of cards.bindingServices || []) {
+      if (periodIds.has(Number(service.service_yc_id))) continue;
+      const card = _eco.cards.find(c => Number(c.id) === Number(service.tech_card_id));
+      services.push({ ...service, catalogOnly: true, tech_card: card ? { ...card, source: service.link_source } : null });
+    }
+    const rows = services.map(s => {
       const tc = s.tech_card; const sid = Number(s.service_yc_id);
       const sugg = (s.suggestions || []).map(x => `<button class="btn btn-sm" ${UIEvents.attrs("click","economics-8",[UIEvents.value(sid),UIEvents.value(Number(x.tech_card_id))])}>Похоже: ${esc(x.title)}</button>`).join(' ');
       return `<tr>
-        <td>${esc(s.title)}<div class="eco-kpi-sub">${esc(ecoCoverageHint(s))}</div></td>
+        <td>${esc(s.title)}<div class="eco-kpi-sub">${s.catalogOnly ? 'Каталог услуг' : esc(ecoCoverageHint(s))}</div></td>
         <td>${tc?`<b>${esc(tc.title)}</b> <span class="badge eco-badge-muted">${esc(tc.source)}${tc.staff_yc_id?' · сотрудник '+esc(String(tc.staff_yc_id)):''}</span><div class="eco-kpi-sub">${esc(ecoCardItemsText(tc.items))}</div>`:`<span class="badge eco-badge-warn">нет техкарты</span> ${sugg}`}</td>
         <td><div class="eco-actions">
           <select ${UIEvents.attrs("change","economics-9",[UIEvents.value(sid)])}>${cardOpts(tc?tc.id:null)}</select>
-          <button class="btn btn-sm" data-staff="${escAttr((s.staff_yc_ids||[]).join(','))}" ${UIEvents.attrs("click","economics-10",[UIEvents.value(sid)])} title="default_for_staff_and_service по каждому исполнителю (≤4 вызова)">Найти в YClients</button>
+          ${!s.catalogOnly ? `<button class="btn btn-sm" data-staff="${escAttr((s.staff_yc_ids||[]).join(','))}" ${UIEvents.attrs("click","economics-10",[UIEvents.value(sid)])} title="default_for_staff_and_service по каждому исполнителю (≤4 вызова)">Найти в YClients</button>` : ''}
           ${tc&&tc.source==='manual'?`<button class="btn btn-sm" ${UIEvents.attrs("click","economics-11",[UIEvents.value(sid),UIEvents.value(tc.staff_yc_id!=null?Number(tc.staff_yc_id):null)])}>Отвязать</button>`:''}
         </div></td></tr>`;
     }).join('');
@@ -411,9 +418,9 @@ async function ecoLoadTechCards(containerId = 'ecoTechCards') {
     const open = document.getElementById('ecoManualForm');
     const keepForm = open && open.firstChild ? open : null; // открытую форму переносим узлом — набранные значения сохраняются
     if (keepForm) keepForm.remove();
-    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">📋 Техкарты и покрытие</div><div class="bc-head-sub">Услуги периода: есть ли норма и доля визитов со списаниями — рабочий список «что заполнить в YClients»</div></div>
+    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">📋 Техкарты и покрытие</div><div class="bc-head-sub">Техкарта задаёт расходники и количество на одну услугу.</div></div>
         <div class="eco-toolbar"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-13",[])}>⟳ Импорт из YClients</button><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-14",[])}>+ Завести норму</button></div></div>
-      <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Услуга</th><th>Техкарта</th><th>Привязка</th></tr></thead><tbody>${rows||'<tr><td colspan="3" class="empty">Визитов в периоде нет</td></tr>'}</tbody></table></div></div>
+      <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Услуга</th><th>Техкарта</th><th>Привязка</th></tr></thead><tbody>${rows||'<tr><td colspan="3" class="empty">Услуги не найдены</td></tr>'}</tbody></table></div></div>
       <div id="ecoManualForm"></div>
       <h4 class="eco-h4">Нормы LoyalPro (ручные)</h4>
       <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Название</th><th>Состав</th><th class="num">Привязок</th><th></th></tr></thead><tbody>${manual||'<tr><td colspan="4" class="empty">Ручных норм нет</td></tr>'}</tbody></table></div></div>
@@ -459,13 +466,13 @@ async function ecoNewManual() {
     <div id="ecoManItems"></div>
     <button class="btn btn-sm" ${UIEvents.attrs("click","economics-15",[])}>+ Позиция</button>
     <div class="eco-actions" style="margin-top:10px"><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-16",[])}>Сохранить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-17",[])}>Отмена</button></div></div>`;
-  if (!_eco.consGoods) { try { _eco.consGoods = (await api('GET', '/api/economics/goods?only_consumables=1')).goods || []; } catch { _eco.consGoods = []; } }
+  if (!_eco.consGoods) { try { _eco.consGoods = (await api('GET', '/api/economics/goods')).goods || []; } catch { _eco.consGoods = []; } }
   ecoManAddItem();
 }
 function ecoManAddItem() {
   const box = document.getElementById('ecoManItems'); if (!box) return;
   const goods = _eco.consGoods || [];
-  const opts = '<option value="">— товар —</option>' + goods.map(g => `<option value="${Number(g.good_id)}" data-unit="${escAttr(ecoGoodsUnit(g).main)}">${esc(g.title)}</option>`).join('');
+  const opts = '<option value="">— товар —</option>' + goods.map(g => `<option value="${g.good_id == null ? `local:${Number(g.good_row_id)}` : Number(g.good_id)}" data-unit="${escAttr(ecoGoodsUnit(g).main)}">${esc(g.title)}</option>`).join('');
   box.insertAdjacentHTML('beforeend', `<div class="eco-form eco-man-item">
     <div class="fg"><label class="fl">Товар</label>${goods.length ? `<select class="eco-man-good" ${UIEvents.attrs("change","economics-18",[])}>${opts}</select>` : '<input class="eco-man-good" inputmode="numeric" placeholder="id товара YClients">'}</div>
     <div class="fg"><label class="fl">Количество</label><input class="eco-man-amount" inputmode="decimal"></div>

@@ -37,7 +37,7 @@ function parse(input) {
     out.attendance = input.attendance;
   }
   if (input.lines !== undefined) {
-    try { out.lines = pricing.quote(input.lines, input.lines.map(l => Number(l.serviceId))).lines; }
+    try { out.lines = pricing.quote(input.lines, input.lines.map(l => Number(l.serviceId)), { allowLocal: true }).lines; }
     catch (_) { m.fail('Проверьте услуги, количество, цену и скидку.'); }
   }
   if (input.comment !== undefined) {
@@ -119,23 +119,30 @@ async function patch(salon, record, input, src, availability, paid = false, appo
   if (edit.lines) {
     const existing = record.services || [];
     const all = await src.services();
+    const includeLocal = src.kind === 'local';
+    if (!includeLocal && edit.lines.some(line => line.serviceId < 0)) m.fail('Локальные услуги доступны только в журнале LoyalPro.', 409);
     const policy = require('../service-catalog-policy');
     const managed = await policy.load(salon.id);
     const addedIds = edit.lines.filter(l => !existing.some(s => Number(s.id) === l.serviceId)).map(l => l.serviceId);
-    const added = await require('./service-assignments').requireAssigned(salon.id, addedIds, record.staff_id);
+    const added = await require('./service-assignments').requireAssigned(salon.id, addedIds, record.staff_id, { includeLocal });
     require('./line-permissions').checkEdit(edit.lines, existing, appointmentAccess, id => {
-      const service = added.find(s => Number(s.yclientsId) === id);
+      const service = added.find(s => Number(s.recordServiceId ?? s.yclientsId) === id);
       return service?.staffDetails?.find(s => Number(s.id) === Number(record.staff_id))?.priceMin ?? service?.priceMin;
     });
     out.services = edit.lines.map(l => {
       const old = existing.find(s => Number(s.id) === l.serviceId);
-      const service = all.find(s => Number(s.id) === l.serviceId);
-      if (!old) policy.pair(managed, l.serviceId, record.staff_id);
-      if (!old && (!service || service.deleted || service.archive || service.is_deleted || !service.staff?.some(s => Number(s.id || s) === Number(record.staff_id)))) m.fail('Услуга недоступна у сотрудника.', 409);
+      const isLocal = l.serviceId < 0;
+      const service = isLocal ? added.find(s => s.recordServiceId === l.serviceId) : all.find(s => Number(s.id) === l.serviceId);
+      if (!old && !isLocal) {
+        policy.pair(managed, l.serviceId, record.staff_id);
+        if (!service || service.deleted || service.archive || service.is_deleted || !service.staff?.some(s => Number(s.id || s) === Number(record.staff_id))) m.fail('Услуга недоступна у сотрудника.', 409);
+      }
       // cost_to_pay/manual_cost describe the OLD price; carried over they would
       // contradict the new cost (YClients recalculates them from cost).
       const { cost_to_pay, manual_cost, ...kept } = old || {};
-      return { ...kept, id: l.serviceId, title: String(old?.title || service?.title || ''), amount: l.quantity,
+      return { ...kept, ...(!old ? { stockServiceId: l.serviceId } : {}),
+        ...(isLocal ? { catalogServiceId: -l.serviceId } : {}), id: l.serviceId,
+        title: String(old?.title || service?.title || ''), amount: l.quantity,
         cost_per_unit: l.unitPrice, first_cost: l.gross,
         discount: appointmentAccess?.editDiscount === false && old?.discount != null ? Number(old.discount) : l.discount,
         cost: l.total };

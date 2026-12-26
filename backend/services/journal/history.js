@@ -168,7 +168,7 @@ function isLocalCreation(data, packages) {
 }
 
 // webhookRows must be OLDEST FIRST (each is diffed against the previous one).
-function mergeHistory(webhookRows, outboxRows, users = new Map(), operationRows = [], paymentRows = [], financeRows = []) {
+function mergeHistory(webhookRows, outboxRows, users = new Map(), operationRows = [], paymentRows = [], financeRows = [], stockRows = []) {
   const events = []; let prev = null;
   let created = false, previousStatus;
   for (const w of webhookRows || []) {
@@ -224,6 +224,14 @@ function mergeHistory(webhookRows, outboxRows, users = new Map(), operationRows 
     const event = financeEvent(row, users); if (event) events.push(event);
     if (event && operation) representedOperations.add(operation);
   }
+  for (const row of stockRows) {
+    const returned = Number(row.qty_base) > 0;
+    const value = [count(row.qty_base), row.unit].filter(Boolean).join(' ');
+    events.push({ at: iso(row.occurred_at), source: 'stock', action: 'consumable',
+      author: row.origin === 'yclients' ? 'YClients' : author(users, row.user_id, 'LoyalPro'),
+      title: returned ? 'Расходник возвращён на склад' : 'Расходник списан',
+      changes: [{ field: 'consumable', label: row.title, from: returned ? value : null, to: returned ? null : value }] });
+  }
   return events.map((e, i) => ({ e, i })).sort((a, b) => (Date.parse(b.e.at) - Date.parse(a.e.at)) || ((b.e._order || 0) - (a.e._order || 0)) || (b.i - a.i)).map(x => { const { provenance: _p, _order, ...event } = x.e; return event; }).slice(0, CAP);
 }
 const WEBHOOK_SQL = `SELECT created_at, payload->>'status' AS status, payload->'data' AS data FROM webhook_logs WHERE salon_id=$1 AND event_type='record' AND resource_id=$2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz) ORDER BY created_at DESC, id DESC LIMIT ${CAP}`;
@@ -236,6 +244,15 @@ const OUTBOX_SQL = `SELECT id, yclients_record_id, user_id, status, steps, overl
 const OPERATIONS_SQL = `SELECT operation_id, user_id, action, state, result, created_at FROM journal_operations WHERE salon_id=$1 AND record_id=$2 ORDER BY created_at DESC LIMIT ${CAP}`;
 const PAYMENTS_SQL = `SELECT operation_id, user_id, action, method, amount, state, created_at FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2 ORDER BY created_at DESC LIMIT ${CAP}`;
 const FINANCE_SQL = `SELECT id, user_id, kind, method, amount, status, account_title, occurred_at, outbox_id, step_op_id, journal_operation_id, revenue_operation_id, loyalty_txn_id FROM finance_operations WHERE salon_id=$1 AND yclients_record_id=$2 ORDER BY occurred_at DESC, id DESC LIMIT ${CAP}`;
+const STOCK_SQL = `SELECT m.qty_base, m.occurred_at, d.origin, d.created_by AS user_id,
+    g.title, g.service_unit AS unit
+  FROM stock_movements m
+  JOIN stock_documents d ON d.id=m.document_id AND d.salon_id=m.salon_id
+  JOIN yclients_goods_catalog g ON g.id=m.good_row_id AND g.salon_id=m.salon_id
+  WHERE m.salon_id=$1 AND d.kind='consumable' AND d.status='posted' AND m.deleted_at IS NULL
+    AND (m.record_id=$2 OR m.record_id=$3 OR m.record_id IN
+      (SELECT -o.id FROM journal_outbox o WHERE o.salon_id=$1 AND o.yclients_record_id=$2 AND o.overlay->>'kind'='create'))
+  ORDER BY m.occurred_at DESC, m.id DESC LIMIT ${CAP}`;
 const USERS_SQL = 'SELECT id, name FROM users WHERE salon_id=$1 AND id = ANY($2::int[])';
 const CREATED_SQL = `SELECT raw_payload->>'create_date' AS create_date, raw_payload->>'created_user_id' AS created_user_id
   FROM records WHERE salon_id=$1 AND yclients_record_id=$2`;
@@ -267,13 +284,13 @@ async function load(salonId, recordId) {
   let creation = null;
   if (ycId) try { creation = mirrorCreation(await db.oneOrNone(CREATED_SQL, [salonId, ycId])); } catch (_) { /* unbounded fallback */ }
   const since = creation ? new Date(creation.created_at.getTime() - 86400000) : null;
-  const [hooks, outbox, operations, payments, finance] = await Promise.all([ycId ? optionalAny(WEBHOOK_SQL, [salonId, String(ycId), since]) : Promise.resolve([]), optionalAny(OUTBOX_SQL, [salonId, ycId, createId]), ycId ? optionalAny(OPERATIONS_SQL, [salonId, ycId]) : Promise.resolve([]), ycId ? optionalAny(PAYMENTS_SQL, [salonId, ycId]) : Promise.resolve([]), ycId ? optionalAny(FINANCE_SQL, [salonId, ycId]) : Promise.resolve([])]);
-  const all = [...outbox, ...operations, ...payments, ...finance], ids = [...new Set(all.map(x => Number(x.user_id)).filter(n => Number.isSafeInteger(n) && n > 0))];
+  const [hooks, outbox, operations, payments, finance, stock] = await Promise.all([ycId ? optionalAny(WEBHOOK_SQL, [salonId, String(ycId), since]) : Promise.resolve([]), optionalAny(OUTBOX_SQL, [salonId, ycId, createId]), ycId ? optionalAny(OPERATIONS_SQL, [salonId, ycId]) : Promise.resolve([]), ycId ? optionalAny(PAYMENTS_SQL, [salonId, ycId]) : Promise.resolve([]), ycId ? optionalAny(FINANCE_SQL, [salonId, ycId]) : Promise.resolve([]), optionalAny(STOCK_SQL, [salonId, ycId, recordId])]);
+  const all = [...outbox, ...operations, ...payments, ...finance, ...stock], ids = [...new Set(all.map(x => Number(x.user_id)).filter(n => Number.isSafeInteger(n) && n > 0))];
   const users = new Map((ids.length ? await optionalAny(USERS_SQL, [salonId, ids]) : []).map(u => [Number(u.id), String(u.name || '')]));
   // A capped source may already contain the creation outside the selected window.
   const includeCreation = creation && [hooks, outbox, operations].every(rows => rows.length < CAP)
     && !historyHasCreation(hooks, outbox, operations);
   const webhookRows = await webhookHistoryRows(salonId, includeCreation ? [...hooks, creation] : hooks);
-  return { recordId, events: mergeHistory(webhookRows, outbox, users, operations, payments, finance) };
+  return { recordId, events: mergeHistory(webhookRows, outbox, users, operations, payments, finance, stock) };
 }
 module.exports = { diffRecords, mergeHistory, load, WEBHOOK_SQL, OUTBOX_SQL, OPERATIONS_SQL, PAYMENTS_SQL, FINANCE_SQL, CREATED_SQL, CAP };

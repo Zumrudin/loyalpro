@@ -56,7 +56,8 @@ async function resourceChoices(src) {
 async function day(salonId, date, src) {
   const salon = await salonFor(salonId);
   if (!src) src = await sources.forSalon(salon);
-  const [staffSource, local, records, labels, resources] = await Promise.all([src.staff(), localCatalog.forJournal(salonId),
+  const [staffSource, local, records, labels, resources] = await Promise.all([src.staff(),
+    src.kind === 'local' ? localCatalog.forJournal(salonId, { includeLocal: true }) : localCatalog.forJournal(salonId),
     src.records(shiftDate(date, -1), shiftDate(date, 1)),
     typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : [], resourceChoices(src)]);
   const data = { staff: staffSource.filter(s => !s.fired && !m.isAdministrator(s)) };
@@ -192,15 +193,22 @@ async function notifyPref(salonId, id) {
 async function availability(salon, draft, record, src = sources.live(salon), appointmentAccess) {
   const { staff, services } = await catalog(salon, src);
   if (!staff.some(s => Number(s.id) === draft.staffId)) m.fail('Сотрудник недоступен.', 409);
-  const local = !record && draft.serviceSource === 'internal' ? await localCatalog.resolve(salon, draft.serviceIds) : null;
+  const includeLocal = src.kind === 'local';
+  const local = !record && draft.serviceSource === 'internal'
+    ? await (includeLocal ? localCatalog.resolve(salon, draft.serviceIds, { includeLocal }) : localCatalog.resolve(salon, draft.serviceIds))
+    : null;
   if (draft.action === 'create') require('./line-permissions').checkCreate(draft, appointmentAccess, local);
   if (local && local.some(s => !localCatalog.journalService(s).staffIds.includes(draft.staffId))) m.fail('Услуга не назначена сотруднику во внутреннем каталоге.',409);
-  const ids = record ? (record.services || []).map(s => Number(s.id)) : local ? local.map(s => Number(s.yclients_id)) : draft.serviceIds;
+  const ids = record ? (record.services || []).map(s => Number(s.id)) : local ? local.map(s => Number(s.yclients_id) || -Number(s.id)) : draft.serviceIds;
   if (!ids?.length) m.fail('В записи нет услуг.', 409);
   if (!local && (!record || Number(record.staff_id) !== draft.staffId)) {
-    await require('./service-assignments').requireAssigned(salon.id, ids, draft.staffId);
+    await require('./service-assignments').requireAssigned(salon.id, ids, draft.staffId, { includeLocal });
   }
-  const selected = ids.map(id => services.find(s => Number(s.id) === id));
+  const localIds = [...new Set(ids.filter(id => id < 0).map(id => -id))];
+  const localOnly = includeLocal && localIds.length
+    ? (local || await localCatalog.resolve(salon, localIds, { includeLocal })).filter(s => s.yclients_id == null)
+    : [];
+  const selected = ids.map(id => id < 0 ? localOnly.find(s => Number(s.id) === -id) : services.find(s => Number(s.id) === id));
   const policy = require('../service-catalog-policy');
   const managed = !local && (!record || Number(record.staff_id) !== draft.staffId) ? await policy.load(salon.id) : new Map();
   const effective = ids.map(id => policy.pair(managed, id, draft.staffId));
@@ -235,7 +243,7 @@ async function availability(salon, draft, record, src = sources.live(salon), app
     resourceInstanceIds: assignedIds, excludeId: record?.id };
   const extension = draft.action === 'create' && override > computed ? { time: draft.time, serviceDuration: computed } : null;
   return { duration, ...m.slotAvailability(slotInput, extension), ...(override > 0 && !record ? { serviceDuration: computed } : {}),
-    ...(local ? {servicePayload:local.map(s => {const info=localCatalog.journalService(s);const price=info.staffDetails.find(x=>x.id===draft.staffId)?.priceMin ?? info.priceMin;const line=draft.lines?.find(l=>l.serviceId===Number(s.id));return line?{id:Number(s.yclients_id),amount:line.quantity,cost_per_unit:line.unitPrice,first_cost:line.gross,discount:line.discount,cost:line.total}:{id:Number(s.yclients_id),...(price==null?{}:{cost:price})};})}: effective.some(Boolean) ? { servicePayload: ids.map((id, index) => {
+    ...(local ? {servicePayload:local.map((s, index) => {const info=localCatalog.journalService(s);const price=info.staffDetails.find(x=>x.id===draft.staffId)?.priceMin ?? info.priceMin;const line=draft.lines?.find(l=>l.serviceId===Number(s.id));return line?{id:ids[index],amount:line.quantity,cost_per_unit:line.unitPrice,first_cost:line.gross,discount:line.discount,cost:line.total}:{id:ids[index],...(price==null?{}:{cost:price})};})}: effective.some(Boolean) ? { servicePayload: ids.map((id, index) => {
     const line = draft.lines?.find(l => l.serviceId === id);
     if (line) return { id, amount: line.quantity, cost_per_unit: line.unitPrice, first_cost: line.gross, discount: line.discount, cost: line.total };
     const price = effective[index]?.priceMin;

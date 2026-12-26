@@ -41,13 +41,14 @@ const OPS_SQL = `SELECT f.id, f.occurred_at, f.kind, f.method, f.amount, f.statu
     AND (f.yclients_record_id = ANY($3::bigint[]) OR f.outbox_id = ANY($4::bigint[])
       OR (f.kind = ANY($5::text[]) AND (($6::int IS NOT NULL AND f.client_id=$6) OR ($7::bigint IS NOT NULL AND f.yclients_client_id=$7))))
   ORDER BY f.occurred_at DESC, f.id DESC LIMIT 1000`;
-const CONSUMABLES_SQL = `SELECT d.record_id, m.service_yc_id AS service_id, g.title AS good_title,
+const CONSUMABLES_SQL = `SELECT COALESCE(o.yclients_record_id,m.record_id) AS record_id, m.service_yc_id AS service_id, g.title AS good_title,
     m.qty_base AS amount, g.service_unit AS unit_title, m.cost, (d.origin='loyalpro') AS adjustment
   FROM stock_movements m
   JOIN stock_documents d ON d.id=m.document_id AND d.salon_id=m.salon_id
   JOIN yclients_goods_catalog g ON g.id=m.good_row_id AND g.salon_id=m.salon_id
+  LEFT JOIN journal_outbox o ON o.salon_id=m.salon_id AND m.record_id<0 AND o.id=-m.record_id AND o.overlay->>'kind'='create'
   WHERE m.salon_id=$1 AND d.kind='consumable' AND d.status='posted'
-    AND m.deleted_at IS NULL AND d.record_id = ANY($2::bigint[]) ORDER BY m.id`;
+    AND m.deleted_at IS NULL AND (m.record_id=ANY($2::bigint[]) OR o.yclients_record_id=ANY($2::bigint[])) ORDER BY m.id`;
 // Отменённые продажи в историю не попадают (как и отменённые строки finance_operations). Оплачено — сумма живых оплат
 // документа; подарок = оплат нет (amount 0, gift true).
 const STOCK_PURCHASES_SQL = `SELECT d.id, d.doc_date, d.status, d.total_cost, d.record_id, d.master_staff_yc_id,
@@ -154,7 +155,7 @@ function build({ records, ops, consumables, stockPurchases = [], outboxOf = new 
       const cost = kop(s.cost);
       const paid = Math.min(cost, left); left -= paid;
       return { id: Number(s.id), title: String(s.title || 'Услуга'), quantity: Number(s.amount) || 1,
-        cost: rub(cost), paid: rub(paid), consumables: cons.get(String(r.id) + ':' + String(s.id)) || [] };
+        cost: rub(cost), paid: rub(paid), consumables: cons.get(String(r.id) + ':' + String(s.stockServiceId ?? s.id)) || [] };
     });
     entries.push({
       kind: 'visit', recordId: Number(r.id), date: v.at?.date || null, time: v.at?.time || null, sortAt: v.at?.ms ?? 0,
@@ -198,7 +199,7 @@ async function load(salonId, query = {}) {
   const [ops, consumables, stockPurchases] = await Promise.all([
     db.any(OPS_SQL, [salonId, PAID_STATUSES, realIds, [...outboxOf.keys()].map(Number), Object.keys(PURCHASE_KINDS),
       client?.id != null ? Number(client.id) : null, yc]),
-    realIds.length ? db.any(CONSUMABLES_SQL, [salonId, realIds]) : Promise.resolve([]),
+    laid.length ? db.any(CONSUMABLES_SQL, [salonId, laid.map(r => Number(r.id))]) : Promise.resolve([]),
     db.any(STOCK_PURCHASES_SQL, [salonId, client?.id != null ? Number(client.id) : null, yc]),
   ]);
   return build({ records: laid, ops, consumables, stockPurchases, outboxOf, salonName: String(salon?.name || '') });

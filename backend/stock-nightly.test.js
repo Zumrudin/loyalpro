@@ -10,6 +10,8 @@ jest.mock('./services/stock/store', () => ({
   upsertMovement: jest.fn(),
   markMovementDeleted: jest.fn(),
 }));
+const mockIngestQuery = jest.fn();
+jest.mock('./services/stock/documents', () => ({ transaction: (salonId, fn) => fn(mockIngestQuery) }));
 const catalog = require('./services/stock/catalog-sync'),
   store = require('./services/stock/store'),
   ledger = require('./services/stock/ledger'),
@@ -29,7 +31,7 @@ test('nightly continues after catalog failure and reports errors', async () => {
   expect(r.errors.storages).toBeDefined();
 });
 test('drain uses authoritative mirror and removes only successful pending rows', async () => {
-  store.pendingMirrorRows.mockResolvedValue([
+  const pending = [
     { yclients_txn_id: 9, deleted_at: '2026-11-14', source: 'webhook' },
     {
       yclients_txn_id: 10,
@@ -40,15 +42,19 @@ test('drain uses authoritative mirror and removes only successful pending rows',
       amount: 2,
       operation_unit_type: 1,
     },
-  ]);
+  ];
+  store.pendingMirrorRows.mockResolvedValue(pending);
+  mockIngestQuery.mockImplementation(async (sql,args) => ({
+    rows: sql.includes('FROM goods_transactions') ? pending.filter(row=>row.yclients_txn_id===args[1]) : [],
+  }));
   store.goodByYcId.mockResolvedValue({ id: 4, unit_equals: 1 });
   store.ensureStorage.mockResolvedValue({ id: 5 });
   store.upsertMirrorDocument.mockResolvedValue({ id: 6 });
   await ledger.drainIngestPending(7);
-  expect(store.markMovementDeleted).toHaveBeenCalledWith(7, 9, '2026-11-14');
-  expect(store.upsertMovement).toHaveBeenCalledWith(7, expect.objectContaining({ source: 'backfill' }));
+  expect(store.markMovementDeleted).toHaveBeenCalledWith(7, 9, '2026-11-14', mockIngestQuery);
+  expect(store.upsertMovement).toHaveBeenCalledWith(7, expect.objectContaining({ source: 'backfill' }), mockIngestQuery);
   expect(store.removeIngestPending.mock.calls).toEqual([
-    [7, 9],
-    [7, 10],
+    [7, 9, mockIngestQuery],
+    [7, 10, mockIngestQuery],
   ]);
 });

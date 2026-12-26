@@ -294,8 +294,11 @@ router.put('/records/:recordId/goods', wrap('record-goods-save', async(req,res) 
   res.json(await appointmentGoods.save(req.user.salonId, req.user.userId, recordIdOf(req), bodyOf(req)));
 }));
 router.get('/records/:recordId/consumables', wrap('record-consumables', async(req,res)=>res.json(await consumables.forRecord(req.user.salonId,recordIdOf(req)))));
+router.put('/records/:recordId/consumables', wrap('record-consumables-save', async(req,res) => {
+  res.json(await consumables.updateBatch(req.user.salonId,req.user.userId,recordIdOf(req),bodyOf(req)));
+}));
 router.put('/records/:recordId/consumables/:serviceId', wrap('record-consumables-update', async(req,res)=>{
-  const serviceId=Number(req.params.serviceId); if(!Number.isSafeInteger(serviceId)||serviceId<=0) return bad(res,['Некорректный id услуги.']);
+  const serviceId=Number(req.params.serviceId); if(!Number.isSafeInteger(serviceId)||serviceId===0) return bad(res,['Некорректный id услуги.']);
   res.json(await consumables.update(req.user.salonId,req.user.userId,recordIdOf(req),serviceId,bodyOf(req)));
 }));
 module.exports = router;

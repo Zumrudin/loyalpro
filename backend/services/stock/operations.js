@@ -127,7 +127,8 @@ const OPERATION_SERVICES_SQL = `SELECT DISTINCT m.service_yc_id AS id,
   COALESCE(
     (SELECT sc.title FROM service_catalog sc
       WHERE sc.salon_id = m.salon_id
-        AND (sc.yclients_id = m.service_yc_id OR sc.economics_yc_id = m.service_yc_id)
+        AND ((m.service_yc_id < 0 AND sc.id = -m.service_yc_id) OR
+          (m.service_yc_id > 0 AND (sc.yclients_id = m.service_yc_id OR sc.economics_yc_id = m.service_yc_id)))
       ORDER BY sc.active DESC, sc.id LIMIT 1),
     (SELECT item->>'title' FROM records r
       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.services) = 'array' THEN r.services ELSE '[]'::jsonb END) item

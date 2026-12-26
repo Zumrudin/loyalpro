@@ -2363,6 +2363,8 @@ async function runMigrations(client) {
   // Локальные товары не имеют id YClients: ослабление ограничения, не разрушение.
   await client.query(`ALTER TABLE yclients_goods_catalog ALTER COLUMN yclients_good_id DROP NOT NULL`).catch(() => {});
   for (const ddl of STOCK_DDL) await client.query(ddl).catch(() => {});
+  await client.query(STOCK_CONSUMABLE_STATE_DDL);
+  await client.query(STOCK_CONSUMABLE_MIRROR_DDL);
   await client.query(STOCK_RECEIPT_DDL);
   await client.query(STOCK_TENANT_INTEGRITY_DDL);
   await client.query(FINANCE_REFUND_DDL);
@@ -2995,6 +2997,86 @@ BEGIN
 END $$;
 `;
 
+// Applied repetitions are metadata for editing. Quantities remain in stock_movements.
+const STOCK_CONSUMABLE_STATE_DDL = `CREATE TABLE IF NOT EXISTS stock_consumable_service_state (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  record_id BIGINT NOT NULL,
+  service_yc_id BIGINT NOT NULL,
+  applied_count NUMERIC NOT NULL CHECK (applied_count > 0),
+  movement_revision TEXT NOT NULL,
+  PRIMARY KEY (salon_id, record_id, service_yc_id)
+)`;
+// A YC allocation stays authoritative after deletion or reassignment. Previously
+// posted local corrections remain manual. Only new automatic lines may be retired.
+const STOCK_CONSUMABLE_MIRROR_DDL = `
+ALTER TABLE stock_ingest_pending ADD COLUMN IF NOT EXISTS ingest_source text;
+ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS consumable_auto boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS consumable_compensation boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS stock_consumable_mirror_keys (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  record_id BIGINT NOT NULL, service_yc_id BIGINT NOT NULL, good_row_id BIGINT NOT NULL,
+  PRIMARY KEY(salon_id, record_id, service_yc_id, good_row_id)
+);
+-- Recompute only matched goods. A manual return can never put more stock back
+-- than the service consumed. Preserve its intent when the mirror moves or is restored.
+CREATE OR REPLACE FUNCTION stock_reconcile_visit_materials(branch integer, ids bigint[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE line record; doc bigint;
+BEGIN
+  UPDATE stock_movements a SET deleted_at=now()
+    WHERE a.salon_id=branch AND a.record_id=ANY(ids) AND a.consumable_auto AND a.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM stock_consumable_mirror_keys k WHERE k.salon_id=branch AND k.record_id=ANY(ids)
+        AND k.service_yc_id IN (0,a.service_yc_id) AND k.good_row_id=a.good_row_id);
+  FOR line IN
+    WITH amounts AS (
+      SELECT m.service_yc_id,m.good_row_id,m.storage_id,
+        SUM(CASE WHEN NOT m.consumable_compensation THEN m.qty_base ELSE 0 END) AS base,
+        SUM(CASE WHEN m.consumable_compensation THEN m.qty_base ELSE 0 END) AS adjusted,
+        MAX(m.master_staff_yc_id) AS staff
+      FROM stock_movements m JOIN stock_documents d ON d.id=m.document_id AND d.salon_id=m.salon_id
+      WHERE m.salon_id=branch AND m.record_id=ANY(ids) AND m.deleted_at IS NULL AND d.status='posted'
+        AND d.kind='consumable' AND m.service_yc_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM stock_consumable_mirror_keys k WHERE k.salon_id=branch AND k.record_id=ANY(ids)
+            AND k.good_row_id=m.good_row_id AND k.service_yc_id IN (0,m.service_yc_id))
+      GROUP BY m.service_yc_id,m.good_row_id,m.storage_id
+    ), credits AS (
+      SELECT *, SUM(GREATEST(base,0)) OVER (PARTITION BY service_yc_id,good_row_id) AS surplus,
+        COALESCE(SUM(GREATEST(-base,0)) OVER (PARTITION BY service_yc_id,good_row_id ORDER BY storage_id
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS prior_capacity
+      FROM amounts
+    ), target AS (
+      SELECT *, CASE WHEN base>0 THEN -base ELSE LEAST(-base,GREATEST(surplus-prior_capacity,0)) END - adjusted AS delta
+      FROM credits
+    ) SELECT * FROM target WHERE delta<>0 ORDER BY service_yc_id,good_row_id,storage_id
+  LOOP
+    INSERT INTO stock_documents(salon_id,kind,origin,status,storage_id,record_id,master_staff_yc_id,doc_date,posted_at,comment)
+      VALUES(branch,'consumable','loyalpro','posted',line.storage_id,ids[1],line.staff,now(),now(),'Сверка складов по списанию YClients')
+      RETURNING id INTO doc;
+    INSERT INTO stock_movements(salon_id,document_id,good_row_id,storage_id,qty,unit_type,qty_base,
+      record_id,service_yc_id,master_staff_yc_id,source,occurred_at,consumable_compensation)
+      VALUES(branch,doc,line.good_row_id,line.storage_id,ABS(line.delta),2,line.delta,
+        ids[1],line.service_yc_id,line.staff,'loyalpro',now(),true);
+  END LOOP;
+END $$;
+CREATE OR REPLACE FUNCTION stock_bind_consumable_alias() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.yclients_record_id IS NOT DISTINCT FROM OLD.yclients_record_id THEN RETURN NEW; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('stock-consumables:'||NEW.salon_id||':'||NEW.yclients_record_id,0));
+  PERFORM pg_advisory_xact_lock(hashtextextended('stock-consumables:'||NEW.salon_id||':'||(-NEW.id),0));
+  INSERT INTO stock_consumable_mirror_keys(salon_id,record_id,service_yc_id,good_row_id)
+    SELECT m.salon_id,m.record_id,COALESCE(m.service_yc_id,0),m.good_row_id
+      FROM stock_movements m JOIN stock_documents d ON d.salon_id=m.salon_id AND d.id=m.document_id
+      WHERE m.salon_id=NEW.salon_id AND m.record_id=NEW.yclients_record_id AND d.origin='yclients' AND d.kind='consumable'
+    ON CONFLICT DO NOTHING;
+  PERFORM stock_reconcile_visit_materials(NEW.salon_id,ARRAY[NEW.yclients_record_id,-NEW.id]::bigint[]);
+  RETURN NEW;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='journal_outbox'::regclass AND tgname='stock_bind_consumable_alias_trg') THEN
+    CREATE TRIGGER stock_bind_consumable_alias_trg AFTER INSERT OR UPDATE OF yclients_record_id ON journal_outbox
+      FOR EACH ROW WHEN (NEW.yclients_record_id > 0 AND NEW.overlay->>'kind'='create')
+      EXECUTE FUNCTION stock_bind_consumable_alias();
+  END IF;
+END $$;`;
 const STOCK_DDL = [
   `CREATE TABLE IF NOT EXISTS stock_storages (
     id BIGSERIAL PRIMARY KEY, salon_id INT NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
@@ -4112,6 +4194,8 @@ END $$;
 module.exports.FINANCE_REFUND_DDL = FINANCE_REFUND_DDL;
 
 module.exports.STOCK_DDL = STOCK_DDL;
+module.exports.STOCK_CONSUMABLE_MIRROR_DDL = STOCK_CONSUMABLE_MIRROR_DDL;
+module.exports.STOCK_CONSUMABLE_STATE_DDL = STOCK_CONSUMABLE_STATE_DDL;
 
 const STAFF_PERMISSIONS_DDL = `
 CREATE TABLE IF NOT EXISTS staff_permission_templates (

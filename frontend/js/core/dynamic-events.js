@@ -655,12 +655,6 @@ UIEvents.register({
 "journal-staff-menu-2": function (event, args) {
   jrClose(true);
 },
-"journal-stock-1": function (event, args) {
-  jrStockEdit(args[0]);
-},
-"journal-stock-2": function (event, args) {
-  jrStockSave(args[0]);
-},
 "medical-cert-coords-editor-1": function (event, args) {
   mcPanelEdit(args[0]);
 },

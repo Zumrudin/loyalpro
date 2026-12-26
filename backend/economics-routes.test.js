@@ -15,7 +15,7 @@ jest.mock('./services/economics/store', () => ({
   insertPayAssignment: jest.fn(), updatePayAssignment: jest.fn(), deletePayAssignment: jest.fn(),
   getSettings: jest.fn(), saveSettings: jest.fn(), listAccounts: jest.fn(), setPriceOverride: jest.fn(),
   insertManualCard: jest.fn(), updateManualCard: jest.fn(), deleteManualCard: jest.fn(), techCardExists: jest.fn(),
-  upsertServiceTechCard: jest.fn(), clearServiceTechCard: jest.fn(), listGoods: jest.fn(), listReceipts: jest.fn(), listTechCards: jest.fn(),
+  upsertServiceTechCard: jest.fn(), clearServiceTechCard: jest.fn(), listGoods: jest.fn(), listReceipts: jest.fn(), listTechCards: jest.fn(), localCardServiceExists: jest.fn(), listCardBindingServices: jest.fn(),
   listFixedCosts: jest.fn(), insertFixedCost: jest.fn(), updateFixedCost: jest.fn(), deleteFixedCost: jest.fn(), copyFixedCosts: jest.fn(),
   listEquipment: jest.fn(), insertEquipment: jest.fn(), updateEquipment: jest.fn(), deleteEquipment: jest.fn(),
   listDictionaryStaff: jest.fn(), listRecentServices: jest.fn(),
@@ -235,6 +235,18 @@ describe('роутер без HTTP', () => {
     expect(report.invalidate).toHaveBeenCalledWith(1);
   });
 
+  test('local technical-card binding uses a separate signed ID and checks salon ownership', async () => {
+    store.techCardExists.mockResolvedValue(true);
+    store.localCardServiceExists.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const bind = () => call('PUT','/services/-10/tech-card',{body:{techCardId:5}});
+    expect((await bind()).status).toBe(400);
+    expect((await bind()).status).toBe(200);
+    expect(store.localCardServiceExists).toHaveBeenCalledWith(1,10);
+    expect(store.upsertServiceTechCard).toHaveBeenCalledWith(1,{serviceYcId:-10,staffYcId:null,techCardId:5,source:'manual'});
+    const removed = await call('DELETE','/services/-10/tech-card');
+    expect(removed.status).toBe(200);
+    expect(store.clearServiceTechCard).toHaveBeenCalledWith(1,-10,null);
+  });
   test('PUT /goods/:id/price: невалидная цена — 400; null снимает', async () => {
     expect((await call('PUT', '/goods/7/price', { body: { unitPrice: -5 } })).status).toBe(400);
     const r = await call('PUT', '/goods/7/price', { body: { unitPrice: null } });
@@ -373,6 +385,7 @@ describe('второе ревью', () => {
     loadCatalog.mockResolvedValue({ meta: { titleByService: new Map([['10', 'Чистка'], ['11', 'Пилинг']]), categoryByService: new Map([['10', 100], ['11', 101]]) }, catalog: { categories: [{ id: 100, title: 'Косметология' }] }, unlinkedServices: [] });
     store.listDictionaryStaff.mockResolvedValue([{ id: 5, name: 'Юлия', is_active: true }]);
     store.listRecentServices.mockResolvedValue([{ id: 12, title: 'Старая услуга', category_id: null }, { id: 10, title: 'дубль', category_id: 100 }]);
+    require('./db').db.any.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
     const r = await call('GET', '/dictionaries');
     expect(r.status).toBe(200);
     expect(r.body.degraded).toBe(false);

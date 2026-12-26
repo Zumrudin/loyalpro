@@ -25,6 +25,7 @@ const TABLES = [
   'stock_settings',
   'goods_transactions',
   'finance_operations',
+  'finance_refunds',
   'finance_cashboxes',
   'finance_acquiring_snapshots',
   'finance_payment_defaults',
@@ -69,6 +70,12 @@ async function withEnvironment(fn) {
       }
     }
     await q('SET LOCAL search_path TO pg_temp');
+    await q(require('../migrations').STOCK_CONSUMABLE_STATE_DDL.replace('CREATE TABLE', 'CREATE TEMP TABLE'));
+    // Keep both the alias trigger function and its supporting table transaction-local.
+    await q(require('../migrations').STOCK_CONSUMABLE_MIRROR_DDL
+      .replace('CREATE TABLE IF NOT EXISTS stock_consumable_mirror_keys', 'CREATE TEMP TABLE IF NOT EXISTS stock_consumable_mirror_keys')
+      .replaceAll('stock_reconcile_visit_materials(', 'pg_temp.stock_reconcile_visit_materials(')
+      .replaceAll('FUNCTION stock_bind_consumable_alias()', 'FUNCTION pg_temp.stock_bind_consumable_alias()'));
     const { STOCK_RECEIPT_DDL, STOCK_TENANT_INTEGRITY_DDL, STOCK_HISTORY_DDL } = require('../migrations');
     await q(STOCK_RECEIPT_DDL);
     await q(STOCK_TENANT_INTEGRITY_DDL);

@@ -12,6 +12,8 @@ jest.mock('./services/journal/index', () => ({ availability: jest.fn() }));
 jest.mock('./services/journal/sources', () => ({ local: jest.fn(() => ({ kind: 'local', services: jest.fn(async () => []) })), forSalon: jest.fn(async () => ({ kind: 'local', services: jest.fn(async () => []) })), live: jest.fn(() => { throw new Error('live source'); }) }));
 jest.mock('./services/service-catalog', () => ({ resolve: jest.fn(), list: jest.fn(async()=>({services:[]})) }));
 jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(), getBonusPercent: jest.fn() }));
+jest.mock('./services/stock/consumables', () => ({ applyAttendance: jest.fn() }));
+jest.mock('./services/stock/store', () => ({ invalidateBalances: jest.fn() }));
 const { db, pool, withTransaction } = require('./db');
 const yc = require('./services/journal/yclients');
 const index = require('./services/journal/index');
@@ -20,6 +22,9 @@ const reference = require('./services/journal/reference-cache');
 const config = require('./config');
 const sources = require('./services/journal/sources');
 const s = require('./services/journal/sessions');
+const consumables = require('./services/stock/consumables');
+const stockStore = require('./services/stock/store');
+const { StockError } = require('./services/stock/model');
 
 const SID = '11111111-2222-4333-8444-555555555555';
 const ACCOUNTS = [{ id: 10, title: 'Основная', type_slug: 'cash', is_acquiring: false }];
@@ -158,10 +163,15 @@ describe('validate', () => {
   test('create overlay: lines, services from the internal catalog', async () => {
     const r = await s.validate(3, parse({ create: CREATE }));
     expect(r.overlay).toEqual({ kind: 'create', date: '2030-04-01', time: '10:00', staffId: 5, duration: 60,
-      services: [{ id: 900, title: 'Чистка', amount: 2, cost_per_unit: 1500, first_cost: 3000, discount: 0, cost: 3000 }], lines: [{ serviceId: 1, quantity: 2, total: 3000 }],
+      services: [{ id: 900, catalogServiceId: 1, stockServiceId: 900, title: 'Чистка', amount: 2, cost_per_unit: 1500, first_cost: 3000, discount: 0, cost: 3000 }], lines: [{ serviceId: 1, quantity: 2, total: 3000 }],
       client: { name: 'Анна', phone: '79200001122' }, comment: '', attendance: 0 });
     expect(r.options.due).toBe(3000);
     expect(r.options.items).toEqual([expect.objectContaining({ title: 'Чистка', quantity: 2, total: 3000 })]);
+  });
+  test('local-only service retains its journal id and gets a separate stock identity', async () => {
+    catalog.resolve.mockResolvedValue([{ id: 1, title: 'Локальная услуга' }]);
+    const r = await s.validate(3, parse({ create: CREATE }));
+    expect(r.overlay.services[0]).toMatchObject({ id: -1, catalogServiceId: 1, stockServiceId: -1 });
   });
   test('create with bonuses then cash and arrival', async () => {
     const r = await s.validate(3, parse({ create: CREATE, payments: [pay('account', 10, 2000, { confirmArrival: true }), pay('loyalty_card', 88, 1000)] }));
@@ -326,15 +336,80 @@ describe('enqueue', () => {
     const [, , , , ycId, parent, steps] = state.inserted[0];
     expect([ycId, parent]).toEqual([null, 5]);
     expect(JSON.parse(steps).map(x => x.kind)).toEqual(['edit']);
+    expect(consumables.applyAttendance).toHaveBeenCalledWith(3, 4, -5, expect.any(Function));
   });
   test('create already in YClients → the change goes to the real record', async () => {
     state.row = { id: 5, status: 'done', yclients_record_id: '42', overlay: { kind: 'create', date: '2030-04-01', time: '10:00', staffId: 5, duration: 60, services: [] }, steps: [] };
     await s.enqueue(3, 4, parse({ recordId: -5, edit: { attendance: 1 } }));
     expect(state.inserted[0].slice(4, 6)).toEqual([42, 5]);
+    expect(consumables.applyAttendance).toHaveBeenCalledWith(3, 4, 42, expect.any(Function));
   });
   test('missing table → 503', async () => {
     db.oneOrNone.mockRejectedValueOnce(Object.assign(new Error('x'), { code: '42P01' }));
     await expect(s.enqueue(3, 4, parse({ recordId: 42, status: 'confirm' }))).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+describe('posting arrival consumables', () => {
+  const payment = pay('account', 10, 500, { confirmArrival: true });
+
+  test.each([
+    ['explicit arrival', { recordId: 42, edit: { attendance: 1 } }, 42],
+    ['confirmed payment', { recordId: 42, payments: [payment] }, 42],
+    ['new visit with confirmed payment', { create: CREATE, payments: [payment] }, -7],
+  ])('%s posts against the saved record identity', async (_label, body, stockRecordId) => {
+    consumables.applyAttendance.mockImplementationOnce(async (_salon, _user, _record, q) => {
+      expect(state.inserted).toHaveLength(1);
+      expect(await q('SELECT pg_try_advisory_xact_lock($1::int,$2::int) AS locked', [31841, 3]))
+        .toEqual({ rows: [{ locked: true }] });
+      expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
+    });
+    const request = parse(body);
+    await s.enqueue(3, 4, request);
+    expect(consumables.applyAttendance).toHaveBeenCalledWith(3, 4, stockRecordId, expect.any(Function));
+    expect(stockStore.invalidateBalances).toHaveBeenCalledWith(3);
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ duplicate: true });
+    expect(consumables.applyAttendance).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    [{ attendance: 1 }, true],
+    [{ attendance: 0 }, false],
+    [{ lines: [{ serviceId: 900, quantity: 2, unitPrice: 3000 }] }, true],
+    [{ lines: [{ serviceId: 900, quantity: 1, unitPrice: 2800 }] }, false],
+  ])('reacts to attendance and composition but not pricing alone (%j)', async (edit, shouldPost) => {
+    setup({ record: { ...RECORD, attendance: 1 } });
+    await s.enqueue(3, 4, parse({ recordId: 42, edit }));
+    expect(consumables.applyAttendance).toHaveBeenCalledTimes(shouldPost ? 1 : 0);
+  });
+
+  test('payment on an already arrived visit reconciles stock once on replay', async () => {
+    setup({ record: { ...RECORD, attendance: 1 } });
+    const request = parse({ recordId: 42, payments: [pay('account', 10, 500)] });
+    await s.enqueue(3, 4, request);
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ duplicate: true });
+    expect(consumables.applyAttendance).toHaveBeenCalledTimes(1);
+    expect(consumables.applyAttendance).toHaveBeenCalledWith(3, 4, 42, expect.any(Function));
+  });
+
+  test('leaves a failed transaction uncommitted and allows the form to retry', async () => {
+    const transaction = withTransaction.getMockImplementation();
+    withTransaction.mockImplementationOnce(async fn => {
+      try {
+        return await transaction(fn);
+      } catch (error) {
+        state.inserted.length = 0;
+        state.outbox = null;
+        throw error;
+      }
+    });
+    consumables.applyAttendance.mockRejectedValueOnce(new StockError('Проверьте склад.', 409, 'storage_required'));
+    const request = parse({ recordId: 42, edit: { attendance: 1 } });
+    await expect(s.enqueue(3, 4, request)).rejects.toMatchObject({ status: 409, code: 'storage_required' });
+    expect(state.inserted).toEqual([]);
+    expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ recordId: 42 });
+    expect(state.inserted).toHaveLength(1);
   });
 });
 
@@ -403,6 +478,20 @@ test('edit session rejects financial mixing and malformed prices', () => {
 test('edit services overlay preserves full pricing for immediate display', async () => {
   const result=await s.validate(3,parse({recordId:42,edit:{lines:[{serviceId:900,quantity:1,unitPrice:2000,discount:10}]}}));
   expect(result.overlay.patch.services[0]).toMatchObject({id:900,cost:1800,cost_per_unit:2000,amount:1,discount:10});
+});
+test('edits a local service by its signed identity without touching a matching external id', async () => {
+  setup({ record: { ...RECORD, services: [
+    { id: -900, catalogServiceId: 900, stockServiceId: -900, title: 'Локальная услуга', amount: 1, cost: 100 },
+    ...RECORD.services,
+  ] } });
+  const result = await s.validate(3, parse({ recordId: 42, edit: { lines: [
+    { serviceId: -900, quantity: 2, unitPrice: 100 },
+    { serviceId: 900, quantity: 1, unitPrice: 3000 },
+  ] } }));
+  expect(result.overlay.patch.services).toMatchObject([
+    { id: -900, catalogServiceId: 900, stockServiceId: -900, amount: 2, cost: 200 },
+    { id: 900, amount: 1, cost: 3000 },
+  ]);
 });
 describe('one card = one package: status, services, time, staff (10.11.2026)', () => {
   test('status edit + move go in ONE package: move first, then edit; overlay has both', async () => {

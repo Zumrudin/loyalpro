@@ -163,11 +163,12 @@ function parseManualCard(b) {
   if (!raw.length || raw.length > 100) return { error: 'Нужна хотя бы одна позиция (не больше 100)' };
   const items = [];
   for (const [i, it] of raw.entries()) {
-    const gid = optInt(it && it.goodId);
+    const local = it?.goodRowId != null;
+    const gid = optInt(local ? it.goodRowId : it?.goodId);
     const amount = it && (typeof it.amount === 'number' || typeof it.amount === 'string') && it.amount !== '' ? Number(it.amount) : NaN;
-    if (!gid) return { error: `Позиция ${i + 1}: товар — целый id` };
+    if (!gid || (local && it.goodId != null)) return { error: `Позиция ${i + 1}: товар — целый id` };
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e7) return { error: `Позиция ${i + 1}: количество больше 0` };
-    items.push({ good_id: gid, amount, unit: it.unit ? String(it.unit).slice(0, 50) : null, price_at_sync: null, title: null });
+    items.push({ ...(local ? { good_row_id: gid } : { good_id: gid }), amount, unit: it.unit ? String(it.unit).slice(0, 50) : null, price_at_sync: null, title: null });
   }
   return { value: { title, items } };
 }
@@ -246,7 +247,12 @@ router.put('/goods/:goodId(\\d+)/price', async (req, res) => {
 
 // ── техкарты (статические пути — до /:id) ──
 router.get('/tech-cards', async (req, res) => {
-  try { res.json({ cards: await store.listTechCards(req.user.salonId) }); } catch (e) { fail(res, 'tech-cards')(e); }
+  try {
+    const sid = req.user.salonId;
+    const cards = await store.listTechCards(sid);
+    const bindingServices = req.query?.catalog === '1' ? await store.listCardBindingServices(sid) : undefined;
+    res.json({ cards, bindingServices });
+  } catch (e) { fail(res, 'tech-cards')(e); }
 });
 // Под общей занятостью салона (sync.runExclusive): ручной импорт, ручной /sync и
 // ночной проход взаимно исключаются — двойной клик или клик ночью дают 409.
@@ -260,14 +266,23 @@ router.post('/tech-cards/sync', async (req, res) => {
     res.json(r);
   } catch (e) { if (e.code === 'BUSY') return res.status(409).json({ error: e.message }); fail(res, 'tech-cards sync')(e); }
 });
+async function localMaterialsExist(salonId, card) {
+  const ids = [...new Set(card.items.filter(it => it.good_row_id).map(it => it.good_row_id))];
+  if (!ids.length) return true;
+  const rows = await db.any('SELECT id FROM yclients_goods_catalog WHERE salon_id=$1 AND id=ANY($2::bigint[])', [salonId, ids]);
+  return rows.length === ids.length;
+}
 router.post('/tech-cards', async (req, res) => {
   const p = parseManualCard(req.body); if (p.error) return res.status(400).json({ error: p.error });
-  try { const id = await store.insertManualCard(req.user.salonId, p.value); report.invalidate(req.user.salonId); res.json({ id }); }
+  try {
+    if (!await localMaterialsExist(req.user.salonId, p.value)) return res.status(400).json({ error: 'Товар не найден на складе салона.' });
+    const id = await store.insertManualCard(req.user.salonId, p.value); report.invalidate(req.user.salonId); res.json({ id }); }
   catch (e) { fail(res, 'tech-card create')(e); }
 });
 router.put('/tech-cards/:id(\\d+)', async (req, res) => {
   const p = parseManualCard(req.body); if (p.error) return res.status(400).json({ error: p.error });
   try {
+    if (!await localMaterialsExist(req.user.salonId, p.value)) return res.status(400).json({ error: 'Товар не найден на складе салона.' });
     const ok = await store.updateManualCard(req.user.salonId, idParam(req.params.id), p.value);
     if (!ok) return res.status(404).json({ error: 'Норма не найдена или не ручная' });
     report.invalidate(req.user.salonId); res.json({ ok: true });
@@ -280,7 +295,7 @@ router.delete('/tech-cards/:id(\\d+)', async (req, res) => {
     report.invalidate(req.user.salonId); res.json({ ok: true });
   } catch (e) { fail(res, 'tech-card delete')(e); }
 });
-router.put('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
+router.put('/services/:serviceId(-?\\d+)/tech-card', async (req, res) => {
   const sid = req.user.salonId; const serviceYcId = idParam(req.params.serviceId);
   const b = req.body || {};
   const staff = optInt(b.staffYcId); if (Number.isNaN(staff)) return res.status(400).json({ error: 'staffYcId — целое' });
@@ -288,6 +303,9 @@ router.put('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
   const cardId = optInt(b.techCardId);
   if (!cardId) return res.status(400).json({ error: 'Нужен techCardId (снять привязку — DELETE)' });
   try {
+    if (!Number.isSafeInteger(serviceYcId) || !serviceYcId ||
+        (serviceYcId < 0 && !await store.localCardServiceExists(sid, -serviceYcId)))
+      return res.status(400).json({ error: 'Услуга не найдена в каталоге салона.' });
     if (!(await store.techCardExists(sid, cardId))) return res.status(400).json({ error: 'Техкарта не найдена' });
     await store.upsertServiceTechCard(sid, { serviceYcId, staffYcId: staff, techCardId: cardId, source: 'manual' });
     report.invalidate(sid); res.json({ ok: true });
@@ -295,7 +313,7 @@ router.put('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
 });
 // Снять РУЧНУЮ привязку (?staffYcId= — для сотрудника, без него — общую). removed=0 —
 // ручной привязки не было (выученные/найденные не снимаются: ночной проход вернул бы их).
-router.delete('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
+router.delete('/services/:serviceId(-?\\d+)/tech-card', async (req, res) => {
   const sid = req.user.salonId; const serviceYcId = idParam(req.params.serviceId);
   const staff = optInt((req.query || {}).staffYcId); if (Number.isNaN(staff)) return res.status(400).json({ error: 'staffYcId — целое' });
   try {

@@ -256,11 +256,12 @@ function ecoParseManualItems(title, rows) {
   if (!rows || !rows.length) return { error: 'Добавьте хотя бы одну позицию' };
   const items = [];
   for (const [i, r] of rows.entries()) {
-    const gid = ecoParseNumber(r.goodId);
+    const local = /^local:([1-9]\d*)$/.exec(String(r.goodId));
+    const gid = local ? Number(local[1]) : ecoParseNumber(r.goodId);
     const amount = ecoParseNumber(r.amount);
     if (!Number.isInteger(gid) || gid <= 0) return { error: `Позиция ${i + 1}: выберите товар` };
     if (!(amount > 0)) return { error: `Позиция ${i + 1}: количество больше 0` };
-    items.push({ goodId: gid, amount, unit: String(r.unit || '').trim() });
+    items.push({ ...(local ? {goodRowId: gid} : {goodId: gid}), amount, unit: String(r.unit || '').trim() });
   }
   return { value: { title: t, items } };
 }

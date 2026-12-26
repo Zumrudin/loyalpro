@@ -264,13 +264,16 @@ function jrDeleteRecord(r) {
   jrEl('jrBack').onclick = () => jrOpen(r.id);
 }
 // «Записать повторно»: the same client and services, the date is chosen anew.
+function jrRecordServiceKey(service) {
+  return Number(service.recordServiceId ?? service.yclientsId) || 0;
+}
 function jrRebook(r) {
   if (!jrCanEditJournal() || !jrAppointmentAllows('editComposition', r)) return false;
   // Unsaved card edits are not dropped silently: ask first, as on close.
   const kind = journal.session?.edit ? jrUnsavedKind() : null;
   if (kind) return jrAskClose(kind);
   const ids = new Set((r.services || []).map(s => Number(s.id)));
-  const serviceIds = (journal.data?.services || []).filter(s => ids.has(Number(s.yclientsId)) && (s.staffIds || []).includes(r.staffId)).map(s => s.id);
+  const serviceIds = (journal.data?.services || []).filter(s => ids.has(jrRecordServiceKey(s)) && (s.staffIds || []).includes(r.staffId)).map(s => s.id);
   jrForm(null, { staffId: r.staffId, date: '', serviceIds, client: { name: r.clientName, phone: jrCanViewPhones(r) ? r.clientPhone || '' : '' } });
   journal.formTouched = true; // a preset form counts as changed: closing asks
 }
@@ -718,7 +721,7 @@ function jrBindRecordEdit(record) {
 function jrBindServiceLines(record, changed) {
   // Services editor: the lines box turns into editors of quantity and cost;
   // the picker below adds services (an existing one gets +1 to its quantity).
-  const choices = (journal.data?.services || []).filter(s => s.yclientsId > 0 && (s.staffIds || []).includes(record.staffId));
+  const choices = (journal.data?.services || []).filter(s => jrRecordServiceKey(s) !== 0 && (s.staffIds || []).includes(record.staffId));
   let lines = null;
   const mark = () => {
     journal.session.edit ||= {};
@@ -750,16 +753,16 @@ function jrBindServiceLines(record, changed) {
     renderLines();
   };
   const addService = id => {
-    const s = choices.find(x => x.yclientsId === Number(id));
+    const s = choices.find(x => jrRecordServiceKey(x) === Number(id));
     if (!s) return;
     if (!lines) startEdit();
-    const same = lines.find(l => l.serviceId === s.yclientsId);
+    const same = lines.find(l => l.serviceId === jrRecordServiceKey(s));
     if (same) {
       const discount = jrLineCalculation(same)?.discount ?? 0;
       same.quantity = Number(same.quantity) + 1; same.mode = 'discount'; same.discount = discount;
     } else {
       const price = s.staffDetails?.find(x => x.id === record.staffId)?.priceMin ?? s.priceMin ?? 0;
-      lines.push({ serviceId: s.yclientsId, title: s.title, quantity: 1, unitPrice: price, total: price, discount: 0, mode: 'discount' });
+      lines.push({ serviceId: jrRecordServiceKey(s), title: s.title, quantity: 1, unitPrice: price, total: price, discount: 0, mode: 'discount' });
     }
     mark(); renderLines();
     notify(`Добавлено: ${s.title}. Сохраните запись.`);
@@ -773,7 +776,7 @@ function jrBindServiceLines(record, changed) {
     const last = new Set();
     const summary = journal.clientSummary?.request === journal.modalRequest ? journal.clientSummary : null;
     for (const v of summary?.lastVisits || []) for (const t of v.services || []) last.add(String(t).toLowerCase());
-    const tile = s => `<button type="button" class="jr-service-choice" data-add-service="${s.yclientsId}"><span>${jrEscape(s.title)}</span><small>${jrEscape(jrCardServiceMeta(s, record.staffId))}</small>${last.has(String(s.title).toLowerCase()) ? '<em class="jr-last-tag">Последний визит</em>' : ''}</button>`;
+    const tile = s => `<button type="button" class="jr-service-choice" data-add-service="${jrRecordServiceKey(s)}"><span>${jrEscape(s.title)}</span><small>${jrEscape(jrCardServiceMeta(s, record.staffId))}</small>${last.has(String(s.title).toLowerCase()) ? '<em class="jr-last-tag">Последний визит</em>' : ''}</button>`;
     const popular = query ? choices.filter(s => s.title.toLowerCase().includes(query))
       : [...choices.filter(s => last.has(String(s.title).toLowerCase())), ...choices.filter(s => !last.has(String(s.title).toLowerCase()))].slice(0, 3);
     if (jrEl('jrCardQuickTitle')) jrEl('jrCardQuickTitle').hidden = !!query;

@@ -122,9 +122,18 @@ function journalService(s) {
  const staff=Array.isArray(s.staff)?s.staff.filter(x=>x!=null&&Number(x.id||x)>0):[];
  return {id:Number(s.id),yclientsId:Number(s.yclients_id),title:s.title,categoryId:s.category_id,categoryIds:[...new Set([s.category_id,...(s.secondary_category_ids||[])].filter(x=>x!=null).map(Number))],duration:s.duration,priceMin:s.price_min==null?null:Number(s.price_min),priceMax:s.price_max==null?null:Number(s.price_max),staffIds:staff.map(x=>Number(x.id||x)),staffDetails:staff.map(x=>({id:Number(x.id||x),duration:Number(x.seance_length)/60||s.duration,priceMin:x.price?.min==null?(s.price_min==null?null:Number(s.price_min)):Number(x.price.min),priceMax:x.price?.min==null?(s.price_max==null?null:Number(s.price_max)):Math.max(Number(x.price.max??x.price.min),Number(x.price.min))}))};
 }
-async function forJournal(salonId) {const data=await list(salonId);return {categories:data.categories,services:data.services.filter(s=>s.active&&s.linked).map(journalService)};}
-async function resolve(salon,ids) {
- const rows=await db.any(`SELECT c.*, ${assignmentProjection} FROM service_catalog c WHERE salon_id=$1 AND id=ANY($2::int[]) AND active AND yclients_company_id=$3 AND yclients_id IS NOT NULL`,[salon.id,ids,salon.yclients_company_id]);
+async function forJournal(salonId, { includeLocal = false } = {}) {
+ const data=await list(salonId);
+ const services=data.services.filter(s=>s.active&&(s.linked||(includeLocal&&s.yclients_id==null))).map(s=>{
+  const service=journalService(s);
+  return s.linked?service:{...service,recordServiceId:-service.id};
+ });
+ return {categories:data.categories,services};
+}
+async function resolve(salon,ids,{includeLocal=false}={}) {
+ const linked='(yclients_company_id=$3 AND yclients_id IS NOT NULL)';
+ const availability=includeLocal?`(${linked} OR yclients_id IS NULL)`:linked;
+ const rows=await db.any(`SELECT c.*, ${assignmentProjection} FROM service_catalog c WHERE salon_id=$1 AND id=ANY($2::int[]) AND active AND ${availability}`,[salon.id,ids,salon.yclients_company_id]);
  if(rows.length!==ids.length) fail('Услуга недоступна или не связана с YClients. Обновите журнал.',409);
  const members=await db.any('SELECT id,yclients_staff_id,name,is_active FROM staff_members WHERE salon_id=$1',[salon.id]);
  const decorated=decorate(rows,members,[]);
