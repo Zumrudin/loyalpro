@@ -446,7 +446,7 @@ async function recordLoyaltyTxn(lct, hints = {}, opts = {}) {
     ctx.yclients_record_id = rec?.yclients_record_id != null ? Number(rec.yclients_record_id) : null;
   }
   if (lct.client_id != null) {
-    const c = (await q('SELECT yclients_client_id FROM clients WHERE id=$1', [lct.client_id])).rows[0];
+    const c = (await q('SELECT yclients_client_id FROM clients WHERE id=$1 AND salon_id=$2', [lct.client_id, lct.salon_id])).rows[0];
     ctx.yclients_client_id = c?.yclients_client_id != null ? Number(c.yclients_client_id) : null;
   }
   const op = buildLoyaltyOp(lct, hints, ctx);

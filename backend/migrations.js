@@ -3,6 +3,8 @@
 // ============================================================
 
 async function runMigrations(client) {
+  await client.query(LOCAL_CLIENT_PROFILE_DDL);
+  await client.query(PAPER_FOLDERS_DDL);
   await client.query(`CREATE TABLE IF NOT EXISTS patient_card_comments (
     id BIGSERIAL PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id),
     client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -206,6 +208,7 @@ async function runMigrations(client) {
   await client.query(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE
   `).catch(() => {});
+  await client.query(STAFF_PERMISSIONS_DDL);
 
   await client.query(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE
@@ -3940,3 +3943,126 @@ CREATE INDEX IF NOT EXISTS finance_exchange_rows_document_idx
 module.exports.FINANCE_EXCHANGE_DDL = FINANCE_EXCHANGE_DDL;
 module.exports.STOCK_DDL = STOCK_DDL;
 module.exports.STOCK_CONSUMABLE_STATE_DDL = STOCK_CONSUMABLE_STATE_DDL;
+
+const LOCAL_CLIENT_PROFILE_DDL = `
+  ALTER TABLE clients ADD COLUMN IF NOT EXISTS local_profile jsonb;
+  CREATE OR REPLACE FUNCTION loyalpro_keep_local_profile() RETURNS trigger LANGUAGE plpgsql AS $$
+  DECLARE field text; incoming text;
+  BEGIN
+    FOREACH field IN ARRAY ARRAY['name','phone'] LOOP
+      IF NEW.local_profile ? field THEN
+        incoming := to_jsonb(NEW)->>field;
+        IF NEW.local_profile->field IS NOT DISTINCT FROM OLD.local_profile->field
+           AND incoming IS DISTINCT FROM (to_jsonb(OLD)->>field) THEN
+          NEW.local_profile := jsonb_set(NEW.local_profile,ARRAY[field,'source'],COALESCE(to_jsonb(incoming),'null'::jsonb));
+        END IF;
+        IF field='name' THEN NEW.name := NEW.local_profile#>>'{name,value}';
+        ELSE NEW.phone := NEW.local_profile#>>'{phone,value}';
+        END IF;
+      END IF;
+    END LOOP;
+    RETURN NEW;
+  END $$;
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='clients'::regclass AND tgname='keep_local_client_profile') THEN
+      CREATE TRIGGER keep_local_client_profile BEFORE UPDATE OF name,phone,local_profile ON clients
+      FOR EACH ROW WHEN (NEW.local_profile IS NOT NULL) EXECUTE FUNCTION loyalpro_keep_local_profile();
+    END IF;
+  END $$;`;
+module.exports.LOCAL_CLIENT_PROFILE_DDL = LOCAL_CLIENT_PROFILE_DDL;
+
+const PAPER_FOLDERS_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_salon_id_id ON clients (salon_id,id);
+CREATE TABLE IF NOT EXISTS paper_folders (
+  id BIGSERIAL PRIMARY KEY,
+  salon_id INTEGER NOT NULL REFERENCES salons(id),
+  client_id INTEGER,
+  outbox_id BIGINT,
+  number INTEGER CHECK(number BETWEEN 1 AND 3000),
+  archived BOOLEAN NOT NULL DEFAULT FALSE,
+  prepared BOOLEAN NOT NULL DEFAULT FALSE,
+  committed BOOLEAN NOT NULL DEFAULT FALSE,
+  archived_at TIMESTAMPTZ,
+  cycle_started_at TIMESTAMPTZ,
+  tracked_records BIGINT[] NOT NULL DEFAULT '{}',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(salon_id,client_id),
+  UNIQUE(salon_id,outbox_id),
+  UNIQUE(salon_id,number),
+  FOREIGN KEY(salon_id,client_id) REFERENCES clients(salon_id,id),
+  CHECK(client_id IS NOT NULL OR outbox_id IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS paper_folder_events (
+  id BIGSERIAL PRIMARY KEY,
+  salon_id INTEGER NOT NULL REFERENCES salons(id),
+  folder_id BIGINT NOT NULL REFERENCES paper_folders(id),
+  client_id INTEGER,
+  number INTEGER,
+  action TEXT NOT NULL CHECK(action IN ('reserved','registered','archived','activated','released','prepared','unprepared','linked')),
+  user_id INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_paper_folder_events_client ON paper_folder_events(salon_id,client_id,id);
+-- Widen the existing cabinet atomically; re-running does not rebuild the check.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='paper_folders'::regclass
+    AND conname='paper_folders_number_capacity3000_check') THEN
+    ALTER TABLE paper_folders ADD CONSTRAINT paper_folders_number_capacity3000_check
+      CHECK(number BETWEEN 1 AND 3000) NOT VALID;
+    ALTER TABLE paper_folders DROP CONSTRAINT IF EXISTS paper_folders_number_check;
+    ALTER TABLE paper_folders VALIDATE CONSTRAINT paper_folders_number_capacity3000_check;
+  END IF;
+END $$;
+`;
+module.exports.PAPER_FOLDERS_DDL = PAPER_FOLDERS_DDL;
+
+const STAFF_PERMISSIONS_DDL = `
+CREATE TABLE IF NOT EXISTS staff_permission_templates (
+  id SERIAL,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  name VARCHAR(100) NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  policy JSONB NOT NULL,
+  PRIMARY KEY(salon_id,id),
+  UNIQUE(salon_id,name)
+);
+CREATE TABLE IF NOT EXISTS staff_permission_assignments (
+  salon_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  version INTEGER NOT NULL CHECK(version > 0),
+  baseline JSONB,
+  source JSONB,
+  PRIMARY KEY(salon_id,user_id),
+  FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id) ON DELETE CASCADE
+);
+ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS appointment_actions TEXT[];
+CREATE OR REPLACE FUNCTION bump_staff_permission_role_version() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  INSERT INTO staff_permission_assignments(salon_id,user_id,version)
+  VALUES(NEW.salon_id,NEW.id,1)
+  ON CONFLICT(salon_id,user_id) DO UPDATE SET version=staff_permission_assignments.version+1;
+  RETURN NEW;
+END; $fn$;
+DO $ddl$
+BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='users'::regclass
+                AND tgname='staff_permission_role_changed') THEN
+    CREATE TRIGGER staff_permission_role_changed AFTER UPDATE OF role,is_active ON users
+    FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role OR OLD.is_active IS DISTINCT FROM NEW.is_active)
+    EXECUTE FUNCTION bump_staff_permission_role_version();
+  END IF;
+END; $ddl$;
+CREATE TABLE IF NOT EXISTS staff_permission_audit (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  id BIGSERIAL,
+  actor_id INTEGER NOT NULL,
+  subject_type TEXT NOT NULL CHECK(subject_type IN ('user','template')),
+  subject_id INTEGER NOT NULL,
+  event TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  changed_keys TEXT[] NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(salon_id,id)
+);`;
+module.exports.STAFF_PERMISSIONS_DDL = STAFF_PERMISSIONS_DDL;

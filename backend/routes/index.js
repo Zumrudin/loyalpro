@@ -13,9 +13,15 @@ function apiAuthGuard(req, res, next) {
       const prefixes = req.user.role === 'admin_cashier'
         ? config.CASHIER_ALLOWED_PREFIXES
         : config.SPECIALIST_ALLOWED_PREFIXES;
-      // Finance routes enforce per-user grants after authentication.
+      // Workday needs the records summary and the preparation checkbox, not
+      // unrestricted client access (which also exposes manual bonus writes).
+      const cashierWorkday = req.user.role === 'admin_cashier' && (
+        (req.method === 'GET' && fullPath === '/api/records') ||
+        (req.method === 'PATCH' && /^\/api\/clients\/[1-9]\d*\/(?:paper-folder|profile)$/.test(fullPath))
+      );
+      // The finance router enforces each employee's salon-specific grants.
       const financeRoute = fullPath === '/api/finance' || fullPath.startsWith('/api/finance/');
-      const allowed = financeRoute || prefixes.some(p => fullPath.startsWith(p));
+      const allowed = cashierWorkday || financeRoute || prefixes.some(p => fullPath.startsWith(p));
       if (!allowed) return res.status(403).json({ error: 'Нет доступа' });
     }
     next();

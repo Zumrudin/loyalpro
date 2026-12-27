@@ -102,7 +102,18 @@ function wdFmtAgo(iso, now) {
 function _wdBox(id, html) { const el = document.getElementById(id); if (el) el.innerHTML = html; }
 function _wdErr(e) { return `<div class="empty">Не удалось загрузить: ${esc((e && e.message) || 'ошибка')}</div>`; }
 
+function wdCanOpenCare() {
+  return typeof ME !== 'undefined' && ['owner', 'admin'].includes(ME?.role);
+}
+function wdGuardCare(e) {
+  if (wdCanOpenCare() || !e.target?.closest?.('#wdCareCard')) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
 async function loadWorkday() {
+  const care = document.getElementById('wdCareCard');
+  if (care) care.style.display = wdCanOpenCare() ? '' : 'none';
   const req = ++_wdReq;
   const today = wdTodayMsk();
   const dateEl = document.getElementById('wdDate');
@@ -156,6 +167,7 @@ async function loadWorkday() {
 
 // Клики по строкам: диалог → чат (тот же путь, что «Забота» → чат), заявка → «Справки».
 if (typeof document !== 'undefined') {
+  document.addEventListener('click', wdGuardCare, true);
   document.addEventListener('click', e => wdOnActivate(e));
   document.addEventListener('keydown', e => { if (e.key === 'Enter') wdOnActivate(e); });
 }

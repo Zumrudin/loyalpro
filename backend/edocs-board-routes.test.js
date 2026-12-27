@@ -86,6 +86,21 @@ beforeEach(() => {
 });
 
 describe('GET /board', () => {
+  beforeEach(() => jest.useFakeTimers({ now: Date.parse('2026-10-30T12:00:00+03:00') }));
+  afterEach(() => jest.useRealTimers());
+
+  test.each([
+    ['2026-10-30', '2026-10-01'], // acts_from позднее начала окна
+    ['2026-10-31', '2026-10-01'], // ровно 30 дней
+    ['2026-11-01', '2026-10-02'], // действует плавающее окно
+  ])('на %s незакрытые документы выбираются с %s', async (date, from) => {
+    jest.setSystemTime(Date.parse(date + 'T00:01:00+03:00'));
+    const r = await call(boardRouter, 'GET', '/board', { query: { range: 'open' } });
+    expect(r.status).toBe(200);
+    expect(r.body.today).toBe(date);
+    expect(boardStore.listBoardRecords).toHaveBeenCalledWith(1, from, expect.any(String));
+  });
+
   test('сегодняшняя карточка, сводка, счётчики периодов, состояние модуля и автоматики, предупреждения', async () => {
     const d = today();
     boardStore.listBoardRecords.mockResolvedValue([{ id: 100, client_id: 52, client_name: 'Иванова Анна', client_phone: '+79200255591', visit_date: d,

@@ -2,9 +2,12 @@
 const mockPgQuery = jest.fn();
 const mockLinkCard = jest.fn();
 
-jest.mock('./middleware/auth', () => ({ auth: (req, _res, next) => next() }));
+jest.mock('./middleware/auth', () => ({
+  ...jest.requireActual('./middleware/auth'),
+  auth: (req, _res, next) => next(),
+}));
 jest.mock('./db', () => ({
-  db: { one: jest.fn(), oneOrNone: jest.fn(), any: jest.fn() },
+  db: { query: jest.fn(), one: jest.fn(), oneOrNone: jest.fn(), any: jest.fn() },
   pool: { connect: jest.fn(async () => ({ query: mockPgQuery, release: jest.fn() })) },
 }));
 jest.mock('./services/finance-ops', () => ({ safely: jest.fn(), recordLoyaltyTxn: jest.fn() }));
@@ -14,20 +17,22 @@ jest.mock('./services/loyalty', () => ({
 }));
 const { db } = require('./db');
 const router = require('./routes/clients');
+const profile = require('./services/client-profile');
 
-function handler(path, method) {
-  const layer = router.stack.find(l => l.route?.path === path && l.route.methods[String(method).toLowerCase()]);
-  if (!layer) throw new Error('Missing route');
-  return layer.route.stack.at(-1).handle;
-}
 async function invoke(path, method = 'GET', extra = {}) {
-  const req = { params: { id: '10' }, query: {}, body: {}, user: { salonId: 1, userId: 7 }, ...extra };
-  const res = { json: jest.fn(), status: jest.fn(() => res) };
-  await handler(path, method)(req, res);
+  const req = { method, url: path.replace(':id', '10'), query: {}, body: {},
+    user: { salonId: 1, userId: 7, role: 'owner' }, ...extra };
+  const res = { status: jest.fn(() => res) };
+  await new Promise((resolve, reject) => {
+    res.json = jest.fn(resolve);
+    router(req, res, err => reject(err || new Error('Missing route')));
+  });
   return { req, res };
 }
+afterEach(() => jest.restoreAllMocks());
 beforeEach(() => {
   jest.clearAllMocks();
+  db.query.mockResolvedValue({ rows: [] });
   db.any.mockResolvedValue([]);
   db.oneOrNone.mockResolvedValue(null);
   mockPgQuery.mockResolvedValue({ rows: [] });
@@ -36,7 +41,8 @@ beforeEach(() => {
 test('detail scopes transaction history and bookings to the same salon', async () => {
   db.oneOrNone.mockResolvedValue({ id: 10, salon_id: 1 });
   const { res } = await invoke('/:id');
-  expect(res.json).toHaveBeenCalled();
+  expect(res.status).not.toHaveBeenCalled();
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ client: expect.objectContaining({ id: 10 }) }));
   expect(db.any).toHaveBeenCalledTimes(2);
   for (const [sql, params] of db.any.mock.calls) {
     expect(sql).toContain('salon_id=$2');
@@ -78,3 +84,19 @@ test('card sync gets credentials and transaction count only from the current sal
   expect(mockLinkCard).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), expect.objectContaining({ id: 10 }), {});
   expect(db.one.mock.calls[1][1]).toEqual([10, 1]);
 });
+
+test.each(['owner', 'admin', 'admin_cashier', 'specialist', 'unknown'])(
+  'profile route enforces the staff role for %s', async role => {
+    const update = jest.spyOn(profile, 'update').mockResolvedValue({ ok: true });
+    const user = { role, salonId: 1, userId: 7 };
+    const body = { salonId: 2 };
+    const { res } = await invoke('/:id/profile', 'PATCH', { user, body });
+    if (['owner', 'admin', 'admin_cashier'].includes(role)) {
+      expect(update).toHaveBeenCalledWith(user, 10, body);
+      expect(res.json).toHaveBeenCalledWith({ ok: true });
+    } else {
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(update).not.toHaveBeenCalled();
+    }
+  },
+);

@@ -13,7 +13,12 @@ for (const role of ['owner', 'admin', 'specialist', 'admin_cashier', 'unknown'])
     assert.equal(items.filter(x => x.dataset.p === 'broadcasts').length, 2);
     const ctx = vm.createContext({ window: { addEventListener() {} }, document: { addEventListener() {},
       // Группы и заголовки секций бокового меню (Ivory & Brass) заглушке не нужны.
-      querySelectorAll: s => (/nav-grp|nav-sec-t/.test(s) ? [] : items),
+      getElementById: () => null,
+      querySelectorAll(s) {
+        if (/nav-grp|nav-sec-t|data-mobile-nav/.test(s)) return [];
+        const page = s.match(/data-p="([^"]+)"/)?.[1];
+        return page ? items.filter(x => x.dataset.p === page) : items;
+      },
       querySelector: s => items.find(x => s.includes(`data-p="${x.dataset.p}"`)),
     } });
     vm.runInContext(nav, ctx);

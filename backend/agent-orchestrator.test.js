@@ -4143,3 +4143,28 @@ test('chain clarification → contacts → same visit without repeated confirmat
   expect(second.replies.join('\n')).toContain('Услуга А, Услуга Б');
   offers._reset();
 });
+
+test.each(['create_booking', 'book_chain'])('%s with unknown outcome stops the batch and requests staff review', async name => {
+  const handler = jest.fn(async () => ({ review_required: true, error: 'unverified', partial: name === 'book_chain' }));
+  const deps = makeDeps({ handlers: { [name]: handler } });
+  const batch = toolResp(name, {}, 'first', 'UNVERIFIED_DRAFT');
+  batch.toolCalls.push({ id: 'repeat', name: 'create_booking', input: {} });
+  deps.provider.createMessage.mockResolvedValueOnce(batch).mockResolvedValue(textResp('UNVERIFIED_DRAFT'));
+  const out = await orchestrator.runDialog(1, 'k', { deps });
+  expect(out).toMatchObject({ replies: [], bookingReviewRequired: true, bookingFailRecoverable: false,
+    sideEffect: true, followupStopReason: 'booking_review_required' });
+  expect(handler).toHaveBeenCalledTimes(1);
+  if (name === 'book_chain') expect(deps.registry.handlers.create_booking).not.toHaveBeenCalled();
+  expect(deps.provider.createMessage).toHaveBeenCalledTimes(1);
+});
+
+test('a watermark failure cannot hide the need to verify a booking in CRM', async () => {
+  const deps = makeDeps({
+    handlers: { create_booking: async () => ({ created: false, review_required: true, error: 'unverified' }) },
+    state: { setWatermark: jest.fn().mockRejectedValue(new Error('synthetic storage failure')) },
+  });
+  deps.provider.createMessage.mockResolvedValueOnce(toolResp('create_booking', {}));
+  await expect(orchestrator.runDialog(1, 'k', { deps })).resolves.toMatchObject({
+    replies: [], bookingReviewRequired: true, followupStopReason: 'booking_review_required',
+  });
+});

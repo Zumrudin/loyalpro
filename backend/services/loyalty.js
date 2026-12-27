@@ -89,7 +89,7 @@ async function processCompletedRecord(recordId, clientId, ycRec, salonId, settin
     [clientId, salonId, recordId, visitDate]
   );
   if (redemptionCheck) {
-    logger.info(`processCompletedRecord: skip record=${recordId} — redemption found`);
+    logger.info('loyalty_import_redemption');
     await db.query('UPDATE records SET bonus_processed=TRUE,bonus_accrued=0 WHERE id=$1', [recordId]);
     return 0;
   }
@@ -98,7 +98,7 @@ async function processCompletedRecord(recordId, clientId, ycRec, salonId, settin
   const services = ycRec.services || [];
   const hasDiscount = services.some(s => parseFloat(s.discount || 0) > 0 || parseFloat(s.cost_to_pay ?? s.cost ?? 0) < parseFloat(s.cost || 0));
   if (hasDiscount) {
-    logger.info(`processCompletedRecord: skip record=${recordId} — discount detected`);
+    logger.info('loyalty_import_discount');
     await db.query('UPDATE records SET bonus_processed=TRUE,bonus_accrued=0 WHERE id=$1', [recordId]);
     return 0;
   }
@@ -112,7 +112,7 @@ async function processCompletedRecord(recordId, clientId, ycRec, salonId, settin
     // Skip if client has no loyalty card (business rule: card required for cashback)
     if (!client.yclients_card_id) {
       await pg.query('ROLLBACK');
-      logger.info(`processCompletedRecord: skip record=${recordId} — client ${clientId} has no loyalty card`);
+      logger.info('loyalty_import_no_card');
       await db.query('UPDATE records SET bonus_processed=TRUE,bonus_accrued=0 WHERE id=$1', [recordId]);
       return 0;
     }
@@ -162,7 +162,7 @@ async function processCompletedRecord(recordId, clientId, ycRec, salonId, settin
     return accrual;
   } catch (e) {
     await pg.query('ROLLBACK');
-    logger.error(`processRecord: ${e.message}`);
+    logger.error('loyalty_import_record_failed');
     return 0;
   } finally {
     pg.release();
@@ -329,7 +329,7 @@ async function runSync(salon, syncType, userId) {
     const endDate   = new Date().toISOString().split('T')[0];
     const syncDays  = parseInt(process.env.SYNC_DAYS || '730');
     const startDate = new Date(Date.now() - syncDays * 86400000).toISOString().split('T')[0];
-    logger.info(`── Step 1: Fetching ALL records ${startDate} → ${endDate} ──`);
+    logger.info('loyalty_fetch_records');
 
     let allRecs = [], rPage = 1;
     for (;;) {
@@ -341,26 +341,19 @@ async function runSync(salon, syncType, userId) {
           });
           break;
         } catch (e) {
-          logger.info(`Records page ${rPage} attempt ${attempt} failed: ${e.message}`);
+          logger.info(`loyalty_records_page_failed page=${rPage} attempt=${attempt}`);
           if (attempt >= 3) throw e;
           await sleep(isRateLimitError(e) ? RECORDS_LIMIT_WAIT_MS : 3000 * attempt);
         }
       }
       if (!chunk?.length) break;
       allRecs = allRecs.concat(chunk);
-      logger.info(`Records page ${rPage}: ${chunk.length} (total: ${allRecs.length})`);
+      logger.info(`loyalty_records_page page=${rPage} records=${allRecs.length}`);
       if (chunk.length < 200) break;
       rPage++;
       await sleep(300);
     }
-    logger.info(`Total records fetched: ${allRecs.length}`);
-
-    if (allRecs.length > 0) {
-      const sample = allRecs[0];
-      logger.info(`Sample record keys: ${Object.keys(sample).join(', ')}`);
-      logger.info(`Sample record status fields: status_id=${sample.status_id} attendance=${sample.attendance} visit_attendance=${sample.visit_attendance} deleted=${sample.deleted} confirmed=${sample.confirmed}`);
-      logger.info(`Sample record → getRecordStatus = "${getRecordStatus(sample)}" | date="${sample.date}" cost=${sample.cost} computed_cost=${getRecordCost(sample)} services=${Array.isArray(sample.services)?sample.services.length:'none'}`);
-    }
+    logger.info(`loyalty_records_fetched records=${allRecs.length}`);
 
     const recordsByClient = {};
     const orphanRecords = [];
@@ -373,10 +366,10 @@ async function runSync(salon, syncType, userId) {
         orphanRecords.push(rec);
       }
     }
-    logger.info(`Records indexed: ${Object.keys(recordsByClient).length} clients, ${orphanRecords.length} without client`);
+    logger.info(`loyalty_indexed clients=${Object.keys(recordsByClient).length} orphans=${orphanRecords.length}`);
     await sleep(2000);
 
-    logger.info(`── Step 2: Collecting client IDs ──`);
+    logger.info('loyalty_fetch_clients');
     let page = 1, allIds = [];
     for (;;) {
       let chunk = null;
@@ -388,7 +381,7 @@ async function runSync(salon, syncType, userId) {
           chunk = Array.isArray(ids) ? ids : [];
           break;
         } catch (e) {
-          logger.info(`Client IDs page ${page} attempt ${attempt} failed: ${e.message}`);
+          logger.info(`loyalty_clients_page_failed page=${page} attempt=${attempt}`);
           if (attempt < 3) await sleep(3000 * attempt);
           else throw e;
         }
@@ -399,9 +392,9 @@ async function runSync(salon, syncType, userId) {
       page++;
       await sleep(300);
     }
-    logger.info(`Total client IDs: ${allIds.length}`);
+    logger.info(`loyalty_clients_fetched clients=${allIds.length}`);
 
-    logger.info(`── Step 3: Processing clients one-by-one ──`);
+    logger.info('loyalty_process_clients');
     let retryCount = 0;
     const MAX_RETRIES = 3;
 
@@ -504,36 +497,36 @@ async function runSync(salon, syncType, userId) {
 
         retryCount = 0;
         if (cs % 25 === 0 || clientRecs > 0 || clientBonus > 0) {
-          logger.info(`${cs}/${allIds.length} ${fullName}: records=${clientRecs} bonus=${clientBonus} (total: r=${rs} b=${ba})`);
+          logger.info(`loyalty_progress clients=${cs} total=${allIds.length} records=${rs}`);
         }
 
       } catch (e) {
         const msg = e.message || '';
         if (msg.includes('429')) {
-          logger.warn(`429 rate limit, waiting 10s...`);
+          logger.warn('loyalty_rate_limited');
           await sleep(10000);
-          if (retryCount < MAX_RETRIES) { retryCount++; idx--; } else { retryCount = 0; logger.warn(`Max retries for ${ycClientId}, skipping`); }
+          if (retryCount < MAX_RETRIES) { retryCount++; idx--; } else { retryCount = 0; logger.warn('loyalty_retries_exhausted'); }
         } else if (msg.includes('socket hang up') || msg.includes('ECONNRESET')
                 || msg.includes('ETIMEDOUT') || msg.includes('ECONNREFUSED')) {
-          logger.warn(`Network error for ${ycClientId}: ${msg}, retrying in 5s...`);
+          logger.warn('loyalty_network_retry');
           await sleep(5000);
-          if (retryCount < MAX_RETRIES) { retryCount++; idx--; } else { retryCount = 0; logger.warn(`Max retries for ${ycClientId}, skipping`); }
+          if (retryCount < MAX_RETRIES) { retryCount++; idx--; } else { retryCount = 0; logger.warn('loyalty_retries_exhausted'); }
         } else {
           retryCount = 0;
-          logger.info(`Skip client ${ycClientId}: ${msg}`);
+          logger.info('loyalty_client_skipped');
         }
       }
     }
 
     if (orphanRecords.length > 0) {
-      logger.info(`Processing ${orphanRecords.length} orphan records (no client)...`);
+      logger.info(`loyalty_orphans records=${orphanRecords.length}`);
       for (const ycr of orphanRecords) {
         const up = await upsertRecordFromYc(salon.id, ycr, null, 'sync');
         if (up?.inserted) rs++;
       }
     }
 
-    logger.info('Updating last_visit_at from records...');
+    logger.info('loyalty_refresh_visits');
     await refreshLastVisitAt(salon.id);
 
     await db.query(
@@ -541,13 +534,13 @@ async function runSync(salon, syncType, userId) {
        bonuses_accrued=$3,new_clients=$4,finished_at=NOW() WHERE id=$5`,
       [cs, rs, ba, nc, log.id]
     );
-    logger.info(`✓ Done: clients=${cs} records=${rs} bonuses=${ba} new=${nc}`);
+    logger.info(`loyalty_done clients=${cs} records=${rs} new=${nc}`);
     return { ok: true, clientsSynced: cs, recordsSynced: rs, bonusesAccrued: ba, newClients: nc };
 
   } catch (e) {
     await db.query(
       `UPDATE sync_logs SET status='error',error_message=$1,finished_at=NOW() WHERE id=$2`,
-      [e.message, log.id]
+      ['loyalty_sync_failed', log.id]
     );
     throw e;
   }
@@ -578,23 +571,23 @@ async function getCashbackByRecord(ycRecordId) {
 
 async function revertCashback(ycRecordId, salon, clientYcId) {
   const popped = await popCashbackAmount(ycRecordId);
-  if (!popped) { logger.info(`nothing to revert for record=${ycRecordId}`); return; }
+  if (!popped) { logger.info('loyalty_revert_missing'); return; }
   const cashbackAmount = parseFloat(popped.cashback_amount);
-  if (cashbackAmount <= 0) { logger.info(`skip revert record=${ycRecordId} amount=${cashbackAmount}`); return; }
+  if (cashbackAmount <= 0) { logger.info('loyalty_revert_nonpositive'); return; }
 
   const client = await db.oneOrNone(
     'SELECT * FROM clients WHERE salon_id=$1 AND yclients_client_id=$2',
     [salon.id, clientYcId]
   );
-  if (!client) { logger.info(`client not found yclients_id=${clientYcId}`); return; }
+  if (!client) { logger.info('loyalty_revert_client_missing'); return; }
 
   const deduct = Math.min(cashbackAmount, parseFloat(client.bonus_balance || 0));
   if (client.yclients_card_id && deduct > 0) {
     try {
       await ycAccrueCard(salon, client.yclients_card_id, -deduct,
         `Отмена кэшбэка по записи #${ycRecordId}`);
-      await bonusLedger.bumpCardReading(client.id, -deduct).catch(e => logger.warn(`card reading bump: ${e.message}`));
-    } catch (e) { logger.error(`Revert card deduct error: ${e.message}`); }
+      await bonusLedger.bumpCardReading(client.id, -deduct).catch(e => logger.warn('loyalty_card_reading_failed'));
+    } catch (e) { logger.error('loyalty_revert_card_review'); }
   }
 
   await db.query(
@@ -612,7 +605,7 @@ async function revertCashback(ycRecordId, salon, clientYcId) {
      `Отмена кэшбэка за визит #${ycRecordId}`,
      dbRecord?.id || ycRecordId]
   ), { origin: 'loyalpro' });
-  logger.info(`reverted ${deduct} for client ${client.name}, record #${ycRecordId}`);
+  logger.info('loyalty_reverted');
 }
 
 // Событийная привязка карты лояльности. Инцидент 2026-09-25 (79166274373): бот
@@ -721,7 +714,7 @@ async function processRecordEvent(payload, salon, settings) {
   }
 
   if (data.paid_full !== 1 || (data.attendance !== 1 && data.attendance !== 2)) {
-    logger.info(`skip accrual record=${ycRecordId} paid_full=${data.paid_full} attendance=${data.attendance}`);
+    logger.info('loyalty_accrual_ineligible');
     return;
   }
 
@@ -747,19 +740,19 @@ async function processRecordEvent(payload, salon, settings) {
         [client?.id, record?.id, String(data.date || '').split(' ')[0] || null]
       );
       if (hasDiscountNow || hasRedemption) {
-        logger.info(`update detected discount/redemption — reverting cashback record=${ycRecordId}`);
+        logger.info('loyalty_discount_or_redemption_revert');
         await revertCashback(ycRecordId, salon, clientYcId);
       }
       return;
     } else if (existing && existing.cashback_amount === 0) {
       // Previous attempt denied — delete stale lock so this event can be re-evaluated
       await db.query('DELETE FROM finances_log WHERE yclients_record_id=$1', [ycRecordId]);
-      logger.info(`retry: removed stale denial lock for record=${ycRecordId}`);
+      logger.info('loyalty_stale_denial_removed');
       // Re-claim so we fall through to accrual logic below
       const reClaimed = await claimRecordProcessing(salon.id, ycRecordId, client?.id);
-      if (!reClaimed) { logger.info(`retry claim failed record=${ycRecordId}`); return; }
+      if (!reClaimed) { logger.info('loyalty_reclaim_failed'); return; }
     } else {
-      logger.info(`duplicate record=${ycRecordId} existing_cashback=${existing?.cashback_amount}`);
+      logger.info('loyalty_duplicate_record');
       return;
     }
   }
@@ -770,7 +763,7 @@ async function processRecordEvent(payload, salon, settings) {
       try {
         const ycRecord = await ycGet(salon, `/record/${salon.yclients_company_id}/${ycRecordId}`);
         services = ycRecord.services || [];
-      } catch(e) { logger.info(`ycGet failed: ${e.message}`); }
+      } catch(e) { logger.info('loyalty_record_fetch_failed'); }
     }
 
     // Карты в нашей БД нет — спросить YClients прямо сейчас (см. linkClientCard).
@@ -782,7 +775,7 @@ async function processRecordEvent(payload, salon, settings) {
       if (linked) {
         client = linked;
         freshlyLinked = true;
-        logger.info(`record=${ycRecordId} linked card ${client.yclients_card_id} to client ${client.id} on accrual`);
+        logger.info('loyalty_card_linked');
       }
     }
 
@@ -796,7 +789,7 @@ async function processRecordEvent(payload, salon, settings) {
     );
     if (!hasRedemptionTx && freshlyLinked) {
       hasRedemptionTx = await visitPaidWithBonuses(salon, ycRecordId, data.visit_id);
-      if (hasRedemptionTx) logger.info(`record=${ycRecordId} paid with bonuses per YClients visit/details (freshly linked card)`);
+      if (hasRedemptionTx) logger.info('loyalty_redemption_detected');
     }
 
     let paidAmount = 0;
@@ -813,20 +806,19 @@ async function processRecordEvent(payload, salon, settings) {
     // use the record-level cost so we don't silently deny a full-price visit
     if (!hasDiscount && paidAmount === 0 && services.length === 0) {
       paidAmount = getRecordCost(data);
-      logger.info(`record=${ycRecordId} services unavailable — using record-level cost=${paidAmount}`);
+      logger.info('loyalty_services_missing');
     }
 
-    logger.info(`record=${ycRecordId} hasDiscount=${hasDiscount} hasRedemption=${!!hasRedemptionTx} paidAmount=${paidAmount}`);
 
     if (hasDiscount || hasRedemptionTx || paidAmount <= 0) {
       await db.query('UPDATE finances_log SET cashback_amount=0,processed=TRUE WHERE yclients_record_id=$1', [ycRecordId]);
-      logger.info(`denied record=${ycRecordId} (hasDiscount=${hasDiscount} hasRedemption=${!!hasRedemptionTx} paidAmount=${paidAmount})`);
+      logger.info('loyalty_accrual_denied');
       return;
     }
 
     if (settings && settings.bonuses_enabled === false) {
       await db.query('UPDATE finances_log SET cashback_amount=0,processed=FALSE WHERE yclients_record_id=$1', [ycRecordId]);
-      logger.info(`bonuses DISABLED — logged only for record=${ycRecordId}`);
+      logger.info('loyalty_bonuses_disabled');
       return;
     }
 
@@ -840,14 +832,14 @@ async function processRecordEvent(payload, salon, settings) {
 
     if (!client.yclients_card_id) {
       await db.query('UPDATE finances_log SET cashback_amount=0,processed=TRUE WHERE yclients_record_id=$1', [ycRecordId]);
-      logger.info(`skip accrual record=${ycRecordId} — client ${client.id} has no loyalty card`);
+      logger.info('loyalty_no_card');
       return;
     }
 
     if (client.yclients_card_id && salon.yclients_card_type_id) {
       try {
         await ycAccrueCard(salon, client.yclients_card_id, cashback, `Кэшбэк ${pct}% за визит #${ycRecordId}`);
-        await bonusLedger.bumpCardReading(client.id, cashback).catch(e2 => logger.warn(`card reading bump: ${e2.message}`));
+        await bonusLedger.bumpCardReading(client.id, cashback).catch(e2 => logger.warn('loyalty_card_reading_failed'));
       } catch(e) {
         // The real YClients write failed — do NOT fall through to crediting bonus_balance
         // locally, or our DB permanently diverges from the client's actual card (incident
@@ -857,7 +849,7 @@ async function processRecordEvent(payload, salon, settings) {
         // reminders/bonus.js), so we deliberately do NOT auto-retry — a retry risks a real
         // double-credit if the call actually succeeded server-side despite a client-side
         // error/timeout. Terminal-deny instead and surface loudly for manual reconciliation.
-        logger.error(`Card accrual error record=${ycRecordId} client=${client.id} cashback=${cashback} — NOT credited locally, needs manual check: ${e.message}`);
+        logger.error('loyalty_accrual_review');
         await db.query('UPDATE finances_log SET cashback_amount=0,processed=TRUE WHERE yclients_record_id=$1', [ycRecordId]);
         return;
       }
@@ -896,7 +888,7 @@ async function processRecordEvent(payload, salon, settings) {
       [cashback, pct, salon.id, ycRecordId]
     );
 
-    logger.info(`Accrued ${cashback} (${pct}%) for client ${client.name}, record #${ycRecordId}`);
+    logger.info('loyalty_accrued');
 
   } catch(e) {
     await db.query('DELETE FROM finances_log WHERE yclients_record_id=$1 AND cashback_amount=-1', [ycRecordId]);
@@ -927,7 +919,7 @@ async function processFinancesOperation(payload, salon, { skipRevenueMirror = fa
   // Revenue recording: runs for ALL events (including deposits that have no record_id).
   // Wrapped in catch so a revenue write failure never breaks cashback processing.
   if (!skipRevenueMirror) await recordRevenueOperation(payload, salon, 'webhook').catch(e =>
-    logger.warn(`recordRevenueOperation failed: ${e.message}`)
+    logger.warn('loyalty_revenue_mirror_failed')
   );
 
   const data = payload.data || {};
@@ -943,7 +935,6 @@ async function _processFinancesOperationLocked(payload, salon) {
   const ycRecordId = data.record_id || data.record?.id;
   const clientYcId = data.client?.id;
 
-  logger.info(`FinOp status=${status} clientYcId=${clientYcId} ycRecordId=${ycRecordId}`);
 
   if (status === 'delete') {
     const existingLog = await db.oneOrNone(
@@ -968,14 +959,13 @@ async function _processFinancesOperationLocked(payload, salon) {
       // BONUS_LEDGER_PRIMARY: база — показание карты (bonus_balance включает очередь журнала).
       const oldBalance = bonusLedger.cardBase(client);
       const delta = newBalance - oldBalance;
-      logger.info(`FinOp delete: card balance old=${oldBalance} new=${newBalance} delta=${delta}`);
       if (Math.abs(delta) < 1) return;
       // Deduplication: skip if we already recorded this exact balance sync
       const existingTxn = await db.oneOrNone(
         `SELECT id FROM loyalty_card_transactions WHERE client_id=$1 AND record_id=(SELECT id FROM records WHERE salon_id=$2 AND yclients_record_id=$3 LIMIT 1) AND ABS(amount-$4)<0.01`,
         [client.id, salon.id, ycRecordId, delta]
       );
-      if (existingTxn) { logger.info(`FinOp delete: duplicate sync skipped`); return; }
+      if (existingTxn) { logger.info('loyalty_fin_delete_duplicate'); return; }
       await bonusLedger.setCardReading(client.id, newBalance, { openingFirst: true });
       const dbRecord = await db.oneOrNone('SELECT id FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salon.id, ycRecordId]);
       const txnType = delta >= 0 ? 'accrual' : 'redemption';
@@ -987,8 +977,8 @@ async function _processFinancesOperationLocked(payload, salon) {
          delta > 0 ? `Возврат бонусов при отмене оплаты визита #${ycRecordId}` : `Списание бонусов при отмене визита #${ycRecordId}`,
          dbRecord?.id || null]
       ), { origin: 'yclients' });
-      logger.info(`FinOp delete: synced balance ${oldBalance} → ${newBalance} for client ${client.name}`);
-    } catch(e) { logger.error(`FinOp delete: card sync error: ${e.message}`); }
+      logger.info('loyalty_fin_delete_synced');
+    } catch(e) { logger.error('loyalty_fin_delete_failed'); }
     return;
   }
 
@@ -997,17 +987,16 @@ async function _processFinancesOperationLocked(payload, salon) {
       'SELECT * FROM clients WHERE salon_id=$1 AND yclients_client_id=$2',
       [salon.id, clientYcId]
     );
-    if (!client || !client.yclients_card_id) { logger.info(`FinOp create: no client or card`); return; }
+    if (!client || !client.yclients_card_id) { logger.info('loyalty_fin_create_no_card'); return; }
     try {
       const cards = await ycGetClientCards(salon, clientYcId);
       const card = cards.find(c => String(c.id) === String(client.yclients_card_id));
-      if (!card) { logger.info(`FinOp create: card not found`); return; }
+      if (!card) { logger.info('loyalty_fin_create_card_missing'); return; }
       const newBalance = parseFloat(card.balance || 0);
       // BONUS_LEDGER_PRIMARY: база — показание карты (bonus_balance включает очередь журнала).
       const oldBalance = bonusLedger.cardBase(client);
       const delta = newBalance - oldBalance;
-      logger.info(`FinOp create: card balance old=${oldBalance} new=${newBalance} delta=${delta}`);
-      if (Math.abs(delta) < 1) { logger.info(`FinOp create: balance unchanged, skip`); return; }
+      if (Math.abs(delta) < 1) { logger.info('loyalty_fin_create_unchanged'); return; }
 
       const dbRecord = await db.oneOrNone('SELECT id, raw_payload FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salon.id, ycRecordId]);
 
@@ -1020,7 +1009,7 @@ async function _processFinancesOperationLocked(payload, salon) {
         const services = rawParsed.services || [];
         const hasDiscount = services.some(s => parseFloat(s.discount || 0) > 0 || parseFloat(s.cost_to_pay ?? s.cost ?? 0) < parseFloat(s.cost || 0));
         if (hasDiscount) {
-          logger.info(`FinOp create: record=${ycRecordId} has manual discount — skipping accrual sync (delta=${delta})`);
+          logger.info('loyalty_fin_create_discount');
           return;
         }
 
@@ -1030,7 +1019,7 @@ async function _processFinancesOperationLocked(payload, salon) {
           [ycRecordId]
         );
         if (alreadyProcessed) {
-          logger.info(`FinOp create: record=${ycRecordId} already processed by record webhook — syncing balance only`);
+          logger.info('loyalty_fin_create_processed');
           await bonusLedger.setCardReading(client.id, newBalance, { openingFirst: true });
           return;
         }
@@ -1042,7 +1031,7 @@ async function _processFinancesOperationLocked(payload, salon) {
           [client.id, delta, dbRecord?.id || null, String(ycRecordId)]
         );
         if (existingAccrual) {
-          logger.info(`FinOp create: duplicate accrual for record=${ycRecordId} — skipped`);
+          logger.info('loyalty_fin_create_duplicate');
           return;
         }
       }
@@ -1054,7 +1043,7 @@ async function _processFinancesOperationLocked(payload, salon) {
           [client.id, `Списание бонусов при оплате визита #${ycRecordId}`]
         );
         if (existingRedemption) {
-          logger.info(`FinOp create: redemption for record=${ycRecordId} already processed — syncing balance only`);
+          logger.info('loyalty_fin_create_prior_redemption');
           await bonusLedger.setCardReading(client.id, newBalance, { openingFirst: true });
           return;
         }
@@ -1078,9 +1067,9 @@ async function _processFinancesOperationLocked(payload, salon) {
         // checkout redemption apart from balance drift from the data YClients sends us, so
         // log loudly instead of silently trusting it — this is what let the incident go
         // unnoticed for a month.
-        logger.warn(`FinOp create: recorded redemption ${delta} for record=${ycRecordId} client=${client.id} — will deny this record's own cashback if not yet decided; verify against real card history if unexpected`);
+        logger.warn('loyalty_fin_redemption_review');
       }
-      logger.info(`FinOp create: synced balance ${oldBalance} → ${newBalance} for client ${client.name}`);
+      logger.info('loyalty_fin_create_synced');
 
       // Fix Bug 2: if client paid with bonuses (delta<0), revert any prior cashback accrual for this record
       if (delta < 0) {
@@ -1089,15 +1078,15 @@ async function _processFinancesOperationLocked(payload, salon) {
           [ycRecordId]
         );
         if (existingCashback) {
-          logger.info(`FinOp create delta<0: reverting prior cashback for record=${ycRecordId}`);
+          logger.info('loyalty_fin_create_revert');
           await revertCashback(ycRecordId, salon, clientYcId);
         }
       }
-    } catch(e) { logger.error(`FinOp create: card sync error: ${e.message}`); }
+    } catch(e) { logger.error('loyalty_fin_create_failed'); }
     return;
   }
 
-  logger.info(`FinOp status=${status} — ignored`);
+  logger.info('loyalty_fin_ignored');
 }
 
 module.exports = {

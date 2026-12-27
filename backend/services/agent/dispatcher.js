@@ -264,6 +264,9 @@ async function process(salonId, dialogKey, meta, opts = {}) {
       if (res.alreadyEscalated) {
         // Диалог уже у оператора — бот молчит, не переотправляем объявление о переводе
         // на каждое последующее входящее (иначе фраза перевода спамит клиента).
+      } else if (res.bookingReviewRequired) {
+        await handOverSilently(salonId, dialogKey, meta, send, escalate,
+          'Нужно проверить запись в CRM. Результат создания неизвестен, не повторяйте запись до сверки.');
       } else if (res.falseSuccess && !res.escalated) {
         // Бот отрапортовал «перенесла/отменила/записала», но пишущий инструмент не
         // отработал (ложный успех — пилот claude-haiku 2026-07-22). НЕ отправляем ложь

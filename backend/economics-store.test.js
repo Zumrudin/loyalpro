@@ -109,7 +109,11 @@ describe('loadPeriod', () => {
       if (/FROM tech_cards/.test(sql)) return [{ id: 3, yc_card_id: '36', title: 'C', items: [{ good_id: 8, amount: 2 }], source: 'yclients' }];
       if (/FROM service_tech_cards/.test(sql)) return [{ service_yc_id: '10', staff_yc_id: null, tech_card_id: 3, source: 'learned' }];
       if (/type_id = 3/.test(sql)) { expect(new Set(params[1])).toEqual(new Set([7, 8])); return [{ good_id: '7', create_date: new Date('2026-09-01T10:00:00Z'), amount: '2', cost: '100', operation_unit_type: 1 }]; }
-      if (/FROM yclients_goods_catalog/.test(sql)) return [{ good_id: '7', title: 'G', unit_equals: '1', unit_actual_cost: '45' }];
+      if (/JOIN yclients_goods_catalog c ON c\.salon_id = \$1/.test(sql)) {
+        expect(params[0]).toBe(1);
+        expect(new Set(params[1])).toEqual(new Set([7, 8]));
+        return [{ good_id: '7', title: 'G', unit_equals: '1', unit_actual_cost: '45' }];
+      }
       if (/FROM goods_price_overrides/.test(sql)) return [{ good_id: '8', unit_price: '9' }];
       if (/FROM pay_schemes/.test(sql)) return [{ id: 1, title: 'Базовая', note: null, lines: [{ percent: 30, base: 'gross', payroll_multiplier: null, fixed_per_visit: 0, categories: [], services: [] }] }];
       if (/FROM pay_scheme_assignments/.test(sql)) return [{ id: 1, staff_yc_id: '5', scheme_id: 1, valid_from: null, valid_to: null, note: null }];

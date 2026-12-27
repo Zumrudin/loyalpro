@@ -287,8 +287,10 @@ const RECEIPTS_SQL = `
   ORDER BY good_id, create_date DESC`;
 
 const CATALOG_SQL = `
-  SELECT yclients_good_id AS good_id, title, unit, service_unit, unit_equals, actual_cost, unit_actual_cost, last_receipt_price, last_receipt_at
-  FROM yclients_goods_catalog WHERE salon_id = $1 AND yclients_good_id = ANY($2::bigint[])`;
+  SELECT requested.good_id, c.title, c.unit, c.service_unit, c.unit_equals, c.actual_cost, c.unit_actual_cost, c.last_receipt_price, c.last_receipt_at
+  FROM unnest($2::bigint[]) AS requested(good_id) JOIN yclients_goods_catalog c ON c.salon_id = $1
+    AND ((requested.good_id > 0 AND c.yclients_good_id = requested.good_id)
+      OR (requested.good_id < 0 AND c.id = -requested.good_id))`;
 
 const OVERRIDES_SQL = `SELECT good_id, unit_price, note FROM goods_price_overrides WHERE salon_id = $1`;
 const CARDS_SQL = `SELECT id, yc_card_id, title, items, source, synced_at, updated_at FROM tech_cards WHERE salon_id = $1`;

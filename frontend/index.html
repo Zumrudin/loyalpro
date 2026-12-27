@@ -119,7 +119,7 @@
     <div class="tb-crumb" id="tbCrumb"></div>
     <nav class="tb-nav" id="mainNav" aria-label="Разделы">
       <div class="nav-sec-t">Рабочее пространство</div>
-      <div class="tn" data-p="workday" data-roles="admin" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
+      <div class="tn" data-p="workday" data-roles="admin,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
       <div class="tn" data-p="dashboard" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Обзор</div>
       <div class="tn" data-p="workday" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
       <div class="tn" data-p="staff-dashboard" data-roles="specialist" tabindex="0" role="link" data-static-onclick="s10">Мои результаты</div>
@@ -222,7 +222,7 @@
     </div>
     <nav class="mnav-list" id="mnavList" aria-label="Разделы">
       <div class="nav-sec-t">Рабочее пространство</div>
-      <div class="tn" data-p="workday" data-roles="admin" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
+      <div class="tn" data-p="workday" data-roles="admin,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
       <div class="tn" data-p="dashboard" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Обзор</div>
       <div class="tn" data-p="workday" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
       <div class="tn" data-p="staff-dashboard" data-roles="specialist" tabindex="0" role="link" data-static-onclick="s10">Мои результаты</div>
@@ -428,7 +428,7 @@
             <div class="wd-foot"><a href="#chat" class="wd-link" data-static-onclick="s32">Все сообщения ›</a></div></div>
           <div class="card mb"><div class="ct">Новые заявки на справки <span class="wd-count" id="wdCertN">—</span></div><div id="wdCerts"></div>
             <div class="wd-foot"><a href="#cert-requests" class="wd-link" data-static-onclick="s33">Все заявки ›</a></div></div>
-          <div class="card"><div class="ct">Забота о пациентах</div>
+          <div class="card" id="wdCareCard"><div class="ct">Забота о пациентах</div>
             <div class="wd-sub" style="margin-bottom:10px">Программы касаний после визита и напоминания о повторном визите.</div>
             <a href="#care" class="btn btn-sec btn-sm" data-static-onclick="s34">Открыть «Заботу» ›</a></div>
         </div>
@@ -2637,11 +2637,11 @@
     <div class="mh"><div class="mt">Начислить / Списать бонусы</div><button class="mc" data-static-onclick="s333">✕</button></div>
     <div class="fg"><label class="fl">Клиент (имя или телефон)</label><input type="text" id="bms" data-static-oninput="s334" placeholder="Начните вводить..."></div>
     <div id="bmr" style="margin-bottom:12px"></div>
-    <div class="fg"><label class="fl">Количество бонусов</label><input type="number" id="bma" placeholder="500" min="1"></div>
+    <div class="fg"><label class="fl">Количество бонусов</label><input type="number" id="bma" placeholder="500" min="1" step="1" max="2147483647"></div>
     <div class="fg"><label class="fl">Комментарий</label><input type="text" id="bmc" value="Ручная корректировка"></div>
     <div style="display:flex;gap:8px">
-      <button class="btn btn-pri" data-static-onclick="s335">+ Начислить</button>
-      <button class="btn btn-sec btn-dng" data-static-onclick="s336">− Списать</button>
+      <button class="btn btn-pri" data-bonus-submit data-static-onclick="s335">+ Начислить</button>
+      <button class="btn btn-sec btn-dng" data-bonus-submit data-static-onclick="s336">− Списать</button>
       <button class="btn btn-sec" data-static-onclick="s333">Отмена</button>
     </div>
   </div>
@@ -2733,7 +2733,7 @@
 <script src="js/pages/patient-portfolio.js?v=2026-06-01e"></script>
 <script src="js/pages/staff-dashboard.js?v=2026-11-08p"></script>
 <script src="js/pages/users.js"></script>
-<script src="js/pages/clients.js?v=2026-11-14-stock-final"></script>
+<script src="js/pages/clients.js?v=20261227-bonus"></script>
 <script src="js/pages/workday.js?v=2026-11-08p"></script>
 <script src="js/pages/dashboard.js?v=2026-11-06f"></script>
 <script src="js/pages/dashboard-messengers.js?v=2026-10-04-verdicts1"></script>

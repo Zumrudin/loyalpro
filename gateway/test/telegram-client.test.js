@@ -343,6 +343,17 @@ test('resolveChatId: FLOOD_WAIT на поиске → 429 без importContacts'
   assert.equal(client.calls.some(c => c._ === 'importContacts'), false);
 });
 
+// TDLib cleanup finishes asynchronously, including removal of the upload directory.
+async function waitForUploadCleanup(file) {
+  const dir = path.dirname(file);
+  const deadline = performance.now() + 2000;
+  while (fs.existsSync(dir) && performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(dir), false);
+}
+
 test('sendFile: временный файл удаляется после updateMessageSendSucceeded, при ошибке TDLib — сразу', async () => {
   const { tg, client } = setup({
     getMe: ME, createPrivateChat: { id: 777 },
@@ -354,16 +365,14 @@ test('sendFile: временный файл удаляется после update
   await tg.sendFile({ filePath: f1, fileName: 'a.jpg', caption: '', type: 'image', tdlibUserId: '777' });
   assert.ok(fs.existsSync(f1), 'до подтверждения файл нужен TDLib');
   await client.emit({ _: 'updateMessageSendSucceeded', old_message_id: 99100, message: { id: 1048577, chat_id: 777, is_outgoing: true, date: 1_700_000_000, content: { _: 'messageText', text: { text: '' } } } });
-  await new Promise(r => setTimeout(r, 50));
-  assert.equal(fs.existsSync(f1), false);
-  assert.equal(fs.existsSync(dir1), false);
+  await waitForUploadCleanup(f1);
   assert.equal(tg.pendingFiles.size, 0);
 
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-up-'));
   const f2 = path.join(dir2, 'b.pdf'); fs.writeFileSync(f2, 'PDF');
   await assert.rejects(tg.sendFile({ filePath: f2, fileName: 'b.pdf', caption: '', type: 'document', tdlibUserId: '777' }), /FILE_PART_INVALID/);
-  await new Promise(r => setTimeout(r, 50));
-  assert.equal(fs.existsSync(f2), false);
+  await waitForUploadCleanup(f2);
+  assert.equal(tg.pendingFiles.size, 0);
 });
 
 test('dirsFor: статический путь каталога аккаунта совпадает с dirs()', () => {

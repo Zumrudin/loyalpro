@@ -14,13 +14,12 @@ jest.mock('./db', () => ({
 jest.mock('./services/yclients', () => ({
   ycGet: jest.fn(), ycPost: jest.fn(), ycGetClientCards: jest.fn(), ycAccrueCard: jest.fn(),
 }));
-jest.mock('./logger', () => ({
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }),
-}));
+const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+jest.mock('./logger', () => ({ createLogger: () => mockLogger }));
 
-const { db } = require('./db');
-const { ycAccrueCard } = require('./services/yclients');
-const { processRecordEvent } = require('./services/loyalty');
+const { db, pool } = require('./db');
+const { ycAccrueCard, ycGetClientCards } = require('./services/yclients');
+const { processRecordEvent, processFinancesOperation, revertCashback } = require('./services/loyalty');
 
 const SALON = { id: 1, yclients_company_id: '668791', yclients_card_type_id: 59301 };
 const SETTINGS = {
@@ -95,4 +94,34 @@ test('ycAccrueCard успешен → начисление коммитится 
   const finLog = db.query.mock.calls.find(c =>
     c[0].includes('UPDATE finances_log') && c[0].includes('cashback_amount=$1'));
   expect(finLog[1]).toEqual([5, 5, 100, 999]);
+});
+
+test('cashback, reversal and both card sync paths never log identity, balances or provider errors', async () => {
+  const client = { ...CLIENT_ROW, name: 'PRIVATE_NAME', id: 740001, bonus_balance: 740002 };
+  const payload = makePayload();
+  payload.data.client.id = 740003;
+  payload.data.id = 740004;
+  db.oneOrNone.mockImplementation(async sql => {
+    if (sql.includes('FROM clients')) return client;
+    if (sql.includes('FROM loyalty_card_transactions')) return null;
+    if (sql.includes('FROM records')) return RECORD_ROW;
+    return null;
+  });
+  pool.connect.mockResolvedValue({ query: jest.fn(), release: jest.fn() });
+  ycAccrueCard.mockRejectedValueOnce(new Error('PRIVATE_ERROR')).mockResolvedValue({});
+  await processRecordEvent(payload, SALON, SETTINGS);
+  await processRecordEvent(payload, SALON, SETTINGS);
+  db.query.mockResolvedValueOnce({ rows: [{ cashback_amount: 740005 }] });
+  await revertCashback(payload.data.id, SALON, payload.data.client.id);
+  ycGetClientCards.mockResolvedValue([{ id: client.yclients_card_id, balance: 740006 }]);
+  for (const status of ['create', 'delete']) {
+    await processFinancesOperation({ status, data: { record_id: payload.data.id, client: payload.data.client } },
+      SALON, { skipRevenueMirror: true });
+  }
+  const lines = Object.values(mockLogger).flatMap(fn => fn.mock.calls.flat());
+  expect(JSON.stringify(lines)).not.toMatch(/PRIVATE_|74000[1-6]/);
+  expect(lines).toEqual(expect.arrayContaining([
+    'loyalty_accrual_review', 'loyalty_accrued', 'loyalty_reverted',
+    'loyalty_fin_create_synced', 'loyalty_fin_delete_synced',
+  ]));
 });

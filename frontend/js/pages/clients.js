@@ -117,14 +117,14 @@ async function openCD(id) {
       created_at:    t.txn_date || t.created_at,
       amount:        parseFloat(t.amount || 0),
       description:   t.title || (parseFloat(t.amount || 0) >= 0 ? 'Начисление' : 'Списание'),
-      balance_after: parseFloat(t.balance_after || 0),
+      balance_after: t.balance_after,
       _src: 'card'
     }));
     const bonusRows = (history || []).map(t => ({
       created_at:    t.created_at,
       amount:        parseFloat(t.amount || 0),
       description:   t.description || t.type,
-      balance_after: parseFloat(t.balance_after || 0),
+      balance_after: t.balance_after,
       _src: 'bonus'
     }));
 
@@ -142,7 +142,7 @@ async function openCD(id) {
         <td style="color:var(--t3)">${t.created_at ? new Date(t.created_at).toLocaleDateString('ru', {day:'numeric',month:'short',year:'2-digit'}) : '—'}</td>
         <td style="color:${t.amount > 0 ? 'var(--a)' : 'var(--danger)'};font-weight:600">${t.amount > 0 ? '+' : ''}${parseFloat(t.amount).toLocaleString('ru')}</td>
         <td style="color:var(--t2);font-size:12px">${esc(t.description || '—')}</td>
-        <td style="font-weight:600">${t.balance_after ? parseFloat(t.balance_after).toLocaleString('ru') : '—'}</td>
+        <td style="font-weight:600">${t.balance_after != null ? parseFloat(t.balance_after).toLocaleString('ru') : '—'}</td>
       </tr>`).join('');
 
     const cardBlock = c.yclients_card_id
@@ -178,10 +178,10 @@ async function openCD(id) {
       <div class="div"></div>
       <div class="fg"><label class="fl">Ручная корректировка</label>
         <div style="display:flex;gap:7px">
-          <input type="number" id="qAmt" placeholder="Бонусы" style="flex:1">
+          <input type="number" id="qAmt" min="1" step="1" max="2147483647" placeholder="Бонусы" style="flex:1">
           <input type="text" id="qCmt" placeholder="Причина" style="flex:1">
-          <button class="btn btn-pri btn-sm" ${UIEvents.attrs("click","clients-5",[UIEvents.value(cId(c.id))])}>+ Начислить</button>
-          <button class="btn btn-sec btn-sm btn-dng" ${UIEvents.attrs("click","clients-6",[UIEvents.value(cId(c.id))])}>− Списать</button>
+          <button class="btn btn-pri btn-sm" data-bonus-submit ${UIEvents.attrs("click","clients-5",[UIEvents.value(cId(c.id))])}>+ Начислить</button>
+          <button class="btn btn-sec btn-sm btn-dng" data-bonus-submit ${UIEvents.attrs("click","clients-6",[UIEvents.value(cId(c.id))])}>− Списать</button>
         </div>
       </div>
       <div class="div"></div>
@@ -255,16 +255,42 @@ async function loadCardTxns(clientId) {
   } catch(e) { el.innerHTML = `<div style="margin-top:10px;font-size:12.5px;color:var(--danger)">Ошибка: ${esc(e.message)}</div>`; }
 }
 
-async function quickB(id, sign) {
-  const amt = parseInt(document.getElementById('qAmt')?.value) || 0;
-  const cmt = document.getElementById('qCmt')?.value || 'Ручная корректировка';
-  if (!amt) { notify('Введите количество', 'err'); return; }
+let bonusPending = false;
+async function adjustBonus(id, sign, modal, amountId, commentId) {
+  if (bonusPending) return;
+  if (!id) { notify('Выберите клиента', 'err'); return; }
+  const input = document.getElementById(amountId);
+  const amount = Number(input?.value);
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > 2147483647) {
+    notify('Введите целое количество бонусов от 1 до 2 147 483 647', 'err');
+    return;
+  }
+  const description = document.getElementById(commentId)?.value || 'Ручная корректировка';
+  const buttons = document.querySelectorAll('[data-bonus-submit]');
+  bonusPending = true;
+  buttons.forEach(button => { button.disabled = true; });
   try {
-    await api('POST', '/api/clients/' + id + '/bonus', {amount: sign * amt, description: cmt});
-    notify(sign > 0 ? '+' + amt + ' начислено' : '-' + amt + ' списано', 'ok');
-    closeModal('clientModal');
+    const result = await api('POST', '/api/clients/' + id + '/bonus', { amount: sign * amount, description });
+    if (!result?.ok || !Number.isSafeInteger(result.newBalance)) {
+      notify('Не удалось подтвердить операцию. Проверьте историю бонусов.', 'err');
+      return;
+    }
+    notify(`${sign > 0 ? 'Начислено' : 'Списано'} ${amount.toLocaleString('ru')}. Остаток ${result.newBalance.toLocaleString('ru')}`, 'ok');
+    if (document.getElementById(amountId) === input && (modal !== 'bonusModal' || bonusTarget === id)) {
+      input.value = '';
+      closeModal(modal);
+    }
+    if (modal === 'bonusModal' && sign > 0) fireConfetti();
     loadClients();
-  } catch(e) { notify(e.message, 'err'); }
+  } catch (e) { notify(e.message, 'err'); }
+  finally {
+    bonusPending = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+function quickB(id, sign) {
+  return adjustBonus(id, sign, 'clientModal', 'qAmt', 'qCmt');
 }
 
 // ── Бонусный модал (поиск клиента + начисление) ────────────────
@@ -301,18 +327,8 @@ function selBC(id, name) {
   document.getElementById('bmr').innerHTML = `<div style="font-size:12px;color:var(--a)">✓ ${esc(name)}</div>`;
 }
 
-async function submitBonus(sign) {
-  if (!bonusTarget) { notify('Выберите клиента', 'err'); return; }
-  const amt = parseInt(document.getElementById('bma')?.value) || 0;
-  const cmt = document.getElementById('bmc')?.value || 'Ручная корректировка';
-  if (!amt) { notify('Введите количество', 'err'); return; }
-  try {
-    await api('POST', '/api/clients/' + bonusTarget + '/bonus', {amount: sign * amt, description: cmt});
-    notify(sign > 0 ? '+' + amt + ' начислено' : '-' + amt + ' списано', 'ok');
-    closeModal('bonusModal');
-    if (sign > 0) fireConfetti();
-    loadClients();
-  } catch(e) { notify(e.message, 'err'); }
+function submitBonus(sign) {
+  return adjustBonus(bonusTarget, sign, 'bonusModal', 'bma', 'bmc');
 }
 
 function cdPurchasesHtml(rows) {
