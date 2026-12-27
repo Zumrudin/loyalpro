@@ -312,7 +312,7 @@ function stockSaleAbonementNumbersHtml(abonements, status) {
   const pending = status === 'cancelled' ? 'Продажа отменена' : 'Ожидает оплаты';
   return `<div class="stock-sale-abonement-numbers"><h4>Абонементы</h4><ul>${abonements.map((item) => `<li>
     <span>${stockEsc(item.title)} · ${stockMoney(item.cost)}</span>
-    ${item.number ? `<strong>Код ${stockEsc(item.number)}</strong>` : `<span>${pending}</span>`}
+    ${item.number ? `<strong>Код ${stockEsc(item.number)}</strong>` : `<span>${item.reservedNumber ? 'Код ' + stockEsc(item.reservedNumber) + ' · ' : ''}${pending}</span>`}
   </li>`).join('')}</ul></div>`;
 }
 function stockDocumentHtml(d) {
@@ -438,6 +438,7 @@ function stockReadLines(prefix) {
     if (row.dataset.abonementType) {
       return {
         typeId: Number(row.dataset.abonementType),
+        codes: [...row.querySelectorAll('[data-pass-code]')].map(input => input.value.trim()),
         title: row.querySelector('.stock-sale-abonement-title strong').textContent,
         qty: Number(v('qty')),
         costPerUnit: Number(v('costPerUnit')),

@@ -66,7 +66,9 @@ async function main() {
         if (url.pathname === '/api/journal/clients/summary') return send({ clientId: 7, visits: { success: 1, fail: 0 }, lastVisits: [], abonements: [] });
         if (url.pathname === '/api/home-care/journal-context') return send({ client_name: 'Тест', client_id: 7, record_id: 101 });
         if (url.pathname === '/api/home-care') return send({ total: 1, rows: [{ id: 1, record_id: 101, created_at: date }] });
-        if (url.pathname === '/api/stock/dictionaries') return send({ storages: [], staff: [] });
+        if (url.pathname === '/api/stock/dictionaries') return send({ storages: [{id:1,title:'Косметика',for_sale:true}], staff: [{id:3,title:'Сотрудник'}] });
+        if (url.pathname === '/api/stock/clients/7') return send({id:7,displayName:'Тест',phone:String(7*10**10)});
+        if (url.pathname === '/api/clients') return send({clients:[{id:7,name:'Тест'}]});
         if (url.pathname === '/api/stock/goods') return send({goods:[{id:1,title:'Крем',category_path:[{title:'Косметика'}],sale_price:100}]});
         if (url.pathname === '/api/abonements/catalog') return send({groups:[{id:2,title:'Курс'}],types:[{id:1,title:'RSL',groupId:2,price:200},{id:2,title:'Архив',archived:true}]});
         if (url.pathname === '/api/stock/records/101/goods') return send({ lines: [], total: 0, paid: 0 });
@@ -98,6 +100,30 @@ async function main() {
         await page.type('#stockSalePicker input[type=search]', 'xx');
         await page.click('#stockSalePicker footer button');
         assert.match(await page.$eval('#stockSaleTotal', el => el.textContent), /300,00/);
+        if (role === 'owner') {
+          await page.type('#stockSaleClientSearch','Тест');
+          await page.locator('[data-stock-sale-client="0"]').click();
+          await page.waitForFunction(()=>document.getElementById('stockSalePhone').value);
+          await page.select('#stockSaleStaff','3');
+          await page.click('[data-generate-code]');
+          const code = await page.$eval('[data-pass-code]',el=>el.value);
+          assert.match(code,/^LP-[0-9A-F]{16}$/);
+          await page.click('#stockSaleSave');
+          await page.click('#stockSaleCheckout [data-back]');
+          assert.equal(await page.$eval('[data-pass-code]',el=>el.value),code);
+          await page.click('#stockSaleSave');
+          await page.click('#stockSaleCheckout [data-method="card"]');
+          assert.equal(await page.$eval('#stockSaleSave',el=>el.disabled),false);
+          await page.click('#stockSaleParts [data-remove]');
+          await page.click('#stockSaleCheckout [data-tab="split"]');
+          await page.click('#stockSaleSplit [data-sum="100"]');
+          await page.click('#stockSaleCheckout [data-method="cash"]');
+          assert(await page.$eval('#stockSaleSave',el=>el.disabled));
+          await page.click('#stockSaleSplit [data-sum="0"]');
+          await page.click('#stockSaleCheckout [data-method="card"]');
+          assert.deepEqual(await page.evaluate(()=>stockSaleDraft().payments),[{method:'cash',amount:100},{method:'card',amount:200}]);
+          assert(!requests.some(r=>r.path==='/api/stock/sales' && r.method==='POST'));
+        }
         await page.keyboard.press('Escape');
         await page.waitForSelector('#stockSaleModal:not([open])');
         await page.click('#jrSummaryPlus');

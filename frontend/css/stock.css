@@ -1213,3 +1213,55 @@ html[data-skin="ivory"] #stockDocModal .stock-receipt-actions .stock-receipt-pri
 #stockSalePicker footer { text-align: center; }
 #stockSalePicker footer button { padding: 10px 18px; border-radius: 9px; color: #282100; background: #ffcf00; font-weight: 500; }
 #stockSalePicker button:disabled { opacity: .6; cursor: default; }
+
+#stockSaleModal .stock-pass-codes label { margin-top: 10px; }
+#stockSaleModal .stock-pass-codes span { position: relative; }
+#stockSaleModal .stock-pass-codes input { padding-right: 32px; font-size: 13px; }
+#stockSaleModal .stock-pass-codes button { position: absolute; inset: 0 0 0 auto; width: 32px; color: var(--sale-muted); background: transparent; border: 0; font-size: 21px; cursor: pointer; }
+#stockSaleCheckout { padding: 0 9px 10px; font-size: 14px; }
+#stockSaleCheckout button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+#stockSaleCheckout .sale-back, #stockSaleParts button { color: var(--sale-muted); padding: 6px 0; }
+#stockSaleCheckout .sale-client { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 18px 0; border-bottom: 1px solid var(--sale-border); color: var(--t2); overflow-wrap: anywhere; }
+#stockSaleCheckout small, #stockSaleBill small, #stockSalePrint small { display: block; font-size: 12px; color: var(--sale-muted); margin-top: 4px; }
+#stockSaleCheckout .sale-client small { width: 100%; }
+:is(#stockSaleBill,#stockSalePrint) table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+:is(#stockSaleBill,#stockSalePrint) :is(td,th) { padding: 17px 4px; text-align: right; overflow-wrap: anywhere; font-weight: 400; }
+:is(#stockSaleBill,#stockSalePrint) tr > :first-child { width: 29%; text-align: left; }
+:is(#stockSaleBill,#stockSalePrint) th { color: var(--sale-muted); font-size: 12px; }
+:is(#stockSaleBill,#stockSalePrint) tr { border-bottom: 1px solid var(--sale-border,#ccc); }
+#stockSaleCheckout [data-print] { width: 100%; margin: 16px 0 28px; padding: 13px; border: 1px solid var(--sale-border); border-radius: 9px; font-weight: 500; }
+#stockSaleCheckout :is(.sale-pay-tabs,.sale-tenders) { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+#stockSaleCheckout [data-tab] { padding: 14px 0 18px; color: var(--sale-muted); border-bottom: 1px solid var(--sale-border); }
+#stockSaleCheckout [aria-pressed=true] { box-shadow: inset 0 -4px #ffcf00; color: var(--t1); font-weight: 500; }
+#stockSaleCheckout h4 { margin: 25px 0 20px; font-size: 22px; font-weight: 400; }
+#stockSaleCheckout .sale-tenders { gap: 10px; }
+#stockSaleCheckout [data-method] { display: flex; gap: 14px; align-items: center; padding: 16px; text-align: left; border: 2px solid #d5e5ff; border-radius: 10px; font-size: 16px; overflow-wrap: anywhere; }
+#stockSaleCheckout [data-method=card] { border-color: #cef0ce; }
+#stockSaleCheckout [data-method] > span:first-child { font-size: 22px; color: #2363ed; }
+#stockSaleCheckout [data-method=card] > span:first-child { color: #21aa35; }
+#stockSaleCheckout button:not(:disabled):hover { background-color: var(--bg); }
+#stockSaleCheckout button:disabled { cursor: default; }
+#stockSaleSplit div { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 16px; }
+#stockSaleSplit button { padding: 8px 12px; color: var(--sale-muted); }
+#stockSaleParts div { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--sale-border); }
+#stockSalePrint { display: none; }
+@media (max-width: 700px) {
+  #stockSaleCheckout { padding: 0; }
+  #stockSaleCheckout .sale-tenders { grid-template-columns: 1fr; }
+  #stockSaleBill table, #stockSaleBill tbody, #stockSaleBill tfoot { display: block; }
+  #stockSaleBill thead { display: none; }
+  #stockSaleBill tr { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 8px 0; gap: 4px; }
+  #stockSaleBill tr td { padding: 4px 0; text-align: left; font-size: 13px; }
+  #stockSaleBill tr td:first-child, #stockSaleBill tbody td:nth-child(2) { grid-column: 1/-1; width: auto; }
+  #stockSaleBill tbody td:empty { display: none; }
+  #stockSaleBill td::before { display: block; font-size: 11px; color: var(--sale-muted); }
+  #stockSaleBill td:nth-last-child(3)::before { content: 'Сумма'; }
+  #stockSaleBill td:nth-last-child(2)::before { content: 'Внесено'; }
+  #stockSaleBill td:last-child::before { content: 'Остаток'; }
+}
+@media print {
+  html body.stock-sale-printing > :not(#stockSalePrint), html body.stock-sale-printing #app, body.stock-sale-printing #stockSaleModal { display: none !important; }
+  body.stock-sale-printing #stockSaleModal::backdrop { background: transparent; }
+  body.stock-sale-printing #stockSalePrint { display: block !important; color: black; background: white; }
+  #stockSalePrint tr { break-inside: avoid; }
+}

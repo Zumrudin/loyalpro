@@ -172,6 +172,22 @@ describe('HTTP routes', () => {
     const r = await fetch(base + path, { method, headers, ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() };
   };
+  test('sale checkout returns only available configured account titles for this salon', async () => {
+    const defaults = jest.spyOn(require('./services/finance-payment-defaults'),'get').mockResolvedValue({
+      sale:{cash:{enabled:true,accountId:7},card:{enabled:true,accountId:8}},
+    });
+    const accounts = jest.spyOn(require('./services/finance-cashboxes'),'available').mockResolvedValue([
+      {id:7,method:'cash',title:'Касса'}, {id:8,method:'cash',title:'Другая касса'},
+    ]);
+    try {
+      expect((await request('/sales/payment-methods','specialist')).status).toBe(403);
+      expect(await request('/sales/payment-methods?salonId=2')).toEqual({
+        status:200,body:{cash:true,card:false,titles:{cash:'Касса'}},
+      });
+      expect(defaults).toHaveBeenCalledWith(1);
+      expect(accounts).toHaveBeenCalledWith(1);
+    } finally { defaults.mockRestore(); accounts.mockRestore(); }
+  });
   test('auth and owner-only reset enforced', async () => {
     expect((await request('/balances', null)).status).toBe(401);
     expect((await request('/balances', 'specialist')).status).toBe(403);

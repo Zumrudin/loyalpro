@@ -145,6 +145,7 @@ async function browserCheck({ app, base, token, request, q }) {
   // Economics rendering is already separately tested; only its read-only API data is stubbed here.
   // The sale dialog searches clients through the staff API. Keep this fixture
   // read-only and synthetic instead of mounting the production clients router.
+  app.get('/api/abonements/catalog', (_,res) => res.json({groups:[],types:[]}));
   app.get('/api/clients', (req, res) => {
     const q = String(req.query.search || '').toLowerCase();
     const clients = [{ id: 1, name: 'Synthetic Client', phone: '+79990000001', email: 'synthetic@example.test' }];
@@ -208,11 +209,14 @@ async function browserCheck({ app, base, token, request, q }) {
     await page.evaluate(() => stockSaleOpen({ clientId: 1, recordId: 90, staffYcId: 30 }));
     await page.waitForSelector('#stockSaleModal[open]');
     await page.evaluate(() => stockLineGood('stockSale', 0, '1 — Synthetic <cream>'));
-    await page.$eval('#stockSaleCash', (el) => (el.value = '9'));
     await page.click('#stockSaleSave');
-    await page.waitForFunction(() => document.getElementById('stockSaleError').textContent.length > 0);
+    await page.click('#stockSaleCheckout [data-tab="split"]');
+    await page.type('#stockSaleSplit input', '9');
+    await page.click('#stockSaleCheckout [data-method="cash"]');
+    assert(await page.$eval('#stockSaleSave', el => el.disabled));
     assert.equal((await request('GET', '/clients/1/purchases')).length, 0);
-    await page.$eval('#stockSaleCash', (el) => (el.value = '10'));
+    await page.click('#stockSaleSplit [data-sum="0"]');
+    await page.click('#stockSaleCheckout [data-method="cash"]');
     await page.click('#stockSaleSave');
     await page.waitForFunction(() => !document.getElementById('stockSaleModal').open);
     console.log('browser sale passed');

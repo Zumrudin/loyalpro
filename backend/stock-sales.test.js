@@ -88,7 +88,8 @@ describe('sales of local abonements', () => {
         passes.push(row);
         return { rows: [row] };
       }
-      if (sql.includes('UPDATE stock_sale_abonements')) items.find(i => i.line_no === args[2]).pass_id = args[3];
+      if (sql.includes('SELECT 1 FROM stock_sale_abonements')) return { rows: [] };
+      if (sql.includes('UPDATE stock_sale_abonements SET pass_id')) items.find(i => i.line_no === args[2]).pass_id = args[3];
       if (sql.includes('FROM stock_sale_abonements') && sql.includes('FOR UPDATE OF p')) {
         return { rows: passes.map(p => ({ ...p, used: p.used === true })) };
       }
@@ -430,4 +431,11 @@ describe('missing local client fallback', () => {
     await expect(sales.resolveClient(1, { phone: '79990000001' }, q)).rejects.toMatchObject({ status: 404 });
     expect(yc.ycSearchClientIdByPhone).not.toHaveBeenCalled();
   });
+});
+
+test('sale codes must match quantities and be unique within the sale', () => {
+  const {requested}=require('./services/stock/sale-abonements');
+  for (const codes of [['X'],['X','X'],['','Y'],['X','<invalid>']])
+    expect(()=>requested([{typeId:1,qty:2,codes}])).toThrow();
+  expect(()=>requested([{typeId:1,qty:1,codes:['A']},{typeId:2,qty:1,codes:['A']}])).toThrow();
 });

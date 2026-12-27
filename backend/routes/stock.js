@@ -263,7 +263,19 @@ router.post('/openings/reset', requireRole('owner'), wrap('opening-reset', async
 router.get('/sales/payment-methods', wrap('sale-payment-methods', async (req, res) => {
   const { get } = require('../services/finance-payment-defaults');
   const settings = await get(req.user.salonId);
-  res.json({ cash: settings.sale?.cash?.enabled !== false, card: settings.sale?.card?.enabled !== false });
+  const methods = { cash: settings.sale?.cash?.enabled !== false, card: settings.sale?.card?.enabled !== false };
+  if (['cash','card'].some(method => settings.sale?.[method]?.accountId != null)) {
+    const accounts = await require('../services/finance-cashboxes').available(req.user.salonId);
+    methods.titles = {};
+    for (const method of ['cash','card']) {
+      const id = settings.sale?.[method]?.accountId;
+      if (id == null) continue;
+      const account = accounts.find(a => a.id === id && a.method === method);
+      if (account) methods.titles[method] = account.title;
+      else methods[method] = false;
+    }
+  }
+  res.json(methods);
 }));
 router.post('/sales', wrap('sale-create', async (req, res) => {
   res.set('Cache-Control', 'no-store');

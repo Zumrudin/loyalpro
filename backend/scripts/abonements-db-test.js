@@ -45,6 +45,7 @@ async function api(url,body,expected=200,method=body?'POST':'GET') {
 async function run(){
   await pool.query(`CREATE SCHEMA ${schema};
     CREATE TABLE salons(id int PRIMARY KEY);
+    CREATE TABLE stock_sale_abonements(salon_id int,reserved_number text);
     CREATE TABLE clients(id int PRIMARY KEY,salon_id int,name text,UNIQUE(salon_id,id));
     CREATE TABLE service_categories(salon_id int,id int,title text);
     CREATE TABLE service_catalog(salon_id int,id int,title text,active boolean,category_id int);

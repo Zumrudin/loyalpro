@@ -75,6 +75,8 @@ async function withEnvironment(fn) {
       .replace('CREATE TABLE IF NOT EXISTS stock_consumable_mirror_keys', 'CREATE TEMP TABLE IF NOT EXISTS stock_consumable_mirror_keys')
       .replaceAll('stock_reconcile_visit_materials(', 'pg_temp.stock_reconcile_visit_materials(')
       .replaceAll('FUNCTION stock_bind_consumable_alias()', 'FUNCTION pg_temp.stock_bind_consumable_alias()'));
+    await q('CREATE TEMP TABLE stock_sale_abonements(salon_id int,document_id bigint,line_no int,type_id int,type_snapshot jsonb,cost numeric,pass_id int,reserved_number text)');
+    await q('CREATE TEMP TABLE abonement_passes(salon_id int,id int,number text,state jsonb)');
     // New sale fields are exercised only in isolated TEMP tables, never public schema.
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_id UUID');
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_hash TEXT');

@@ -129,10 +129,19 @@ async function issueType(c, salon, typeId) {
   const type = found(await c.query('SELECT definition,group_id FROM abonement_types WHERE salon_id=$1 AND id=$2 AND NOT archived FOR SHARE',[salon,typeId]));
   return resolveServices(c,salon,{...type.definition,groupId:type.group_id});
 }
-async function insertIssuedPass(c, salon, {clientId,typeId,type,number,issuedOn=today()}) {
+// Serialize manual issue, import and pending sale reservations for a salon and code.
+async function numberReserved(c, salon, code) {
+  await c.query('SELECT pg_advisory_xact_lock($1,hashtext($2))',[salon,'pass:'+code]);
+  return (await c.query('SELECT 1 FROM stock_sale_abonements WHERE salon_id=$1 AND reserved_number=$2',[salon,code])).rows.length > 0;
+}
+async function insertIssuedPass(c, salon, {clientId,typeId,type,number,issuedOn=today(),fromReservation=false}) {
   const state = rules.issue(type,issuedOn);
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = number || 'LP-'+randomUUID().slice(0,13).toUpperCase();
+    if (!fromReservation && await numberReserved(c,salon,code)) {
+      if (number) fail('Код уже зарезервирован продажей.',409);
+      continue;
+    }
     const conflict = number ? '' : ' ON CONFLICT(salon_id,number) DO NOTHING';
     const { rows } = await c.query(`INSERT INTO abonement_passes(salon_id,client_id,type_id,number,state)
       VALUES($1,$2,$3,$4,$5)${conflict} RETURNING id,number`,[salon,clientId,typeId,code,state]);
@@ -172,6 +181,7 @@ async function mutate(c,salon,actor,key,body) {
 
 async function importPass(c,salon,entry) {
   const {externalId,clientId,number,state,events,sourceHash} = entry;
+  if (await numberReserved(c,salon,number)) fail('Код уже зарезервирован продажей.',409);
   const inserted = await c.query(`INSERT INTO abonement_passes(salon_id,client_id,number,state,external_id,source_hash)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(salon_id,external_id) DO NOTHING RETURNING id`,
     [salon,clientId,number,state,externalId,sourceHash]);
@@ -193,4 +203,4 @@ async function importPass(c,salon,entry) {
 }
 
 module.exports = { id, catalog, group, saveType, clients, passes, detail, mutate, importPass, view,
-  issueType, insertIssuedPass, recordEvent };
+  issueType, numberReserved, insertIssuedPass, recordEvent };

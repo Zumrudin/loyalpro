@@ -102,10 +102,13 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
   });
 
   test('pending sale survives catalog changes, and only the final concurrent payment issues passes', async () => {
-    const request = draft({ abonements: [{ typeId: 9, qty: 2, expectedPrice: 250 }], payments: [], unpaid: true });
+    const codes = ['LP-TEST-1', 'LP-TEST-2'];
+    const request = draft({ abonements: [{ typeId: 9, qty: 2, expectedPrice: 250, codes }], payments: [], unpaid: true });
     const doc = await sales.create(1, 4, request);
     expect(doc).toMatchObject({ outstandingAmount: 500, storage_id: null,
       abonements: [{ passId: null, number: null }, { passId: null, number: null }] });
+    await expect(sales.create(1,4,draft({abonements:[{typeId:9,qty:1,codes:[codes[0]]}]}))).rejects.toMatchObject({status:409});
+    await expect(passes.mutate(mockPool,1,4,null,{clientId:7,typeId:9,number:codes[0],requestId:randomUUID()})).rejects.toMatchObject({status:409});
     await mockPool.query('UPDATE abonement_types SET archived=true,definition=$1 WHERE salon_id=1 AND id=9',
       [{ ...type, title: 'Changed description', price: 300 }]);
     try {
@@ -115,7 +118,7 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
       const last = { paymentId: randomUUID(), method: 'card', amount: 400 };
       const [paid, replay] = await Promise.all([sales.addPayment(1, 4, doc.id, last), sales.addPayment(1, 4, doc.id, last)]);
       expect(paid.abonements).toEqual(replay.abonements);
-      expect(new Set(paid.abonements.map(a => a.number)).size).toBe(2);
+      expect(paid.abonements.map(a => a.number)).toEqual(codes);
       expect(paid.abonements).toEqual(Array(2).fill(expect.objectContaining({ title: 'Test pass', cost: 250, passId: expect.any(Number) })));
       const cancelled = await docs.cancel(1, 4, doc.id, 'Test cancellation');
       expect(cancelled.status).toBe('cancelled');
@@ -126,6 +129,17 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
     } finally {
       await mockPool.query('UPDATE abonement_types SET archived=false,definition=$1 WHERE salon_id=1 AND id=9', [type]);
     }
+  });
+
+  test('concurrent code reservations have one winner and cancellation releases an unissued code', async () => {
+    const make = () => draft({abonements:[{typeId:9,qty:1,codes:['LP-REUSE']}],unpaid:true,payments:[]});
+    const result = await Promise.allSettled([sales.create(1,4,make()),sales.create(1,4,make())]);
+    expect(result.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+    expect(result.find(r=>r.status==='rejected').reason.status).toBe(409);
+    await docs.cancel(1,4,result.find(r=>r.status==='fulfilled').value.id,'Test');
+    const req = draft({abonements:make().abonements});
+    expect((await sales.create(1,4,req)).abonements[0].number).toBe('LP-REUSE');
+    await expect(sales.create(1,4,{...req,requestId:randomUUID()})).rejects.toMatchObject({status:409});
   });
 
   test('a consumed pass prevents cancellation and mismatched tenant client never receives a pass', async () => {

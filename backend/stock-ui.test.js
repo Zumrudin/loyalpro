@@ -592,3 +592,23 @@ test('sale picker separates goods and passes with matching ids and merges repeat
   expect(lines).toMatchObject([{goodRowId:8,qty:1,costPerUnit:100},{typeId:8,qty:1,costPerUnit:200}]);
   expect(h.ctx.stockSaleMerge(lines,items).map(l=>l.qty)).toEqual([2,2]);
 });
+
+test('pass fields keep one escaped code for each unit and the draft preserves them', () => {
+  const h = harness();
+  const html = h.ctx.stockSaleCodeFields(2,['A-1','<bad>']);
+  expect(html.match(/data-pass-code/g)).toHaveLength(2);
+  expect(html).toContain('&lt;bad&gt;');
+  h.run('_stockSale.clientId=7; _stockSale.client={phone:String(70000000000)};');
+  h.get('stockSaleStaff').value = '30';
+  h.ctx.stockReadLines = () => [{typeId:2,qty:2,codes:['A-1','A-2'],costPerUnit:20,discount:0}];
+  expect(h.ctx.stockSaleDraft('unpaid').abonements[0].codes).toEqual(['A-1','A-2']);
+});
+test('checkout allocates split payments in kopecks, escaping sale details', () => {
+  const {ctx} = harness();
+  const html = ctx.stockSaleBill([{title:'<X>',qty:1,amount:900},{title:'Y',qty:1,amount:1100}],
+    [{method:'cash',amount:501},{method:'card',amount:500}]);
+  expect(html).toContain('&lt;X&gt;');
+  expect(html).toContain('Наличные + Карта');
+  expect(html).toContain('9,99');
+  expect(html).toContain('10,01');
+});

@@ -4408,7 +4408,11 @@ CREATE TABLE IF NOT EXISTS stock_sale_abonements (
  FOREIGN KEY(document_id,salon_id) REFERENCES stock_documents(id,salon_id),
  FOREIGN KEY(salon_id,type_id) REFERENCES abonement_types(salon_id,id),
  FOREIGN KEY(salon_id,pass_id) REFERENCES abonement_passes(salon_id,id)
-);`;
+);
+ALTER TABLE stock_sale_abonements ADD COLUMN IF NOT EXISTS reserved_number TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS stock_sale_reserved_number
+  ON stock_sale_abonements(salon_id,reserved_number) WHERE reserved_number IS NOT NULL;
+`;
 module.exports.STOCK_SALE_ABONEMENTS_DDL = STOCK_SALE_ABONEMENTS_DDL;
 
 const ABONEMENT_VISIT_DDL = `
