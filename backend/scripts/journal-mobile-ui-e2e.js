@@ -54,12 +54,17 @@ async function main() {
         for (const width of [1280, 390, 360]) {
           await page.setViewport({ width, height: 852 });
           await page.evaluate(() => loadJournal({ silent: true }));
-          const state = await page.$eval('[data-record="102"]', el => {
+          // Resize can replace the grid between a Puppeteer lookup and evaluation.
+          // Read the attached node and its computed styles in one browser task.
+          const state = await page.evaluate(() => {
+            const el = document.querySelector('[data-record="102"]');
             const label = el.querySelector('.jr-visit-body>small');
             return { color: getComputedStyle(el).backgroundColor,
               display: getComputedStyle(label).display, classes: el.className };
           });
           assert(state.classes.includes(`jr-status-${attendance}`));
+          assert.equal(state.classes.split(' ').includes('jr-paid-full'), paidFull);
+          assert(state.color, 'The rendered visit must have a computed background');
           if (width === 1280) desktopColor = state.color;
           else {
             assert.equal(state.color, desktopColor, `${role}: mobile status ${attendance}, paid=${paidFull} differs from desktop`);
@@ -79,7 +84,7 @@ async function main() {
           const box = selector => { const r = document.querySelector(selector).getBoundingClientRect(); return { top:r.top, bottom:r.bottom, height:r.height, left:r.left, right:r.right }; };
           return { short: box('[data-record="101"]'), long: box('[data-record="102"]'), other: box('[data-record="103"]'), columns: [...document.querySelectorAll('.jr-column')].map(e => { const r=e.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top}; }), headings:[...document.querySelectorAll('.jr-staff-heading')].map(e => {const r=e.getBoundingClientRect(); return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};}), hours:[...document.querySelectorAll('.jr-hours:not(.jr-hours-right) .jr-hour')].slice(1,3).map(e => e.getBoundingClientRect().top) };
         });
-        if (role === 'owner') await page.screenshot({ path: `/tmp/journal-mobile-${width}.png` });
+        if (role === 'owner') await page.screenshot({ path: path.join(require('node:os').tmpdir(), `journal-mobile-${width}.png`) });
         if (width < 700) {
           assert.equal(geometry.columns.length, 2);
           assert.equal(geometry.headings.length, 2);
