@@ -70,6 +70,11 @@ async function main() {
         if (url.pathname === '/api/stock/clients/7') return send({id:7,displayName:'Тест',phone:String(7*10**10)});
         if (url.pathname === '/api/clients') return send({clients:[{id:7,name:'Тест'}]});
         if (url.pathname === '/api/stock/goods') return send({goods:[{id:1,title:'Крем',category_path:[{title:'Косметика'}],sale_price:100}]});
+        if (url.pathname === '/api/abonements/codes/suggest') {
+          const {count,exclude} = JSON.parse(request.postData());
+          assert.equal(count,1);
+          return send({codes:[exclude.includes('474940') ? '474941' : '474940']});
+        }
         if (url.pathname === '/api/abonements/catalog') return send({groups:[{id:2,title:'Курс'}],types:[{id:1,title:'RSL',groupId:2,price:200},{id:2,title:'Архив',archived:true}]});
         if (url.pathname === '/api/stock/records/101/goods') return send({ lines: [], total: 0, paid: 0 });
         if (specialist && url.pathname.startsWith('/api/journal/')) return send({ error: 'Недоступно' }, 'application/json', 403);
@@ -106,8 +111,10 @@ async function main() {
           await page.waitForFunction(()=>document.getElementById('stockSalePhone').value);
           await page.select('#stockSaleStaff','3');
           await page.click('[data-generate-code]');
+          await page.waitForFunction(()=>document.querySelector('[data-pass-code]').value==='474940');
+          await page.click('[data-generate-code]');
+          await page.waitForFunction(()=>document.querySelector('[data-pass-code]').value==='474941');
           const code = await page.$eval('[data-pass-code]',el=>el.value);
-          assert.match(code,/^LP-[0-9A-F]{16}$/);
           await page.click('#stockSaleSave');
           await page.click('#stockSaleCheckout [data-back]');
           assert.equal(await page.$eval('[data-pass-code]',el=>el.value),code);
@@ -233,7 +240,10 @@ async function main() {
         assert(!requests.some(request => /^\/api\/(?:clients|stock|chat)/.test(request.path)));
       }
       if (role === 'admin_cashier') assert(!requests.some(request => /^\/api\/(?:clients|stock)/.test(request.path)));
-      assert(requests.every(request => request.method === 'GET' || granted && request.path === '/api/journal/sessions'), 'Only the synthetic service edit may be submitted');
+      assert(requests.every(request => request.method === 'GET' || (request.method === 'POST' && (
+        (role === 'owner' && request.path === '/api/abonements/codes/suggest') ||
+        (granted && request.path === '/api/journal/sessions')
+      ))), 'Only code previews and the synthetic service edit may be submitted');
       assert.deepEqual(errors, [], 'No uncaught browser errors');
       await page.close();
       console.log(`PASS ${scenario}: actual-index navigation, day/week/month, detail/history, phone and edit controls, mobile; all API responses synthetic.`);

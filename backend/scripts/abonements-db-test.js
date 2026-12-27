@@ -45,6 +45,7 @@ async function api(url,body,expected=200,method=body?'POST':'GET') {
 async function run(){
   await pool.query(`CREATE SCHEMA ${schema};
     CREATE TABLE salons(id int PRIMARY KEY);
+    CREATE TABLE appointment_goods_codes(salon_id int,kind text,normalized_code text);
     CREATE TABLE stock_sale_abonements(salon_id int,reserved_number text);
     CREATE TABLE clients(id int PRIMARY KEY,salon_id int,name text,UNIQUE(salon_id,id));
     CREATE TABLE service_categories(salon_id int,id int,title text);
@@ -59,10 +60,15 @@ async function run(){
   await new Promise(resolve=>server.once('listening',resolve));
   role='specialist';
   await api('/catalog',undefined,403);
+  await api('/codes/suggest',{count:1},403);
   role='admin_cashier';
   await api('/passes',{},403);
   role='admin';
   assert.equal((await api('/clients?q=A')).clients.length,1);
+  await api('/codes/suggest',{count:101},400);
+  const {codes} = await api('/codes/suggest',{count:100,exclude:['474940']});
+  assert.equal(new Set(codes).size,100);
+  assert(codes.every(code=>/^[1-9]\d{5}$/.test(code) && code!=='474940'));
   const group = await api('/groups',{title:'Group',salonId:2});
   const type = {title:'Test',groupId:group.id,mode:'shared',price:100,limit:1,
     services:[{id:21,title:'Forged'}],duration:1,unit:'month',activation:'sale',freezeDays:3};
@@ -76,6 +82,7 @@ async function run(){
   assert.deepEqual(a,b);
   await api('/passes',{...issue,number:'different'},409);
   const path = '/passes/'+a.id;
+  assert.match((await api(path)).pass.number,/^[1-9]\d{5}$/);
   const action = {kind:'use',quantity:1,serviceId:21,requestId:randomUUID()};
   const spend = data=>api(path+'/actions',data,0);
   assert.deepEqual((await Promise.all([spend(action),spend({...action,requestId:randomUUID()})])).sort(),[200,409]);
@@ -111,17 +118,22 @@ async function run(){
   const bundle = {version:1,company_id:7,as_of:'2025-02-01',expected_passes:1,expected_operations:1,
     passes:[{company_id:7,client_id:88,history_count:1,freeze_used:0,frozen_on:null,
       terms:{limit:5,duration:1,unit:'year',activation:'sale',autoDays:null,freezeDays:0},
-      snapshot:{id:200,number:'TEST-2',type:{title:'Test',cost:10},status:{slug:'activated'},
+      snapshot:{id:200,number:'004242',type:{title:'Test',cost:10},status:{slug:'activated'},
         created_date:'2025-01-01',activated_date:'2025-01-01',expiration_date:'2025-12-31',
         is_frozen:false,is_united_balance:true,is_united_balance_unlimited:false,
         united_balance_services_count:3,balance_container:{links:[{service:{id:99,title:'Test'}}]}}}],
     operations:[{id:30,company_id:7,abonement_id:200,kind:'use',quantity:2,service_id:99,occurred_at:'2025-01-22T13:00:00Z'}]};
   const load = apply=>runImport(1,bundle,{apply,transaction:withTransaction});
+  await pool.query("INSERT INTO stock_sale_abonements VALUES(1,'004242')");
+  await assert.rejects(load(false),{code:'number_conflict'});
+  await pool.query("UPDATE stock_sale_abonements SET reserved_number=NULL WHERE salon_id=1 AND reserved_number='004242'");
+  await pool.query("INSERT INTO appointment_goods_codes VALUES(2,'abonement','004242')");
   assert.equal((await load(false)).pending,1);
   assert.equal((await api('/passes')).total,2);
   assert.equal((await load(true)).created,1);
   assert.equal((await load(true)).skipped,1);
-  const loaded = (await api('/passes?q=TEST-2')).passes[0];
+  const loaded = (await api('/passes?q=004242')).passes[0];
+  assert.equal(loaded.number,'004242');
   assert.equal(loaded.remaining.shared,3);
   assert.equal(loaded.clientId,11);
   assert.equal((await api('/passes/'+loaded.id)).events[1].serviceId,21);

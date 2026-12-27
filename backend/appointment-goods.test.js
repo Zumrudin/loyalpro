@@ -16,6 +16,7 @@ describe('appointment goods codes', () => {
     q = jest.fn(async (sql, args) => {
       if (/SELECT \* FROM appointment_goods_codes/.test(sql)) return { rows: [] };
       if (/SELECT \* FROM yclients_goods_catalog/.test(sql)) {
+        if (args[0] === 1 && args[1] === 8) return {rows:[{id:8,loyalty_abonement_type_id:78}]};
         return { rows: args[0] === 1 && args[1] === 9 ? [{ id: 9, stock_active: true, loyalty_certificate_type_id: 77 }] : [] };
       }
       if (/INSERT INTO appointment_goods_codes/.test(sql)) return { rows: [{ id: args[0], code: args[6], kind: args[5], good_row_id: args[4], status: 'reserved' }] };
@@ -31,6 +32,12 @@ describe('appointment goods codes', () => {
     expect(insert[1][7]).toBe(svc.normalizeCode(insert[1][6]));
     expect(q.mock.calls[0][0]).toBe('BEGIN');
     expect(q.mock.calls.at(-1)[0]).toBe('COMMIT');
+  });
+  test('appointment pass uses a six-digit number, certificate keeps its own format', async () => {
+    const pass = await svc.reserveCode(1,4,8,'10000000-0000-4000-8000-000000000003');
+    expect(pass.value).toMatch(/^[1-9]\d{5}$/);
+    const certificate = await svc.reserveCode(1,4,9,'10000000-0000-4000-8000-000000000004');
+    expect(certificate.value).toMatch(/^[A-F0-9]{4}(-[A-F0-9]{4}){3}$/);
   });
   test('foreign or ordinary good fails without creating a reservation', async () => {
     await expect(svc.reserveCode(2, 4, 9, '20000000-0000-4000-8000-000000000002'))

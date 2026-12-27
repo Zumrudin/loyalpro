@@ -1,6 +1,6 @@
 'use strict';
 
-const { randomUUID } = require('crypto');
+const numbers = require('./numbers');
 const { isDeepStrictEqual } = require('util');
 const rules = require('./rules');
 const {todayMsk:today} = require('../../utils/period');
@@ -132,12 +132,12 @@ async function issueType(c, salon, typeId) {
 // Serialize manual issue, import and pending sale reservations for a salon and code.
 async function numberReserved(c, salon, code) {
   await c.query('SELECT pg_advisory_xact_lock($1,hashtext($2))',[salon,'pass:'+code]);
-  return (await c.query('SELECT 1 FROM stock_sale_abonements WHERE salon_id=$1 AND reserved_number=$2',[salon,code])).rows.length > 0;
+  return (await numbers.reserved(c,salon,[code])).has(code);
 }
 async function insertIssuedPass(c, salon, {clientId,typeId,type,number,issuedOn=today(),fromReservation=false}) {
   const state = rules.issue(type,issuedOn);
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const code = number || 'LP-'+randomUUID().slice(0,13).toUpperCase();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const code = number || numbers.generate();
     if (!fromReservation && await numberReserved(c,salon,code)) {
       if (number) fail('Код уже зарезервирован продажей.',409);
       continue;

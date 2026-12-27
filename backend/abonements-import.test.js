@@ -33,6 +33,10 @@ function database(options = {}) {
       expect(params.slice(0,2)).toEqual([91,'11']);
       return {rows:options.services ?? [{id:71,external_id:'24'}]};
     }
+    if (/FROM stock_sale_abonements/.test(sql)) {
+      expect(params[0]).toBe(91);
+      return {rows:options.reservations ?? []};
+    }
     if (/FROM abonement_passes/.test(sql)) {
       expect(params[0]).toBe(91);
       return {rows:options.existing ?? []};
@@ -134,6 +138,7 @@ test.each([
   [{clients:[]},'missing_client_mapping'],
   [{clients:[{id:61,external_id:'123'},{id:62,external_id:'123'}]}, 'ambiguous_mapping'],
   [{services:[]},'missing_service_mapping'],
+  [{reservations:[{number:'00042'}]},'number_conflict'],
   [{existing:[{number:'00042',external_id:null}]}, 'number_conflict'],
   [{existing:[{number:'different',external_id:'42'}]},'source_conflict'],
 ])('blocks conflicting local mapping %#',async (options,code) => {

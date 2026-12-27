@@ -83,7 +83,7 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
     expect(retry.id).toBe(first.id);
     expect(retry.abonements).toEqual(first.abonements);
     expect(first).toMatchObject({ master_staff_yc_id: '14', paymentStatus: 'paid',
-      abonements: [{ passId: expect.any(Number), number: expect.stringMatching(/^LP-/) }] });
+      abonements: [{ passId: expect.any(Number), number: expect.stringMatching(/^[1-9]\d{5}$/) }] });
     expect((await stock.listPurchasesByClient(1, 7)).find(row => row.id === first.id)).toMatchObject({
       lines: [{ title: 'Test goods', cost: 15 }, { title: 'Test pass', cost: 250 }],
     });

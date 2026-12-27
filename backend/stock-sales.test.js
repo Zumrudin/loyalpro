@@ -88,7 +88,7 @@ describe('sales of local abonements', () => {
         passes.push(row);
         return { rows: [row] };
       }
-      if (sql.includes('SELECT 1 FROM stock_sale_abonements')) return { rows: [] };
+      if (sql.includes('SELECT reserved_number AS number FROM stock_sale_abonements')) return { rows: [] };
       if (sql.includes('UPDATE stock_sale_abonements SET pass_id')) items.find(i => i.line_no === args[2]).pass_id = args[3];
       if (sql.includes('FROM stock_sale_abonements') && sql.includes('FOR UPDATE OF p')) {
         return { rows: passes.map(p => ({ ...p, used: p.used === true })) };
@@ -105,7 +105,7 @@ describe('sales of local abonements', () => {
     const result = await sales.create(1, 4, sale());
     expect(store.insertDocument).toHaveBeenCalledWith(expect.any(Function), 1, expect.objectContaining({ totalCost: 251, masterStaffYcId: 14, clientId: 7 }));
     expect(result).toMatchObject({ paymentStatus: 'paid', abonements: [
-      { typeId: 9, title: 'Test pass', cost: 250, passId: 30, number: expect.stringMatching(/^LP-/) },
+      { typeId: 9, title: 'Test pass', cost: 250, passId: 30, number: expect.stringMatching(/^[1-9]\d{5}$/) },
     ] });
     expect(ledger.postDocument.mock.calls[0][3]).toHaveLength(1);
     expect(fin.recordStockSalePayment).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ amount: 251, kind: 'abonement_sale' }));

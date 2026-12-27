@@ -42,18 +42,43 @@ function stockSaleCodeFields(qty, codes = []) {
     <span><input data-pass-code placeholder="Код абонемента" maxlength="64" autocomplete="off" value="${stockEsc(codes[i] || '')}">
     <button type="button" data-generate-code aria-label="Сгенерировать код №${i+1}" title="Сгенерировать код">⟳</button></span></label>`).join('');
 }
-function stockSaleGenerateCode() {
-  const bytes = crypto.getRandomValues(new Uint8Array(8));
-  return 'LP-' + Array.from(bytes, b=>b.toString(16).padStart(2,'0')).join('').toUpperCase();
+async function stockSaleFillCodes(fields, target) {
+  const request = _stockSale.request;
+  const editor = stockEl('stockSaleEditor');
+  const exclude = fields.map(field=>field.value.trim()).filter(code=>/^\d{6}$/.test(code));
+  _stockSale.generating = true;
+  editor.inert = true;
+  stockSaleSetButtonsDisabled(true);
+  try {
+    const {codes} = await api('POST','/api/abonements/codes/suggest',{count:target.length,exclude});
+    if (request !== _stockSale.request) return false;
+    if (!Array.isArray(codes) || codes.length !== target.length || codes.some(code=>!/^\d{6}$/.test(code)))
+      throw new Error('Не удалось получить коды абонементов.');
+    target.forEach((field,i)=>{ field.value = codes[i]; });
+    return true;
+  } catch (error) {
+    if (request !== _stockSale.request) return false;
+    throw error;
+  } finally {
+    if (request === _stockSale.request) {
+      editor.inert = false;
+      _stockSale.generating = false;
+      stockSaleSetButtonsDisabled(false);
+    }
+  }
 }
 function stockSaleBindCodes() {
   const lines = stockEl('stockSaleLines');
-  lines.addEventListener('click', event => {
+  lines.addEventListener('click', async event => {
     const button = event.target.closest('[data-generate-code]');
-    if (!button) return;
+    if (!button || _stockSale.busy || _stockSale.generating || _stockSale.uncertain) return;
     const field = button.previousElementSibling;
-    field.value = stockSaleGenerateCode();
-    field.select();
+    stockEl('stockSaleError').textContent = '';
+    try {
+      if (await stockSaleFillCodes([...lines.querySelectorAll('[data-pass-code]')], [field])) field.select();
+    } catch (error) {
+      if (button.isConnected) stockEl('stockSaleError').textContent = error.message;
+    }
   });
   lines.addEventListener('input', event => {
     const qty = event.target;
@@ -64,16 +89,20 @@ function stockSaleBindCodes() {
     box.innerHTML = stockSaleCodeFields(Number(qty.value), values);
   });
 }
-function stockSalePrepareCodes() {
+async function stockSalePrepareCodes() {
+  const fields = [...stockEl('stockSaleLines').querySelectorAll('[data-pass-code]')];
+  const empty = fields.filter(field=>!field.value.trim());
+  if (empty.length && !await stockSaleFillCodes(fields, empty)) return false;
   const seen = new Set();
-  for (const field of stockEl('stockSaleLines').querySelectorAll('[data-pass-code]')) {
-    field.value = field.value.trim() || stockSaleGenerateCode();
+  for (const field of fields) {
+    field.value = field.value.trim();
     if (!/^[A-Za-zА-Яа-яЁё0-9_-]{1,64}$/.test(field.value) || seen.has(field.value)) {
       field.focus();
       throw new Error(seen.has(field.value) ? 'Коды абонементов должны различаться.' : 'В коде допустимы буквы, цифры, дефис и подчёркивание.');
     }
     seen.add(field.value);
   }
+  return true;
 }
 function stockSaleAbonementLineHtml(line, index, amount) {
   return `<div class="stock-sale-line stock-sale-abonement-line" data-stock-line="${index}" data-abonement-type="${line.typeId}">
@@ -125,6 +154,7 @@ async function stockSaleOpen(opts = {}) {
     if (request !== _stockSale.request) return;
     Object.assign(_stockSale, { payMethods, uncertain: false, goods: data.goods, catalog: null, lines: [], clientId: opts.clientId || null, client: null, clientQuery: opts.phone || '', recordId: opts.recordId || null, staffYcId: opts.staffYcId || null, requestId: stockSaleUuid(), clientResults: [], clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1 });
     _stockSale.readOnly = false;
+    _stockSale.generating = false;
     _stockSale.checkout = null;
     stockEl('stockSaleSaveUnpaid').hidden = false;
     stockEl('stockSaleSave').textContent = 'Сохранить и оплатить';
@@ -496,13 +526,13 @@ function stockSaleSetButtonsDisabled(disabled) {
 }
 async function stockSaveSale(e, explicitMode) {
   e.preventDefault();
-  if (_stockSale.readOnly || _stockSale.busy || _stockSale.uncertain) return;
+  if (_stockSale.readOnly || _stockSale.busy || _stockSale.generating || _stockSale.uncertain) return;
   const mode = explicitMode || (_stockSale.checkout ? 'paid' : e.submitter?.dataset?.saleMode || 'paid');
   if (_stockSale.checkout && e.submitter !== stockEl('stockSaleSave')) return;
   try {
     stockEl('stockSaleError').textContent = '';
     if (!_stockSale.checkout) {
-      stockSalePrepareCodes();
+      if (!await stockSalePrepareCodes()) return;
       if (mode === 'paid' && !stockEl('stockSaleGift').checked && !explicitMode && (e.submitter || e.target)) {
         stockSaleOpenPayment();
         return;

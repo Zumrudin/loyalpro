@@ -10,7 +10,7 @@ const { pool } = require('../db');
 const config = require('../config');
 const { APPOINTMENT_GOODS_DDL } = require('../migrations');
 
-const TABLES = ['salons','users','sessions','clients','records','yclients_goods_catalog','stock_storages',
+const TABLES = ['abonement_passes','stock_sale_abonements','salons','users','sessions','clients','records','yclients_goods_catalog','stock_storages',
   'stock_documents','stock_movements','stock_openings','finance_operations','journal_reference_cache','journal_outbox'];
 
 async function main() {

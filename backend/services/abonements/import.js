@@ -258,10 +258,12 @@ async function runImport(salonId, input, {apply = false, transaction, importPass
     const existing = (await c.query(`SELECT external_id,source_hash,client_id,number FROM abonement_passes
       WHERE salon_id=$1 AND (external_id=ANY($2::text[]) OR number=ANY($3::text[]))` + lock,
     [salonId,entries.map(e=>e.externalId),entries.map(e=>e.number)])).rows;
+    const reserved = await require('./numbers').reserved(c,salonId,entries.map(e=>e.number));
     const byId = new Map(existing.map(row=>[row.external_id,row]));
     const byNumber = new Map(existing.map(row=>[row.number,row]));
     const pending = entries.filter((entry,i) => atRow('passes',i,() => {
       const row = byId.get(entry.externalId);
+      check(!reserved.has(entry.number), 'number_conflict');
       check(!byNumber.has(entry.number) || byNumber.get(entry.number) === row, 'number_conflict');
       check(!row || (row.source_hash === entry.sourceHash && row.number === entry.number &&
         Number(row.client_id) === entry.clientId), 'source_conflict');

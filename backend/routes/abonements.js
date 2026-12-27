@@ -21,6 +21,7 @@ function route(handler) {
   };
 }
 router.get('/catalog',route(store.catalog));
+router.post('/codes/suggest',route((c,s,k,b) => require('../services/abonements/numbers').suggest(c,s,b)));
 router.post('/groups',route(store.group));
 router.patch('/groups/:id',route(store.group));
 router.post('/types',route(store.saveType));

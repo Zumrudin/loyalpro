@@ -12,7 +12,7 @@ const validation = errors => m.fail(errors[0], 400, 'validation', { errors });
 const kindOf = g => g && g.loyalty_certificate_type_id != null ? 'certificate'
   : g && g.loyalty_abonement_type_id != null ? 'abonement' : 'good';
 const normalizeCode = value => String(value || '').replace(/[^0-9A-Z]/gi, '').toUpperCase();
-const codeValue = () => crypto.randomBytes(8).toString('hex').toUpperCase().match(/.{1,4}/g).join('-');
+const certificateCode = () => crypto.randomBytes(8).toString('hex').toUpperCase().match(/.{1,4}/g).join('-');
 async function transaction(salonId, fn) {
   const client = await pool.connect();
   try {
@@ -320,7 +320,10 @@ async function reserveCode(salonId, userId, goodRowId, requestId) {
     if (!good || kind === 'good' || (good.loyalty_certificate_type_id != null && good.loyalty_abonement_type_id != null))
       validation(['Код можно создать только для однозначно настроенного сертификата или абонемента.']);
     for (let attempt = 0; attempt < 10; attempt++) {
-      const id = crypto.randomUUID(), value = codeValue(), normalized = normalizeCode(value);
+      const value = kind === 'abonement' ? require('../abonements/numbers').generate() : certificateCode();
+      if (kind === 'abonement' && (await require('../abonements/store').numberReserved({query:q}, salonId, value) ||
+          (await q('SELECT 1 FROM abonement_passes WHERE salon_id=$1 AND number=$2',[salonId,value])).rows.length)) continue;
+      const id = crypto.randomUUID(), normalized = normalizeCode(value);
       const row = (await q(`INSERT INTO appointment_goods_codes(id,request_id,salon_id,reserved_by,good_row_id,kind,code,normalized_code,status,reserved_until)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,'reserved',NOW()+INTERVAL '100 years')
           ON CONFLICT(normalized_code) DO NOTHING RETURNING *`,
