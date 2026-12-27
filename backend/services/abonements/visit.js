@@ -33,7 +33,7 @@ async function candidates(salon,record) {
   SELECT p.id,p.number,p.client_id,p.state,
     (SELECT jsonb_agg(jsonb_build_object('id',s.id,'external',s.yclients_id))
      FROM service_catalog s JOIN salons b ON b.id=s.salon_id
-     WHERE s.salon_id=p.salon_id AND s.active AND (s.yclients_id IS NULL OR s.yclients_company_id=b.yclients_company_id)
+     WHERE s.salon_id=p.salon_id AND s.active AND (s.yclients_id IS NULL OR s.yclients_company_id::text=b.yclients_company_id::text)
        AND s.id IN (SELECT (v->>'id')::int FROM jsonb_array_elements(p.state->'type'->'services') v)) AS mapping
   FROM abonement_passes p JOIN owner ON owner.id=p.client_id
   WHERE p.salon_id=$1 AND (SELECT count(*) FROM owner)=1 ORDER BY p.id`,[salon,local,external]);

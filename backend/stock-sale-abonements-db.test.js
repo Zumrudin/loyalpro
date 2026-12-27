@@ -34,7 +34,7 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
   beforeAll(async () => {
     await mockPool.query(`CREATE SCHEMA ${schema}`);
     await mockPool.query(`
-      CREATE TABLE salons(id INTEGER PRIMARY KEY,yclients_company_id bigint);
+      CREATE TABLE salons(id INTEGER PRIMARY KEY,yclients_company_id varchar);
       CREATE TABLE users(id INTEGER PRIMARY KEY,salon_id INTEGER,UNIQUE(salon_id,id));
       CREATE TABLE clients(id INTEGER PRIMARY KEY,salon_id INTEGER,name TEXT,phone TEXT,yclients_client_id BIGINT,UNIQUE(salon_id,id));
       CREATE TABLE service_categories(id INTEGER,salon_id INTEGER,title TEXT);
@@ -219,6 +219,19 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
       WHERE p.salon_id=$1 AND p.id=$2`,[1,choice.passId,doc.id]);
     expect(result).toEqual({remaining:1,amount:'130.00',revenue:'250.00'});
     await expect(docs.cancel(1,4,doc.id,'Test')).rejects.toMatchObject({code:'abonement_already_used'});
+  });
+
+  test('linked services match only the salon’s own YClients company', async () => {
+    const visit = require('./services/abonements/visit');
+    const doc = await sales.create(1,4,draft());
+    await mockPool.query("UPDATE salons SET yclients_company_id='17' WHERE id=1");
+    await mockPool.query('UPDATE service_catalog SET yclients_id=80, yclients_company_id=17 WHERE salon_id=1 AND id=8');
+    const ctx = {recordId:-10,record:{client:{localId:7},services:[{id:80,cost:130}]}};
+    const eligible = async () => (await visit.preview(1,ctx,[],130)).available
+      .some(item => item.passId === doc.abonements[0].passId);
+    expect(await eligible()).toBe(true);
+    await mockPool.query("UPDATE salons SET yclients_company_id='18' WHERE id=1");
+    expect(await eligible()).toBe(false);
   });
 
 });
