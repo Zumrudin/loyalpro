@@ -678,14 +678,31 @@ router.get('/bulk-import-card-history/status', auth, async (req, res) => {
 
 router.get('/finances-log', auth, async (req, res) => {
   try {
-    // db.any() — may be empty if no finance log entries yet
+    // A legacy claim adopted by the new ledger is shown only once.
     res.json(await db.any(
-      `SELECT fl.*,c.name as client_name FROM finances_log fl
-       LEFT JOIN clients c ON c.id=fl.client_id
-       WHERE fl.salon_id=$1 ORDER BY fl.created_at DESC LIMIT 50`,
+      `WITH history AS (
+         SELECT f.id, f.salon_id, f.yclients_record_id, f.client_id, f.event_status,
+                f.paid_amount, f.cashback_pct, f.card_id, f.processed, f.raw_payload, f.created_at,
+                f.cashback_amount, NULL::text AS state, NULL::integer AS cycle, false AS reversal_requested
+           FROM finances_log f
+          WHERE f.salon_id=$1 AND NOT EXISTS (
+            SELECT 1 FROM cashback_operations op
+             WHERE op.salon_id=f.salon_id AND op.yclients_record_id=f.yclients_record_id)
+         UNION ALL
+         SELECT f.id, op.salon_id, op.yclients_record_id, op.client_id, op.kind,
+                op.paid_amount, op.cashback_pct, op.yclients_card_id, op.state='confirmed',
+                NULL, op.created_at, op.amount, op.state, op.cycle, op.reversal_requested
+           FROM cashback_operations op
+           LEFT JOIN finances_log f ON f.salon_id=op.salon_id AND f.yclients_record_id=op.yclients_record_id
+                                    AND op.cycle=1 AND op.kind='accrual'
+          WHERE op.salon_id=$1
+       )
+       SELECT h.*, c.name AS client_name FROM history h
+         LEFT JOIN clients c ON c.salon_id=h.salon_id AND c.id=h.client_id
+        ORDER BY h.created_at DESC, h.yclients_record_id DESC, h.cycle DESC, h.event_status DESC LIMIT 50`,
       [req.user.salonId]
     ));
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (_) { res.status(500).json({ error: 'Ошибка чтения журнала' }); }
 });
 
 // ── Loyalty Settings ──────────────────────────────────────────

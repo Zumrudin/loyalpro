@@ -22,6 +22,7 @@ async function adjust(amount, { balance = 30, role = 'owner', salonId = 1 } = {}
       if (!/salon_id\s*=\s*\$2/i.test(sql) || Number(args[0]) !== 10 || args[1] !== 1) return { rows: [] };
       return { rows: [{ id: 10, salon_id: 1, bonus_balance: balance, yclients_card_id: 44 }] };
     }
+    if (/SELECT yclients_client_id FROM clients/.test(sql)) return { rows: [{ yclients_client_id: 7 }] };
     if (/UPDATE clients SET bonus_balance/i.test(sql)) writes.balances.push(args[0]);
     if (/SELECT bonus_balance FROM clients WHERE id=\$1 AND salon_id=\$2/i.test(sql)) {
       return { rows: [{ bonus_balance: writes.balances.at(-1) }] };
@@ -69,7 +70,7 @@ test.each([-30, -10, 10])('manual adjustment %i matches both ledgers and the res
   })]);
   expect(db.query).not.toHaveBeenCalled();
   expect(query).toHaveBeenCalledWith(
-    expect.stringMatching(/SELECT yclients_client_id FROM clients WHERE id=\$1 AND salon_id=\$2/), [10, 1]);
+    expect.stringMatching(/SELECT yclients_client_id FROM clients WHERE id=\$1 AND salon_id=\$2/), [10, 1, 71, amount, null]);
   expect(writes.finance).toEqual([expect.objectContaining({
     salon_id: 1, client_id: 10, amount: delta, loyalty_txn_id: writes.loyalty[0].id,
     kind: 'bonus_adjustment', origin: 'staff', method: 'bonus', user_id: 7,

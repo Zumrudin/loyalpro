@@ -7,7 +7,7 @@
 
 jest.mock('./db', () => ({
   db: { one: jest.fn(), oneOrNone: jest.fn(), query: jest.fn(), any: jest.fn(), many: jest.fn() },
-  pool: {},
+  pool: { connect: jest.fn() },
 }));
 jest.mock('./services/yclients', () => ({
   ycGet: jest.fn(), ycPost: jest.fn(), ycGetClientCards: jest.fn(),
@@ -23,7 +23,7 @@ const mockLog = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 jest.mock('./logger', () => ({ createLogger: () => mockLog }));
 const { warn } = mockLog;
 
-const { db } = require('./db');
+const { db, pool } = require('./db');
 const { ycGet, ycGetClientCards } = require('./services/yclients');
 const loyalty = require('./services/loyalty');
 const { upsertClientFromYc } = require('./services/client-upsert');
@@ -46,12 +46,14 @@ function wire({ records = [], finLog = {}, clients = {} } = {}) {
     throw new Error('unexpected ' + path);
   });
   db.oneOrNone.mockImplementation(async (sql, params) => {
+    if (sql.includes('xmin::text')) return { version: 'v1' };
     if (sql.includes('FROM finances_log')) return finLog[params[0]] || null;
     if (sql.includes('FROM clients WHERE salon_id=$1 AND yclients_client_id=$2')) return clients[params[1]] || null;
     return null;
   });
   db.one.mockResolvedValue({ id: 900 });                 // sync_logs INSERT
-  db.query.mockResolvedValue({ rows: [], rowCount: 0 });
+  db.query.mockImplementation(async sql => ({ rows: sql.includes('xmin::text') ? [{ version: 'v1' }] : [], rowCount: 0 }));
+  pool.connect.mockResolvedValue({ query: db.query, release: jest.fn() });
   db.any.mockResolvedValue([]);
   loyalty.getLoyaltySettings.mockResolvedValue(SETTINGS);
   loyalty.upsertRecordFromYc.mockImplementation(async (sid, ycr, cid) => ({ id: ycr.id, status: 'arrived', inserted: !cid, prev: null }));
@@ -90,7 +92,7 @@ test('записи за окно → upsertRecordFromYc с source=reconcile, к�
   // пишет bonusLedger.setCardReading (без BONUS_LEDGER_PRIMARY — обе колонки = карта)
   const bal = db.query.mock.calls.find(c => /bonus_balance=\$1::numeric, yclients_card_balance=\$1::numeric/.test(c[0]));
   expect(bal).toBeTruthy();
-  expect(bal[1]).toEqual([450, 3502]);
+  expect(bal[1]).toEqual([450, 3502, 1]);
   // хвост
   expect(loyalty.refreshLastVisitAt).toHaveBeenCalledWith(1);
   expect(loyalty.linkCardTransactionsToRecords).toHaveBeenCalledTimes(2);
@@ -100,7 +102,7 @@ test('записи за окно → upsertRecordFromYc с source=reconcile, к�
   expect(db.one.mock.calls[0][0]).toMatch(/INSERT INTO sync_logs/);
   expect(db.one.mock.calls[0][1]).toEqual([1, 'daily', 'running', null]);
   const done = db.query.mock.calls.find(c => /UPDATE sync_logs SET status='success'/.test(c[0]));
-  expect(done[1]).toEqual([2, 3, 0, 0, 900]);
+  expect(done[1]).toEqual([2, 3, 0, 0, 900, 1]);
   expect(res).toMatchObject({ ok: true, records: 3, clients: 2, lost: [], clientErrors: 0 });
   expect(warn).not.toHaveBeenCalled();
 });
@@ -110,7 +112,7 @@ test('оплаченный состоявшийся визит без строк
          finLog: {}, clients: { 501: { id: 3501, yclients_card_id: 777 } } });
   const res = await rec.reconcileDaily(SALON, { sleep: noSleep });
   expect(res.lost).toEqual([21]);
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/записи 21/));
+  expect(warn).toHaveBeenCalledWith('loyalty_missing_decision');
   expect(loyalty.processCompletedRecord).not.toHaveBeenCalled();
 });
 
@@ -155,7 +157,7 @@ test('фатальный сбой (records не прочитались) → sync
   ycGet.mockRejectedValue(new Error('ECONNRESET'));
   await expect(rec.reconcileDaily(SALON, { sleep: noSleep })).rejects.toThrow('ECONNRESET');
   const err = db.query.mock.calls.find(c => /UPDATE sync_logs SET status='error'/.test(c[0]));
-  expect(err[1]).toEqual(['ECONNRESET', 900]);
+  expect(err[1]).toEqual(['loyalty_reconcile_failed', 900, 1]);
 });
 
 test('warnIfRepeatedFailures — WARN только при трёх подряд error у daily', async () => {

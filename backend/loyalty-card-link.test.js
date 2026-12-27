@@ -24,7 +24,8 @@ jest.mock('./logger', () => ({
   createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }),
 }));
 
-const { db } = require('./db');
+const { db, pool } = require('./db');
+const wireCashback = require('./test-helpers/cashback-db');
 const { ycGet, ycGetClientCards, ycGetClientCardsStrict, ycAccrueCard } = require('./services/yclients');
 const { processRecordEvent } = require('./services/loyalty');
 
@@ -64,17 +65,12 @@ function wireDb() {
     if (sql.includes('UPDATE clients SET') && sql.includes('yclients_card_id=')) return Promise.resolve(CLIENT_LINKED);
     return Promise.resolve(null);
   });
-  db.query.mockImplementation((sql) => {
-    if (sql.includes('INSERT INTO finances_log')) return Promise.resolve({ rowCount: 1 });
-    // bonusLedger.setCardReading без BONUS_LEDGER_PRIMARY: обе колонки = карта, RETURNING *
-    if (sql.includes('UPDATE clients SET bonus_balance=$1::numeric')) return Promise.resolve({ rowCount: 1, rows: [CLIENT_LINKED] });
-    return Promise.resolve({ rowCount: 1, rows: [] });
-  });
+  wireCashback(db, pool, CLIENT_LINKED);
 }
 
 const sqlCalls = () => db.query.mock.calls.map(c => c[0]);
 const denial = () => db.query.mock.calls.find(c =>
-  c[0].includes('UPDATE finances_log') && c[0].includes('cashback_amount=0'));
+  c[0].includes('UPDATE records SET bonus_processed=TRUE,bonus_accrued=0'));
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -124,7 +120,7 @@ test('свежепривязанная карта: визит оплачен б�
   expect(ycGet).toHaveBeenCalledWith(SALON, '/visit/details/668791/1931663073/1684923324');
   expect(ycAccrueCard).not.toHaveBeenCalled();
   expect(denial()).toBeTruthy();
-  expect(denial()[0]).toMatch(/processed=TRUE/);
+  expect(denial()[0]).toMatch(/bonus_processed=TRUE/);
   // Связка при этом остаётся: следующий визит пойдёт по обычному пути.
   expect(db.query.mock.calls.some(c => c[0].includes('yclients_card_id='))).toBe(true);
 });
@@ -137,20 +133,17 @@ test('карты типа салона в YClients нет → терминаль
   expect(db.one.mock.calls.some(c => c[0].includes('yclients_card_id='))).toBe(false);
   expect(ycAccrueCard).not.toHaveBeenCalled();
   expect(denial()).toBeTruthy();
-  expect(denial()[0]).toMatch(/processed=TRUE/);
+  expect(denial()[0]).toMatch(/bonus_processed=TRUE/);
 });
 
-test('YClients не ответил про карты → отказ НЕ терминальный: заявка освобождена, ошибка наружу', async () => {
+test('YClients не ответил про карты → отказ НЕ терминальный: запись намерения ещё не создавалась, ошибка наружу', async () => {
   ycGetClientCardsStrict.mockRejectedValue(new Error('Превышен лимит запросов'));
 
   await expect(processRecordEvent(makePayload(), SALON, SETTINGS)).rejects.toThrow('Превышен лимит запросов');
 
   expect(denial()).toBeUndefined();
   expect(ycAccrueCard).not.toHaveBeenCalled();
-  const released = db.query.mock.calls.find(c =>
-    c[0].includes('DELETE FROM finances_log') && c[0].includes('cashback_amount=-1'));
-  expect(released).toBeTruthy();
-  expect(released[1]).toEqual([1931663073]);
+  expect(sqlCalls().some(sql => sql.includes('INSERT INTO cashback_operations'))).toBe(false);
 });
 
 test('карта уже привязана → в YClients за картами и visit/details не ходим', async () => {

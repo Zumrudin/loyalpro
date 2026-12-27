@@ -5,7 +5,7 @@
 // а дальше рассинхрон породил фантомное «списание» при следующей оплате, которое
 // отказало клиенту в кэшбэке за СЛЕДУЮЩИЙ визит тоже. Фикс: при падении реального
 // вызова — не трогать bonus_balance/loyalty_card_transactions, оставить
-// finances_log в отклонённом состоянии.
+// журнал в состоянии unknown для сверки.
 
 jest.mock('./db', () => ({
   db: { one: jest.fn(), oneOrNone: jest.fn(), query: jest.fn() },
@@ -18,6 +18,7 @@ const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 jest.mock('./logger', () => ({ createLogger: () => mockLogger }));
 
 const { db, pool } = require('./db');
+const wireCashback = require('./test-helpers/cashback-db');
 const { ycAccrueCard, ycGetClientCards } = require('./services/yclients');
 const { processRecordEvent, processFinancesOperation, revertCashback } = require('./services/loyalty');
 
@@ -50,10 +51,7 @@ function wireDb() {
     if (sql.includes('loyalty_card_transactions')) return Promise.resolve(null);
     return Promise.resolve(null);
   });
-  db.query.mockImplementation((sql) => {
-    if (sql.includes('INSERT INTO finances_log')) return Promise.resolve({ rowCount: 1 });
-    return Promise.resolve({ rowCount: 1, rows: [] });
-  });
+  wireCashback(db, pool, CLIENT_ROW);
 }
 
 beforeEach(() => {
@@ -61,7 +59,7 @@ beforeEach(() => {
   wireDb();
 });
 
-test('ycAccrueCard падает → bonus_balance и loyalty_card_transactions НЕ трогаем, finances_log отклонён', async () => {
+test('ycAccrueCard падает → bonus_balance и loyalty_card_transactions НЕ трогаем, исход неизвестен', async () => {
   ycAccrueCard.mockRejectedValue(new Error('YClients 500'));
 
   await processRecordEvent(makePayload(), SALON, SETTINGS);
@@ -73,11 +71,10 @@ test('ycAccrueCard падает → bonus_balance и loyalty_card_transactions �
   expect(queryCalls.some(sql => sql.includes('INSERT INTO loyalty_card_transactions'))).toBe(false);
   expect(queryCalls.some(sql => sql.includes('UPDATE records SET bonus_processed=TRUE'))).toBe(false);
 
-  const denial = db.query.mock.calls.find(c =>
-    c[0].includes('UPDATE finances_log') && c[0].includes('cashback_amount=0'));
-  expect(denial).toBeTruthy();
-  expect(denial[0]).toMatch(/processed=TRUE/);
-  expect(denial[1]).toEqual([999]);
+  expect(db.query).toHaveBeenCalledWith(expect.stringContaining('UPDATE cashback_operations SET state=$5'),
+    [1, 999, 1, 'accrual', 'unknown']);
+  await processRecordEvent(makePayload(), SALON, SETTINGS);
+  expect(ycAccrueCard).toHaveBeenCalledTimes(1);
 });
 
 test('ycAccrueCard успешен → начисление коммитится как раньше (happy path не сломан)', async () => {
@@ -91,9 +88,11 @@ test('ycAccrueCard успешен → начисление коммитится 
   expect(queryCalls.some(sql => sql.includes('bonus_balance=bonus_balance+'))).toBe(true);
   expect(queryCalls.some(sql => sql.includes('INSERT INTO loyalty_card_transactions'))).toBe(true);
 
-  const finLog = db.query.mock.calls.find(c =>
-    c[0].includes('UPDATE finances_log') && c[0].includes('cashback_amount=$1'));
-  expect(finLog[1]).toEqual([5, 5, 100, 999]);
+  const claim = db.query.mock.calls.find(c => c[0].includes('INSERT INTO cashback_operations'));
+  expect(claim[1].slice(0, 7)).toEqual([1, 999, 1, 'accrual', CLIENT_ROW.id, 5, 'sending']);
+  expect(claim[1].slice(16, 18)).toEqual([100, 5]);
+  expect(db.query).toHaveBeenCalledWith(expect.stringContaining("SET state='confirmed'"),
+    [1, 999, 1, 'accrual', 10]);
 });
 
 test('cashback, reversal and both card sync paths never log identity, balances or provider errors', async () => {
@@ -107,14 +106,17 @@ test('cashback, reversal and both card sync paths never log identity, balances o
     if (sql.includes('FROM records')) return RECORD_ROW;
     return null;
   });
-  pool.connect.mockResolvedValue({ query: jest.fn(), release: jest.fn() });
+  wireCashback(db, pool, client);
   ycAccrueCard.mockRejectedValueOnce(new Error('PRIVATE_ERROR')).mockResolvedValue({});
   await processRecordEvent(payload, SALON, SETTINGS);
+  // Separate synthetic visits. An unknown first outcome must not be retried.
+  payload.data.id++;
+  wireCashback(db, pool, client);
   await processRecordEvent(payload, SALON, SETTINGS);
-  db.query.mockResolvedValueOnce({ rows: [{ cashback_amount: 740005 }] });
   await revertCashback(payload.data.id, SALON, payload.data.client.id);
   ycGetClientCards.mockResolvedValue([{ id: client.yclients_card_id, balance: 740006 }]);
   for (const status of ['create', 'delete']) {
+    wireCashback(db, pool, client);
     await processFinancesOperation({ status, data: { record_id: payload.data.id, client: payload.data.client } },
       SALON, { skipRevenueMirror: true });
   }

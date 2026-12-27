@@ -3414,6 +3414,20 @@ CREATE TABLE IF NOT EXISTS cashback_operations (
   FOREIGN KEY (salon_id,yclients_record_id,source_cycle,source_kind,source_client_id,source_loyalty_txn_id,source_amount)
     REFERENCES cashback_operations(salon_id,yclients_record_id,cycle,kind,client_id,loyalty_txn_id,amount)
 );
+-- A confirmed provider response must be recoverable without another card write.
+ALTER TABLE cashback_operations
+  ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'card' CHECK(channel IN ('local','card','observed')),
+  ADD COLUMN IF NOT EXISTS provider_company_id TEXT,
+  ADD COLUMN IF NOT EXISTS visit_id BIGINT,
+  ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS paid_amount NUMERIC NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cashback_pct NUMERIC,
+  ADD COLUMN IF NOT EXISTS level_key TEXT,
+  ADD COLUMN IF NOT EXISTS count_visit BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS reversal_requested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE records ADD COLUMN IF NOT EXISTS cashback_counters_imported BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS cashback_operations_unresolved ON cashback_operations(salon_id,client_id,state)
+  WHERE state NOT IN ('confirmed','rejected') OR reversal_requested;
 `;
 
 const FINANCE_OPS_DDL = `

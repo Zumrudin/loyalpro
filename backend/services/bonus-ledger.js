@@ -23,30 +23,33 @@ const qOf = opts => (opts && opts.q) || ((sql, params) => db.query(sql, params))
 const ids = list => [...new Set((Array.isArray(list) ? list : [list]).map(Number).filter(n => Number.isInteger(n) && n > 0))];
 
 // bonus_balance INTEGER: сумма numeric округляется при присваивании.
-const RECOMPUTE_SQL = `UPDATE clients c SET bonus_balance = COALESCE((
+const recomputeSQL = scoped => `UPDATE clients c SET bonus_balance = COALESCE((
     SELECT SUM(f.amount) FROM finance_operations f
      WHERE f.salon_id=c.salon_id AND f.client_id=c.id AND f.method='bonus'
        AND f.status = ANY($2::text[])), 0), updated_at=NOW()
-  WHERE c.id = ANY($1::int[])
+  WHERE c.id = ANY($1::int[])${scoped ? ' AND c.salon_id=$3' : ''}
     AND EXISTS (SELECT 1 FROM finance_operations o WHERE o.salon_id=c.salon_id AND o.client_id=c.id AND o.kind='bonus_opening')
   RETURNING c.id, c.bonus_balance`;
+const RECOMPUTE_SQL = recomputeSQL(false);
 
 // Пересчитать баланс клиентов из журнала. Без флага — ничего не делает.
 async function recompute(clientIds, opts) {
   if (!isPrimary()) return 0;
   const list = ids(clientIds);
   if (!list.length) return 0;
-  const r = await qOf(opts)(RECOMPUTE_SQL, [list, LEDGER_STATUSES]);
+  const params = [list, LEDGER_STATUSES];
+  if (opts?.salonId != null) params.push(opts.salonId);
+  const r = await qOf(opts)(recomputeSQL(opts?.salonId != null), params);
   return r.rowCount || 0;
 }
 
 // Входящий остаток = показание карты − подтверждённая бонусная история клиента
 // (очередь не вычитается: YClients о ней не знает). После него баланс = карта + неотправленное.
 // Дата — за секунду до первой бонусной строки клиента (начало истории).
-const OPENING_SQL = `WITH c AS (
+const openingSQL = scoped => `WITH c AS (
     SELECT id, salon_id, yclients_client_id,
            COALESCE(yclients_card_balance, bonus_balance, 0)::numeric AS card
-      FROM clients WHERE id=$1 AND yclients_card_id IS NOT NULL),
+      FROM clients WHERE id=$1${scoped ? ' AND salon_id=$2' : ''} AND yclients_card_id IS NOT NULL),
   h AS (SELECT COALESCE(SUM(amount) FILTER (WHERE status='confirmed'),0) AS done, MIN(occurred_at) AS first
           FROM finance_operations f, c WHERE f.salon_id=c.salon_id AND f.client_id=c.id AND f.method='bonus')
   INSERT INTO finance_operations(salon_id,occurred_at,op_date,kind,method,amount,status,origin,client_id,yclients_client_id,title)
@@ -57,12 +60,14 @@ const OPENING_SQL = `WITH c AS (
     FROM c, h
   ON CONFLICT (salon_id, client_id) WHERE kind='bonus_opening' DO NOTHING
   RETURNING *`;
+const OPENING_SQL = openingSQL(false);
 
 async function ensureOpening(clientId, opts) {
   if (!isPrimary()) return null;
   const id = ids(clientId)[0];
   if (!id) return null;
-  const row = (await qOf(opts)(OPENING_SQL, [id])).rows[0] || null;
+  const scoped = opts?.salonId != null;
+  const row = (await qOf(opts)(openingSQL(scoped), scoped ? [id, opts.salonId] : [id])).rows[0] || null;
   if (row) await recompute([id], opts);
   return row;
 }
@@ -73,16 +78,19 @@ async function setCardReading(clientId, balance, opts) {
   const q = qOf(opts);
   const id = ids(clientId)[0];
   if (!id) return null;
+  const scoped = opts?.salonId != null;
+  const where = scoped ? 'id=$2 AND salon_id=$3' : 'id=$2';
+  const params = scoped ? [balance, id, opts.salonId] : [balance, id];
   if (!isPrimary()) {
-    return (await q('UPDATE clients SET bonus_balance=$1::numeric, yclients_card_balance=$1::numeric, updated_at=NOW() WHERE id=$2 RETURNING *', [balance, id])).rows[0] || null;
+    return (await q(`UPDATE clients SET bonus_balance=$1::numeric, yclients_card_balance=$1::numeric, updated_at=NOW() WHERE ${where} RETURNING *`, params)).rows[0] || null;
   }
   // openingFirst: за чтением следует проводка с дельтой (loyalty.js, finances_operation) —
   // входящий остаток берётся по ПРЕЖНЕМУ показанию, иначе дельта вошла бы в него и в проводку дважды.
   if (opts && opts.openingFirst) await ensureOpening(id, opts);
-  await q('UPDATE clients SET yclients_card_balance=$1::numeric, updated_at=NOW() WHERE id=$2', [balance, id]);
+  await q(`UPDATE clients SET yclients_card_balance=$1::numeric, updated_at=NOW() WHERE ${where}`, params);
   await ensureOpening(id, opts);
   await recompute([id], opts);
-  return (await q('SELECT * FROM clients WHERE id=$1', [id])).rows[0] || null;
+  return (await q(`SELECT * FROM clients WHERE id=$1${scoped ? ' AND salon_id=$2' : ''}`, scoped ? [id, opts.salonId] : [id])).rows[0] || null;
 }
 
 // Наша успешная запись в карту YClients сдвинула её баланс на delta (без нового чтения).
@@ -91,7 +99,9 @@ async function bumpCardReading(clientId, delta, opts) {
   const id = ids(clientId)[0];
   const d = Math.round((Number(delta) || 0) * 100) / 100;
   if (!id || !d) return 0;
-  const r = await qOf(opts)('UPDATE clients SET yclients_card_balance=COALESCE(yclients_card_balance,bonus_balance,0)+$1::numeric, updated_at=NOW() WHERE id=$2', [d, id]);
+  const scoped = opts?.salonId != null;
+  const r = await qOf(opts)(`UPDATE clients SET yclients_card_balance=COALESCE(yclients_card_balance,bonus_balance,0)+$1::numeric,
+    updated_at=NOW() WHERE id=$2${scoped ? ' AND salon_id=$3' : ''}`, scoped ? [d, id, opts.salonId] : [d, id]);
   return r.rowCount || 0;
 }
 

@@ -238,7 +238,7 @@ describe('matching external rows with our journal payments (link, do not duplica
     expect(q.calls.some(c => /INSERT INTO finance_operations/.test(c.sql))).toBe(false);
   });
   test('loyalty row without a visit is inserted as is (cashback, birthday, manual)', async () => {
-    const q = fakeQ([[/INSERT INTO finance_operations/, upsertAnswer(true)]]);
+    const q = fakeQ([[/SELECT yclients_client_id FROM clients/, rows({ yclients_client_id: 77 })], [/INSERT INTO finance_operations/, upsertAnswer(true)]]);
     const r = await fo.recordLoyaltyTxn({ id: 61, salon_id: 1, client_id: 3, amount: 500, title: '🎂 Подарок на день рождения', created_at: new Date() }, { origin: 'loyalpro', kind: 'bonus_accrual' }, { q });
     expect(r.action).toBe('inserted');
     expect(q.calls.some(c => /origin='journal'/.test(c.sql))).toBe(false);
