@@ -5,7 +5,7 @@ const RECENT_DONE_MS = 5 * 60000;
 
 function syncOf(row) {
   return {
-    outboxId: Number(row.id), status: row.status,
+    outboxId: Number(row.id), status: row.overlay?.localVisit ? 'saved' : row.status,
     errorText: row.error_text || null, errorCode: row.error_code || null,
     failedStep: row.failed_step ?? null,
     // Manual dispatch: a queued package that was not released waits for the
@@ -35,6 +35,7 @@ function synthetic(row, o, sync) {
     id: row.yclients_record_id ? Number(row.yclients_record_id) : -Number(row.id),
     datetime: `${o.date}T${o.time}:00+03:00`,
     seance_length: Number(o.duration) * 60,
+    ...(o.technical_break_duration !== undefined ? { technical_break_duration: o.technical_break_duration } : {}),
     staff_id: o.staffId,
     services: Array.isArray(o.services) ? o.services.map(s => {
       // Older create packages kept the quantity only in `lines`.
@@ -43,6 +44,9 @@ function synthetic(row, o, sync) {
     }) : [],
     client: o.client ? { ...o.client } : {},
     comment: o.comment || '',
+    ...(o.custom_color !== undefined ? { custom_color: o.custom_color } : {}),
+    ...(o.record_labels !== undefined ? { record_labels: o.record_labels } : {}),
+    ...(o.resource_instance_ids !== undefined ? { resource_instance_ids: o.resource_instance_ids } : {}),
     attendance: o.attendance ?? 0,
     deleted: false,
     _sync: sync,
@@ -70,8 +74,9 @@ function applyOverlay(records, rows, now = Date.now()) {
     } else if (o.kind === 'patch') {
       if (at === undefined) continue;
       const p = o.patch || {}, next = { ...out[at] };
+      if (p.client !== undefined) delete next._clientDisplayName;
       for (const f of ['datetime', 'staff_id', 'seance_length', 'attendance', 'services', 'comment', 'client',
-        'custom_color', 'record_labels', 'technical_break_duration', 'notify_client']) if (p[f] !== undefined) next[f] = p[f];
+        'custom_color', 'record_labels', 'resource_instance_ids', 'technical_break_duration', 'notify_client']) if (p[f] !== undefined) next[f] = p[f];
       if (p.cancel === true) next.attendance = -1;
       // Deleted locally: the day drops it (recordsForDay), the card shows «удалена (ждёт отправки)».
       // A FAILED delete keeps the record (it is alive in YClients) with its red failed card.

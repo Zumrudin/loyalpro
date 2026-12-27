@@ -20,7 +20,7 @@ jest.mock('./db', () => {
   return { pool: mockPool, db: { query, any, oneOrNone: async (...args) => (await any(...args))[0] ?? null } };
 });
 
-const { STOCK_DDL, STOCK_CONSUMABLE_STATE_DDL } = require('./migrations');
+const { STOCK_DDL, STOCK_CONSUMABLE_STATE_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
 const consumables = require('./services/stock/consumables');
 const store = require('./services/stock/store');
 const isolated = socket ? describe : describe.skip;
@@ -29,19 +29,20 @@ isolated('visit consumables on PostgreSQL', () => {
   beforeAll(async () => {
     await mockPool.query(`CREATE SCHEMA ${mockSchema}`);
     await mockPool.query(`
-      CREATE TABLE salons(id INTEGER PRIMARY KEY);
+      CREATE TABLE salons(id INTEGER PRIMARY KEY, yclients_company_id BIGINT);
+      CREATE TABLE service_catalog(id BIGINT PRIMARY KEY, salon_id INTEGER, title TEXT, active BOOLEAN DEFAULT TRUE, yclients_id BIGINT, economics_yc_id BIGINT, yclients_company_id BIGINT);
       CREATE TABLE clients(id INTEGER PRIMARY KEY);
       CREATE TABLE records(salon_id INTEGER, yclients_record_id BIGINT, raw_payload JSONB,
         services JSONB, staff JSONB, visit_date DATE, status TEXT, PRIMARY KEY(salon_id,yclients_record_id));
       CREATE TABLE journal_outbox(id BIGINT PRIMARY KEY, salon_id INTEGER, yclients_record_id BIGINT,
-        overlay JSONB, status TEXT, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
+        create_outbox_id BIGINT, steps JSONB, overlay JSONB, status TEXT, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
       CREATE TABLE yclients_goods_catalog(id BIGINT PRIMARY KEY, salon_id INTEGER, yclients_good_id BIGINT, title TEXT, category_path JSONB, category_title TEXT, local_category TEXT,
         service_unit TEXT, unit_equals NUMERIC, stock_active BOOLEAN DEFAULT TRUE, article TEXT, unit_actual_cost NUMERIC);
       CREATE TABLE tech_cards(id INTEGER PRIMARY KEY, salon_id INTEGER, title TEXT, items JSONB);
       CREATE TABLE service_tech_cards(salon_id INTEGER, service_yc_id BIGINT, staff_yc_id BIGINT,
         tech_card_id INTEGER, source TEXT);
       CREATE TABLE goods_price_overrides(salon_id INTEGER, good_id BIGINT, unit_price NUMERIC);
-      INSERT INTO salons VALUES (1), (2);
+      INSERT INTO salons VALUES (1,101), (2,102);
       INSERT INTO yclients_goods_catalog(id,salon_id,yclients_good_id,title,service_unit,unit_equals,unit_actual_cost)
         VALUES (11,1,101,'Material A','ml',1,2), (12,1,102,'Material B','pc',1,5), (21,2,101,'Other salon','ml',1,99);
       INSERT INTO tech_cards VALUES
@@ -56,6 +57,7 @@ isolated('visit consumables on PostgreSQL', () => {
         (2,81,'{"staff_id":30,"services":[{"id":20}]}',NULL,NULL,'2026-11-14');
     `);
     await mockPool.query(STOCK_DDL.join(';\n'));
+    await mockPool.query(STOCK_CONSUMABLE_MIRROR_DDL);
     await mockPool.query(STOCK_CONSUMABLE_STATE_DDL);
     await mockPool.query(STOCK_CONSUMABLE_STATE_DDL);
     await mockPool.query(`
@@ -96,6 +98,151 @@ isolated('visit consumables on PostgreSQL', () => {
     SELECT salon_id, good_row_id::int, storage_id::int, record_id::int, service_yc_id::int, qty_base::float8
     FROM stock_movements ORDER BY id
   `)).rows;
+
+  const arrive = recordId => require('./services/stock/documents').transaction(1,
+    q => consumables.applyAttendance(1, 7, recordId, q));
+
+  test('local arrival takes the linked norm, manual corrections survive a replay, removal returns stock', async () => {
+    await mockPool.query(`
+      INSERT INTO journal_outbox(id,salon_id,overlay,status) VALUES
+        (390,1,'{"kind":"create","localVisit":true,"date":"2026-11-14","time":"10:00","staffId":30,"attendance":1,
+          "services":[{"id":20,"amount":2}]}','queued');
+      INSERT INTO service_catalog(id,salon_id,yclients_id,economics_yc_id,yclients_company_id,title)
+        VALUES(500,1,20,20,101,'Service A');
+    `);
+    try {
+      await arrive(-390);
+      await arrive(-390);
+      expect(await balance(11,101)).toBe(16);
+      const data = await consumables.forRecord(1,-390);
+      expect(data).toMatchObject({editable:true,services:[{id:20,rows:[{expected:4,actual:4}]}]});
+      await consumables.updateBatch(1,7,-390,{services:[{...target(data.services[0]),lines:[{goodRowId:11,qtyBase:3}]}]});
+      await arrive(-390);
+      expect(await balance(11,101)).toBe(17);
+      await mockPool.query(`INSERT INTO journal_outbox(id,salon_id,create_outbox_id,status,overlay)
+        VALUES(391,1,390,'queued','{"localVisit":true,"kind":"patch","patch":{"services":[]}}')`);
+      await arrive(-390);
+      expect(await balance(11,101)).toBe(20);
+    } finally { await mockPool.query('DELETE FROM service_catalog WHERE salon_id=1 AND id=500'); }
+  });
+
+  test('shows why a card assigned to another specialist does not post', async () => {
+    await mockPool.query(`INSERT INTO journal_outbox(id,salon_id,overlay,status) VALUES
+      (398,1,'{"kind":"create","localVisit":true,"date":"2026-11-14","time":"10:00","staffId":31,
+        "services":[{"id":20,"stockServiceId":20}]}','queued')`);
+    const data = await consumables.forRecord(1,-398);
+    expect(data.services[0]).toMatchObject({techCard:null,cardForOtherStaffOnly:true,rows:[]});
+    await arrive(-398);
+    expect(await balance(11,101)).toBe(20);
+  });
+
+  test('disjoint service namespaces when a local catalog ID equals an external service ID', async () => {
+    await mockPool.query(`
+      INSERT INTO service_catalog(id,salon_id,title) VALUES (20,1,'Local service');
+      INSERT INTO service_tech_cards VALUES (1,-20,NULL,2,'manual');
+      INSERT INTO journal_outbox(id,salon_id,status,overlay) VALUES (451,1,'queued',
+        '{"kind":"create","localVisit":true,"date":"2026-11-14","staffId":30,"services":[
+          {"id":-20,"catalogServiceId":20,"stockServiceId":-20,"amount":2},
+          {"id":20,"stockServiceId":20,"amount":1}]}');
+    `);
+    try {
+      const catalog = require('./services/economics/store');
+      expect(await catalog.listCardBindingServices(1)).toEqual(expect.arrayContaining([
+        expect.objectContaining({service_yc_id:'-20',tech_card_id:2}),
+      ]));
+      expect(await catalog.localCardServiceExists(1,20)).toBe(true);
+      expect(await catalog.localCardServiceExists(2,20)).toBe(false);
+      const current = await consumables.forRecord(1,-451);
+      expect(current.services.map(s => [s.id,s.rows[0].goodRowId,s.rows[0].expected])).toEqual([[-20,12,2],[20,11,2]]);
+      await consumables.updateBatch(1,7,-451,{services:current.services.map(target)});
+      expect((await movements()).map(r=>[r.record_id,r.service_yc_id,r.good_row_id])).toEqual([[-451,-20,12],[-451,20,11]]);
+      const options = await require('./services/stock/operations').listOperationServices(1);
+      expect(options).toContainEqual({id:'-20',title:'Local service'});
+      await expect(consumables.forRecord(2,-451)).rejects.toMatchObject({status:404});
+    } finally {
+      await mockPool.query('DELETE FROM service_tech_cards WHERE salon_id=1 AND service_yc_id=-20');
+      await mockPool.query('DELETE FROM service_catalog WHERE salon_id=1 AND id=20');
+    }
+  });
+
+  test('verified create alias reads one ledger before the mirror arrives and after it is populated', async () => {
+    await mockPool.query(`INSERT INTO journal_outbox(id,salon_id,status,overlay) VALUES (452,1,'queued',
+      '{"kind":"create","localVisit":true,"date":"2026-11-14","staffId":30,"services":[{"id":20,"amount":2}]}')`);
+    const created = await consumables.forRecord(1,-452);
+    await consumables.updateBatch(1,7,-452,{services:created.services.map(target)});
+    await mockPool.query('UPDATE journal_outbox SET yclients_record_id=4520 WHERE salon_id=1 AND id=452');
+    expect(await store.consumableRecordIdentity(1,4520)).toEqual({recordId:-452,recordIds:[-452,4520],ycRecordId:4520,localId:452});
+    const alias = await consumables.forRecord(1,4520);
+    expect(alias.services[0]).toMatchObject({id:20,rows:[{actual:4}],revision:expect.any(String)});
+    await consumables.updateBatch(1,7,4520,{services:[{...target(alias.services[0]),lines:[{goodRowId:11,qtyBase:3}]}]});
+    await mockPool.query(`INSERT INTO records(salon_id,yclients_record_id,raw_payload,visit_date) VALUES
+      (1,4520,'{"staff_id":30,"services":[{"id":20,"amount":2}]}','2026-11-14')`);
+    try {
+      const byLocal = await consumables.forRecord(1,-452);
+      const byExternal = await consumables.forRecord(1,4520);
+      const byAlias = await store.listDocuments(1,{record:4520,kind:'consumable'});
+      expect(byAlias.documents.map(d => Number(d.record_id))).toEqual([-452,-452]);
+      expect(byLocal.services).toEqual(byExternal.services);
+      expect(byLocal.services[0].rows[0].actual).toBe(3);
+      expect((await movements()).map(r => [r.record_id,r.qty_base])).toEqual([[-452,-4],[-452,1]]);
+    } finally {
+      await mockPool.query('DELETE FROM records WHERE salon_id=1 AND yclients_record_id=4520');
+    }
+  });
+
+  test('mirror keeps local-only service and its accounting card until a local edit removes it', async () => {
+    await mockPool.query(`
+      INSERT INTO service_catalog(id,salon_id,title,economics_yc_id) VALUES(25,1,'Local service',22);
+      INSERT INTO records(salon_id,yclients_record_id,raw_payload,visit_date) VALUES
+        (1,4550,'{"staff_id":30,"services":[{"id":20}]}','2026-11-14');
+      INSERT INTO journal_outbox(id,salon_id,status,yclients_record_id,overlay) VALUES(455,1,'done',4550,
+        '{"kind":"create","localVisit":true,"date":"2026-11-14","staffId":30,"services":[
+          {"id":20},{"id":-25,"stockServiceId":-25,"catalogServiceId":25,"amount":3}]}');
+    `);
+    try {
+      const current = await consumables.forRecord(1,4550);
+      expect(current.services.map(s => [s.id,s.rows[0].expected])).toEqual([[20,2],[-25,3]]);
+      await arrive(4550);
+      expect(await balance(12,101)).toBe(17);
+      await mockPool.query(`INSERT INTO journal_outbox(id,salon_id,yclients_record_id,status,updated_at,overlay)
+        VALUES(456,1,4550,'done',now()-interval '1 day',
+        '{"kind":"patch","localVisit":true,"patch":{"services":[{"id":20}]}}')`);
+      const edited = await consumables.forRecord(1,-455);
+      expect(edited.services.map(s => s.id)).toEqual([20]);
+      await arrive(-455);
+      expect(await balance(12,101)).toBe(20);
+    } finally {
+      await mockPool.query('DELETE FROM service_catalog WHERE salon_id=1 AND id=25');
+      await mockPool.query('DELETE FROM records WHERE salon_id=1 AND yclients_record_id=4550');
+    }
+  });
+
+  test('old internal creates resolve service provenance while a legacy external overlay keeps its ID', async () => {
+    await mockPool.query(`INSERT INTO service_catalog(id,salon_id,title,yclients_id,yclients_company_id) VALUES
+      (31,1,'Mapped',20,101), (20,1,'Different service',22,101);
+      INSERT INTO journal_outbox(id,salon_id,status,steps,overlay) VALUES
+        (453,1,'queued','[{"kind":"create","params":{"serviceSource":"internal","serviceIds":[31]}}]',
+         '{"kind":"create","localVisit":true,"date":"2026-11-14","staffId":30,"services":[{"id":20}],"lines":[{"serviceId":31,"quantity":3}]}'),
+        (454,1,'queued','[]',
+         '{"kind":"create","localVisit":true,"date":"2026-11-14","staffId":30,"services":[{"id":20}]}');`);
+    try {
+      const internal = await consumables.forRecord(1,-453), external = await consumables.forRecord(1,-454);
+      expect(internal.services[0]).toMatchObject({id:20,count:3,rows:[{goodRowId:11,expected:6}]});
+      expect(external.services[0]).toMatchObject({id:20,count:1,rows:[{goodRowId:11,expected:2}]});
+    } finally {
+      await mockPool.query('DELETE FROM service_catalog WHERE salon_id=1 AND id=ANY($1::bigint[])',[[20,31]]);
+    }
+  });
+
+  test('attendance does not duplicate a mirrored material or suppress other materials in the visit', async () => {
+    await mockPool.query(`WITH doc AS (
+      INSERT INTO stock_documents(salon_id,kind,origin,status,storage_id,record_id,doc_date)
+      VALUES (1,'consumable','yclients','posted',101,80,now()) RETURNING id)
+      INSERT INTO stock_movements(salon_id,document_id,good_row_id,storage_id,qty,unit_type,qty_base,
+        record_id,service_yc_id,source,occurred_at) SELECT 1,id,11,101,4,2,-4,80,20,'webhook',now() FROM doc`);
+    await arrive(80);
+    expect((await movements()).map(r => [r.good_row_id,r.qty_base])).toEqual([[11,-4],[12,-1]]);
+  });
 
   test('applies tech-card totals once even with duplicate service entries and simultaneous retries', async () => {
     const initial = await visit();

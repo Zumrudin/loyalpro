@@ -79,3 +79,41 @@ test('scoped reports and cashbox activity require their respective actions', asy
     (await run('PATCH', '/cashboxes/-2', {}, { ...access, actions: ['accounts'] })).next,
   ).toHaveBeenCalled();
 });
+
+describe('совместимость права просмотра касс', () => {
+  test.each(['admin', 'specialist', 'admin_cashier'])('просмотр без управления у %s', async role => {
+    const readOnly = { actions: [], cashboxView: true, accounts: [-2], historyDays: 10 };
+    const summary = await run('GET', '/access', null, readOnly, role);
+    expect(summary.res.json).toHaveBeenCalledWith(expect.objectContaining({
+      granted: true, actions: ['accounts'], cashboxesWrite: false, restricted: true,
+    }));
+    expect((await run('GET', '/cashboxes/-2/activity', null, readOnly, role)).next).toHaveBeenCalled();
+    for (const [method, path] of [['PATCH','/cashboxes/-2'], ['GET','/recipients'], ['GET','/operations']]) {
+      expect((await run(method, path, {}, readOnly, role)).res.status).toHaveBeenCalledWith(403);
+    }
+  });
+
+  test('старые явные права на кассы разрешают и просмотр, и управление', async () => {
+    const old = { actions: ['accounts'] };
+    expect((await run('GET', '/access', null, old)).res.json).toHaveBeenCalledWith(expect.objectContaining({
+      actions: ['accounts'], cashboxesWrite: true,
+    }));
+    expect((await run('GET', '/cashboxes', null, old)).next).toHaveBeenCalled();
+    expect((await run('PATCH', '/cashboxes/-2', {}, old)).next).toHaveBeenCalled();
+  });
+
+  test('администратор без политики может просматривать кассы, включение всех действий вручную даёт управление', async () => {
+    const { ALL_ACTIONS } = require('./services/finance-access-policy');
+    for (const [raw, cashboxesWrite] of [[undefined, false], [{ actions: ALL_ACTIONS }, true]]) {
+      const { res } = await run('GET', '/access', null, raw);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ actions: ALL_ACTIONS, cashboxesWrite }));
+    }
+  });
+
+  test('снятие права действует при следующем запросе открытой сессии', async () => {
+    const { next } = await run('GET', '/cashboxes', null, { actions: [], cashboxView: true }, 'specialist');
+    expect(next).toHaveBeenCalled();
+    const { res } = await run('GET', '/cashboxes', null, { actions: [], cashboxView: false }, 'specialist');
+    expect(res.status).toHaveBeenCalledWith(403);
+  });
+});

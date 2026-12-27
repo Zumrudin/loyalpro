@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' version '7.4.2' }
+
+android {
+    namespace 'ru.loyalpro.evotor'
+    compileSdk 33
+    defaultConfig {
+        applicationId 'ru.loyalpro.evotor.pilot'
+        minSdk 23
+        targetSdk 33
+        versionCode 4
+        versionName '0.4-dev'
+        // Local build identifier. Supply the APK draft UUID for an Evotor Market build.
+        manifestPlaceholders = [evotorAppUuid: providers.gradleProperty('evotorAppUuid').getOrElse('ab02189c-b0ef-44c8-8bc0-9a9ebb89a819')]
+    }
+}
+dependencies {
+    implementation 'com.github.evotor:integration-library:v0.6.43'
+}

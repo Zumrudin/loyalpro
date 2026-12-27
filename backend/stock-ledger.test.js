@@ -2,9 +2,11 @@
 jest.mock('./services/stock/store', () => ({
   goodByYcId: jest.fn(), ensureStorage: jest.fn(), clientIdByYc: jest.fn(),
   addIngestPending: jest.fn(), markMovementDeleted: jest.fn(), upsertMirrorDocument: jest.fn(),
-  upsertMovement: jest.fn(), insertMovement: jest.fn(),
+  upsertMovement: jest.fn(), insertMovement: jest.fn(), lockConsumableMirror: jest.fn(), removeIngestPending: jest.fn(),
 }));
 jest.mock('./db', () => ({ db: { query: jest.fn(), any: jest.fn(), one: jest.fn(), oneOrNone: jest.fn() } }));
+const mockIngestQuery = jest.fn();
+jest.mock('./services/stock/documents', () => ({ transaction: (salonId, fn) => fn(mockIngestQuery) }));
 const store = require('./services/stock/store');
 const ledger = require('./services/stock/ledger');
 const model = require('./services/stock/model');
@@ -16,6 +18,8 @@ const row = { yclients_txn_id: 101, document_id: 102, type_id: 2, good_id: 103,
   raw: { storage: { title: 'Склад теста' }, client: { id: 108, name: 'PRIVATE_NAME', phone: 'PRIVATE_PHONE' } } };
 beforeEach(() => {
   jest.clearAllMocks();
+  mockIngestQuery.mockImplementation(async (sql) => ({ rows: sql.includes('FROM goods_transactions') ?
+    [{ ...row, client_yc_id:108, storage_title:"Склад теста" }] : [] }));
   store.goodByYcId.mockResolvedValue({ id: 1, unit_equals: 500 });
   store.ensureStorage.mockResolvedValue({ id: 2 });
   store.clientIdByYc.mockResolvedValue(3);
@@ -23,25 +27,27 @@ beforeEach(() => {
 });
 test('зеркало: пересчёт, источник, ссылки и отсутствие PII во всех аргументах', async () => {
   await expect(ledger.ingestMirrored(7, row, { status: 'update', source: 'webhook' })).resolves.toEqual({ ingested: true });
-  expect(store.goodByYcId).toHaveBeenCalledWith(7, 103);
-  expect(store.clientIdByYc).toHaveBeenCalledWith(7, 108);
-  expect(store.upsertMirrorDocument).toHaveBeenCalledWith(7, expect.objectContaining({ kind: 'consumable', ycDocumentId: 102, storageId: 2, docDate: at, recordId: 105, masterStaffYcId: 107, clientId: 3, ycClientId: 108 }));
-  expect(store.upsertMovement).toHaveBeenCalledWith(7, expect.objectContaining({ documentId: 4, goodRowId: 1, storageId: 2, qtyBase: model.toBaseInfo({ kind: 'consumable', qty: 2, unitType: 2, unitEquals: 500, costPerUnit: 50, cost: 100 }).qtyBase, source: 'webhook', ycTxnId: 101, occurredAt: at, serviceYcId: 106 }));
+  expect(store.goodByYcId).toHaveBeenCalledWith(7, 103, mockIngestQuery);
+  expect(store.clientIdByYc).toHaveBeenCalledWith(7, 108, mockIngestQuery);
+  expect(store.upsertMirrorDocument).toHaveBeenCalledWith(7, expect.objectContaining({ kind: 'consumable', ycDocumentId: 102, storageId: 2, docDate: at, recordId: 105, masterStaffYcId: 107, clientId: 3, ycClientId: 108 }), mockIngestQuery);
+  expect(store.upsertMovement).toHaveBeenCalledWith(7, expect.objectContaining({ documentId: 4, goodRowId: 1, storageId: 2, qtyBase: model.toBaseInfo({ kind: 'consumable', qty: 2, unitType: 2, unitEquals: 500, costPerUnit: 50, cost: 100 }).qtyBase, source: 'webhook', ycTxnId: 101, occurredAt: at, serviceYcId: 106 }), mockIngestQuery);
   for (const fn of Object.values(store)) expect(JSON.stringify(fn.mock.calls)).not.toMatch(/PRIVATE_NAME|PRIVATE_PHONE/);
 });
 test('неизвестный товар откладывается, без движения', async () => {
   store.goodByYcId.mockResolvedValue(null);
   expect(await ledger.ingestMirrored(7, row, { status: 'update', source: 'backfill' })).toEqual({ pending: true });
-  expect(store.addIngestPending).toHaveBeenCalledWith(7, expect.objectContaining({ yclients_txn_id: 101 }));
+  expect(store.addIngestPending).toHaveBeenCalledWith(7, expect.objectContaining({ yclients_txn_id: 101 }), mockIngestQuery);
   expect(store.upsertMovement).not.toHaveBeenCalled();
   expect(JSON.stringify(store.addIngestPending.mock.calls)).not.toMatch(/PRIVATE_NAME|PRIVATE_PHONE/);
 });
-test('удаление не требует каталога и сохраняет дату', async () => {
+test('удаление неизвестной товарной строки не требует каталога и сохраняет дату', async () => {
+  mockIngestQuery.mockResolvedValueOnce({ rows: [{ yclients_txn_id:101, deleted_at:at }] });
   expect(await ledger.ingestMirrored(7, row, { status: 'delete', deletedAt: at })).toEqual({ deleted: true });
-  expect(store.markMovementDeleted).toHaveBeenCalledWith(7, 101, at);
+  expect(store.markMovementDeleted).toHaveBeenCalledWith(7, 101, at, mockIngestQuery);
   expect(store.goodByYcId).not.toHaveBeenCalled();
 });
 test('неизвестный вид пропускается', async () => {
+  mockIngestQuery.mockResolvedValueOnce({rows:[{...row,type_id:99}]});
   expect(await ledger.ingestMirrored(7, { ...row, type_id: 99 }, {})).toEqual({ skipped: 'type' });
 });
 test.each([['receipt', 10], ['writeoff', -10], ['sale', -10]])('%s: нормализованное количество и дата документа', async (kind, qtyBase) => {

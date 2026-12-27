@@ -10,6 +10,7 @@ jest.mock('./services/notifications', () => ({ handleRecordEvent: jest.fn() }));
 jest.mock('./services/care/enroll', () => ({ handleRecordEvent: jest.fn() }));
 jest.mock('./services/reminders/enroll', () => ({ handleRecordEvent: jest.fn(), handleAttribution: jest.fn() }));
 jest.mock('./services/client-upsert', () => ({ upsertClientFromYc: jest.fn() }));
+jest.mock('./services/yclients-client-identity', () => ({ currentClient: jest.fn() }));
 jest.mock('./services/agent/followup-queue', () => ({ closeByPhone: jest.fn() }));
 jest.mock('./services/agent-gate', () => ({ normalizePhoneKey: jest.fn() }));
 jest.mock('./services/webhook-security-status', () => ({ record: jest.fn() }));

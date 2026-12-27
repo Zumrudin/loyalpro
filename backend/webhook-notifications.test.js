@@ -15,6 +15,7 @@ jest.mock('./services/reminders/enroll', () => ({
   handleRecordEvent: jest.fn(async () => {}), handleAttribution: jest.fn(async () => {}),
 }));
 jest.mock('./services/client-upsert', () => ({ upsertClientFromYc: jest.fn() }));
+jest.mock('./services/yclients', () => ({ ycGet: jest.fn(async () => ({ id: 9, name: 'Synthetic' })) }));
 jest.mock('./services/agent/followup-queue', () => ({ closeByPhone: jest.fn(async () => 0) }));
 
 const { db } = require('./db');

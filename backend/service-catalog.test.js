@@ -32,6 +32,19 @@ test('listing is tenant scoped and journal excludes archived/unlinked services',
  for(const [,args]of db.any.mock.calls)expect(args).toEqual([4]);
  expect(db.any.mock.calls.find(([sql])=>sql.includes('JOIN salons'))[0]).toContain('c.yclients_company_id::text=s.yclients_company_id::text');
 });
+test('local journal includes only active tenant-local services alongside linked services',async()=>{
+ db.any.mockImplementation(async sql=>sql.includes('JOIN salons')?[
+  {id:1,active:true,linked:true,yclients_id:3,title:'Linked',staff:[{id:2}]},
+  {id:3,active:true,linked:false,yclients_id:null,title:'Local',staff:[{id:2}]},
+  {id:4,active:true,linked:false,yclients_id:18,title:'Other company'},
+  {id:5,active:false,linked:false,yclients_id:null,title:'Archived'},
+ ]:[]);
+ const result=await service.forJournal(4,{includeLocal:true});
+ expect(result.services).toMatchObject([
+  {id:1,yclientsId:3,title:'Linked'},
+  {id:3,recordServiceId:-3,yclientsId:0,title:'Local'},
+ ]);
+});
 test('resolve scopes IDs to tenant/company and fails on missing/archived mapping',async()=>{
  db.any.mockResolvedValue([]);await expect(service.resolve({id:3,yclients_company_id:30},[7])).rejects.toThrow();
  expect(db.any).toHaveBeenCalledWith(expect.stringContaining('salon_id=$1'),[3,[7],30]);

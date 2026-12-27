@@ -11,10 +11,11 @@ test('опкоды веб-протокола MAX (сверены с max-account-
   assert.equal(p.Op.AUTH_CHECK_PASSWORD, 115); assert.equal(p.Op.CONTACT_INFO_BY_PHONE, 46); assert.equal(p.Op.CHAT_HISTORY, 49);
 });
 
-test('webUserAgent: WEB-профиль с переданной версией, дефолт 26.5.5', () => {
+test('webUserAgent: WEB-профиль с переданной версией, актуальный дефолт', () => {
   const ua = p.webUserAgent('27.1.0');
   assert.equal(ua.deviceType, 'WEB'); assert.equal(ua.appVersion, '27.1.0'); assert.equal(ua.timezone, 'Europe/Moscow');
-  assert.equal(p.webUserAgent().appVersion, '26.5.5');
+  assert.equal(p.webUserAgent().appVersion, '26.11.11');
+  assert.equal(p.DEFAULT_WS_URL, 'wss://api.oneme.ru/websocket');
   assert.match(p.HEADER_USER_AGENT, /Chrome/);
 });
 

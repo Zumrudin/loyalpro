@@ -23,24 +23,29 @@
 <script src="js/core/ui-events.js"></script>
 <script src="js/core/dynamic-events.js?v=20261225-consumables"></script>
 <script src="js/core/utils.js?v=2026-11-13fav"></script>
-<script src="js/core/api.js?v=20261220-finance"></script>
+<script src="js/core/api.js?v=20261127-finance-sync"></script>
 <script src="js/core/theme.js?v=2026-11-08p"></script>
-<script src="js/core/auth.js?v=20261220-finance"></script>
-<script src="js/core/nav.js?v=20261220-access-rights"></script>
+<script src="js/core/auth.js?v=20261218-finance-grants"></script>
+<script src="js/core/nav.js?v=20261226-abonements"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=2026-11-16-sidebar"></script>
 <link rel="stylesheet" href="css/journal.css?v=20261225-material-picker">
 <link rel="stylesheet" href="css/base.css?v=20261201-mobile-journal">
 <link rel="stylesheet" href="css/features.css?v=2026-11-13p">
+<link rel="stylesheet" href="css/messaging-health.css?v=20261129">
 <link rel="stylesheet" href="css/ivory-brass.css?v=2026-11-08p">
 <link rel="stylesheet" href="css/sidebar.css?v=2026-11-16-sidebar">
 <link rel="stylesheet" href="css/sidebar-calendar.css?v=2026-11-16-sidebar">
+<link rel="stylesheet" href="css/staff-permissions.css?v=20261221">
+<link rel="stylesheet" href="css/abonements.css?v=20261226">
 <link rel="stylesheet" href="css/service-catalog.css?v=20261117-mila-prices">
 <link rel="stylesheet" href="css/finance.css?v=20261220-finance-nav">
 <link rel="stylesheet" href="css/finance-directory.css">
 <link rel="stylesheet" href="css/finance-reports.css">
 <link rel="stylesheet" href="css/finance-payment.css?v=20261127-finance-sync">
-<link rel="stylesheet" href="css/stock.css?v=20261220-finance">
+<link rel="stylesheet" href="css/stock.css?v=20261204-sidebar">
+<link rel="stylesheet" href="css/paper-folders.css?v=2026-11-25-primary">
+<link rel="stylesheet" href="css/economics-staff-filter.css?v=20261208-staff-filter">
 </head>
 <body>
 
@@ -123,8 +128,9 @@
       <div class="tn" data-p="dashboard" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Обзор</div>
       <div class="tn" data-p="workday" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
       <div class="tn" data-p="staff-dashboard" data-roles="specialist" tabindex="0" role="link" data-static-onclick="s10">Мои результаты</div>
-      <div class="tn" data-p="journal" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Журнал записи</div>
+      <div class="tn" data-p="journal" data-roles="owner,admin,specialist,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Журнал записи</div>
       <div class="tn" data-p="records" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Записи</div>
+      <div class="tn" data-p="abonements" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Абонементы</div>
       <div class="tn" data-p="clients" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Пациенты</div>
       <div class="tn" data-p="chat" data-roles="owner,admin,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Сообщения</div>
       <div class="tn" data-p="care" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Забота</div>
@@ -143,6 +149,19 @@
           <div class="tn" data-p="finance" data-finance-tab="payments" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Прием платежей</div>
           <div class="tn" data-p="finance" data-finance-tab="report" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Отчеты</div>
           <div class="tn" data-p="finance" data-finance-tab="settings" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
+        </div>
+      </div>
+      <div class="nav-grp stock-nav-group" data-grp="stock">
+        <button type="button" class="nav-grp-t" aria-expanded="false" aria-controls="stockNavDesktop" data-static-onclick="s11"><svg class="stock-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 5 3v6l-5 3-5-3V5z M7 5l5 3 5-3 M12 8v6 M7 11l-5 3v6l5 3 5-3v-6 M2 14l5 3 5-3 M7 17v6 M17 11l5 3v6l-5 3-5-3 M12 14l5 3 5-3 M17 17v6"/></svg><span class="sidebar-label">Склад</span></button>
+        <div class="nav-grp-b" id="stockNavDesktop">
+          <div class="tn" data-p="stock" data-stock-tab="storages" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Склады</div>
+          <div class="tn" data-p="stock" data-stock-tab="goods" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
+          <div class="tn" data-p="stock" data-stock-tab="tech-cards" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Технологические карты</div>
+          <div class="tn" data-p="stock" data-stock-tab="docs" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Складские операции</div>
+          <div class="tn" data-p="stock" data-stock-tab="inventory" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Инвентаризация</div>
+          <div class="tn" data-p="stock" data-stock-tab="labels" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Печать товарных ценников</div>
+          <div class="tn" data-p="stock" data-stock-tab="reports" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Отчеты</div>
+          <div class="tn" data-p="stock" data-stock-tab="settings" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
         </div>
       </div>
       <div class="nav-grp" data-grp="growth">
@@ -167,7 +186,6 @@
         <div class="nav-grp-b">
           <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Сотрудники</div>
           <div class="tn" data-p="service-catalog" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Услуги</div>
-          <div class="tn" data-p="stock" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
           <div class="tn" data-p="economics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Экономика</div>
           <div class="tn" data-p="agent-services" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Мила</div>
           <div class="tn" data-p="settings" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
@@ -195,14 +213,11 @@
     <button type="button" class="mobile-nav-item" data-mobile-nav="journal" aria-label="Журнал записи">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/><path d="M8 14h1m6 0h1m-8 4h1m6 0h1"/></svg><span>Журнал</span>
     </button>
-    <button type="button" class="mobile-nav-item" data-mobile-nav="schedule" aria-label="Управление графиком: изменения графика">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m6 4 2-1v6m-2 0h4"/></svg><span>График</span>
-    </button>
     <button type="button" class="mobile-nav-item" data-mobile-nav="clients" aria-label="Клиенты">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M6 21v-3a6 6 0 0 1 12 0v3M5 5a3 3 0 0 0 0 6m14-6a3 3 0 0 1 0 6M2 19v-2a4 4 0 0 1 3-4m17 6v-2a4 4 0 0 0-3-4"/></svg><span>Клиенты</span>
     </button>
-    <button type="button" class="mobile-nav-item" data-mobile-nav="notifications" aria-label="Автоуведомления">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg><span>Уведомления</span>
+    <button type="button" class="mobile-nav-item" data-mobile-nav="chat" aria-label="Сообщения">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H3l2.5-5A8.5 8.5 0 1 1 21 11.5Z"/></svg><span>Сообщения</span>
     </button>
     <button type="button" class="mobile-nav-item" id="mobileNavMore" data-mobile-nav="more" aria-label="Все разделы" aria-controls="mnavDrawer" aria-expanded="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg><span>Еще</span>
@@ -226,8 +241,9 @@
       <div class="tn" data-p="dashboard" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Обзор</div>
       <div class="tn" data-p="workday" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Рабочий день</div>
       <div class="tn" data-p="staff-dashboard" data-roles="specialist" tabindex="0" role="link" data-static-onclick="s10">Мои результаты</div>
-      <div class="tn" data-p="journal" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Журнал записи</div>
+      <div class="tn" data-p="journal" data-roles="owner,admin,specialist,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Журнал записи</div>
       <div class="tn" data-p="records" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Записи</div>
+      <div class="tn" data-p="abonements" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Абонементы</div>
       <div class="tn" data-p="clients" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Пациенты</div>
       <div class="tn" data-p="chat" data-roles="owner,admin,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">Сообщения</div>
       <div class="tn" data-p="care" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Забота</div>
@@ -246,6 +262,19 @@
           <div class="tn" data-p="finance" data-finance-tab="payments" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Прием платежей</div>
           <div class="tn" data-p="finance" data-finance-tab="report" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Отчеты</div>
           <div class="tn" data-p="finance" data-finance-tab="settings" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
+        </div>
+      </div>
+      <div class="nav-grp stock-nav-group" data-grp="stock">
+        <button type="button" class="nav-grp-t" aria-expanded="false" aria-controls="stockNavMobile" data-static-onclick="s11"><svg class="stock-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 5 3v6l-5 3-5-3V5z M7 5l5 3 5-3 M12 8v6 M7 11l-5 3v6l5 3 5-3v-6 M2 14l5 3 5-3 M7 17v6 M17 11l5 3v6l-5 3-5-3 M12 14l5 3 5-3 M17 17v6"/></svg><span class="sidebar-label">Склад</span></button>
+        <div class="nav-grp-b" id="stockNavMobile">
+          <div class="tn" data-p="stock" data-stock-tab="storages" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Склады</div>
+          <div class="tn" data-p="stock" data-stock-tab="goods" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
+          <div class="tn" data-p="stock" data-stock-tab="tech-cards" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Технологические карты</div>
+          <div class="tn" data-p="stock" data-stock-tab="docs" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Складские операции</div>
+          <div class="tn" data-p="stock" data-stock-tab="inventory" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Инвентаризация</div>
+          <div class="tn" data-p="stock" data-stock-tab="labels" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Печать товарных ценников</div>
+          <div class="tn" data-p="stock" data-stock-tab="reports" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Отчеты</div>
+          <div class="tn" data-p="stock" data-stock-tab="settings" data-roles="owner" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
         </div>
       </div>
       <div class="nav-grp" data-grp="growth">
@@ -270,7 +299,6 @@
         <div class="nav-grp-b">
           <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Сотрудники</div>
           <div class="tn" data-p="service-catalog" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Услуги</div>
-          <div class="tn" data-p="stock" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Товары</div>
           <div class="tn" data-p="economics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Экономика</div>
           <div class="tn" data-p="agent-services" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Мила</div>
           <div class="tn" data-p="settings" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Настройки</div>
@@ -422,7 +450,7 @@
         <div class="sc"><div class="sl">Отмены и неявки</div><div class="sv" id="wdLost">—</div><div class="sd">за сегодня</div></div>
       </div>
       <div class="g32 mb">
-        <div class="card"><div class="ct">Записи на сегодня <a href="#records" class="wd-link" data-static-onclick="s31">Все записи ›</a></div><div id="wdRecords"></div></div>
+        <div id="wdFolderSlot"></div>
         <div class="wd-col">
           <div class="card mb"><div class="ct">Ждут ответа человека <span class="wd-count" id="wdEscN">—</span></div><div id="wdDialogs"></div>
             <div class="wd-foot"><a href="#chat" class="wd-link" data-static-onclick="s32">Все сообщения ›</a></div></div>
@@ -489,6 +517,20 @@
       </div>
     </div>
 
+    <section class="page" id="page-abonements">
+      <nav class="ab-tabs" aria-label="Абонементы">
+        <button type="button" data-ab="passes">Выданные</button>
+        <button type="button" data-ab="catalog">Типы и группы</button>
+      </nav>
+      <p role="status" id="abStatus"></p><div id="abBody"></div>
+      <dialog id="abDialog" aria-labelledby="abDialogTitle">
+        <form id="abForm"><h2 id="abDialogTitle"></h2><div id="abFields"></div>
+          <p id="abError" role="alert"></p>
+          <div class="ab-tools"><button type="submit" class="btn btn-pri" id="abSave">Сохранить</button>
+            <button type="button" class="btn btn-sec" data-ab="close">Закрыть</button></div>
+        </form>
+      </dialog>
+    </section>
     <div class="page" id="page-service-catalog">
       <div class="svc-toolbar"><input type="search" placeholder="Найти услугу" aria-label="Поиск услуг" data-static-oninput="s48"><button class="btn btn-sec" data-static-onclick="s49">+ Категория</button><button class="btn btn-pri" data-static-onclick="s50">+ Услуга</button><button class="btn btn-sec" id="svcImport" data-static-onclick="s51">Импорт из YClients</button></div>
       <p class="svc-note">Собственный каталог LoyalPro. Повторный импорт добавляет новые позиции и сохраняет ваши изменения.</p><p id="svcStatus" class="svc-note" role="status"></p>
@@ -522,7 +564,7 @@
         <div class="jr-summary-wrap"><button class="btn btn-sec jr-summary-plus" id="jrSummaryPlus" type="button" disabled title="Новая запись" aria-label="Новая запись" data-static-onclick="s69">+</button><button class="btn btn-sec jr-summary-trigger" id="jrSummaryBtn" type="button" aria-controls="jrSummaryPopup" aria-expanded="false" data-static-onclick="s70"><span id="jrSummaryTotal">—</span> ₽ <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><div class="jr-toolbar-popup jr-summary-popup" id="jrSummaryPopup" hidden role="status" aria-label="Сводка за день"></div></div>
         <div id="jrMonth" class="jr-month" hidden></div>
       </div>
-      <div class="jr-toolbar-secondary"><button class="btn btn-sec" id="jrScheduleChanges" data-static-onclick="s71">Изменения графика</button><button class="btn btn-sec" id="jrDispatch" data-static-onclick="s72">Отправить в YClients</button><button class="btn btn-sec" id="jrReview" hidden data-static-onclick="s73">Сверить незавершённые операции</button></div>
+      <div class="jr-toolbar-secondary"><button class="btn btn-sec" id="jrScheduleChanges" data-static-onclick="s71">Изменения графика</button><button class="btn btn-sec" id="jrDispatch" data-static-onclick="s72">Отправить графики в YClients</button><button class="btn btn-sec" id="jrReview" hidden data-static-onclick="s73">Сверить незавершённые операции</button></div>
       <p id="jrState" class="jr-state" role="status" aria-live="polite"></p>
       <div id="jrStaffChips" class="jr-staff-chips" hidden role="group" aria-label="Специалист"></div>
       <div id="jrGrid" class="jr-scroll" aria-label="Расписание сотрудников"></div>
@@ -737,7 +779,7 @@
       <div class="stg-content">
         <div class="stg-section" id="stg-access-rights">
           <div class="stg-hdr">Права доступа</div>
-          <div class="card"><h2>Финансовые операции</h2><div id="settingsFinancePermissions"></div></div>
+          <div class="card"><h2>Сотрудники</h2><div id="settingsFinancePermissions"></div></div>
         </div>
         <div class="stg-section" id="stg-agent-model">
           <div class="stg-hdr">Модель Милы</div>
@@ -794,6 +836,74 @@
             <p id="msg-acc-error" style="color:#c33"></p>
             <button class="btn btn-sec" id="msg-acc-restart" style="display:none" data-static-onclick="s111">Запустить заново</button>
           </div>
+          <section id="msg-health" aria-labelledby="msg-health-title" hidden>
+            <div class="msg-health-header">
+              <div>
+                <h2 id="msg-health-title">Контроль связи</h2>
+                <p id="msg-health-mode"></p>
+              </div>
+              <div class="msg-health-actions">
+                <button class="btn btn-sec" type="button" id="msg-health-refresh">Обновить состояние</button>
+                <button class="btn btn-sec" type="button" id="msg-health-check" disabled>Проверить сейчас</button>
+              </div>
+            </div>
+            <p id="msg-health-feedback" role="status"></p>
+            <div id="msg-health-content" hidden>
+              <p id="msg-health-cycle"></p>
+              <label class="msg-health-pause" id="msg-health-pause" for="msg-health-pause-minutes" hidden>Срок паузы уведомлений
+                <select id="msg-health-pause-minutes">
+                  <option value="15">15 минут</option>
+                  <option value="30" selected>30 минут</option>
+                  <option value="60">1 час</option>
+                  <option value="120">2 часа</option>
+                  <option value="1440">24 часа</option>
+                </select>
+              </label>
+              <ul id="msg-health-states" class="msg-health-states" aria-label="Связь мессенджеров"></ul>
+              <form id="msg-health-settings" class="msg-health-settings" hidden>
+                <fieldset id="msg-health-config">
+                  <legend>Настройки мониторинга</legend>
+                  <div class="msg-health-options">
+                    <label><input name="channel" type="checkbox" value="tdlib"> Telegram</label>
+                    <label><input name="channel" type="checkbox" value="whatsapp"> WhatsApp</label>
+                    <label><input name="channel" type="checkbox" value="max"> MAX</label>
+                  </div>
+                  <div class="msg-health-fields">
+                    <label class="fl" for="msg-health-sender">Telegram-аккаунт Милы
+                      <select id="msg-health-sender" name="senderAccountId"></select>
+                    </label>
+                    <label class="fl" for="msg-health-group">ID служебной группы Telegram
+                      <input id="msg-health-group" name="groupId" type="text" inputmode="text" maxlength="17" autocomplete="off">
+                    </label>
+                    <label class="fl" id="msg-health-topic-field" for="msg-health-topic" hidden>ID темы, если в группе включены темы
+                      <input id="msg-health-topic" name="topicId" type="text" inputmode="numeric" maxlength="10" autocomplete="off">
+                    </label>
+                  </div>
+                  <p id="msg-health-binding"></p>
+                  <div class="msg-health-options" id="msg-health-backup-options" hidden>
+                    <label><input id="msg-health-backup" name="backupEnabled" type="checkbox"> Использовать резервного бота</label>
+                  </div>
+                  <div class="msg-health-options">
+                    <label><input id="msg-health-enabled" name="enabled" type="checkbox" aria-describedby="msg-health-enable-hint"> Включить мониторинг</label>
+                  </div>
+                  <p id="msg-health-enable-hint"></p>
+                  <div class="msg-health-actions">
+                    <button class="btn btn-pri" type="submit" id="msg-health-save">Сохранить настройки</button>
+                    <button class="btn btn-sec" type="button" id="msg-health-test" disabled>Отправить тест в группу</button>
+                    <button class="btn btn-sec" type="button" id="msg-health-test-backup" hidden disabled>Отправить тест резервным ботом</button>
+                  </div>
+                </fieldset>
+              </form>
+              <div class="msg-health-history">
+                <h3>Инциденты</h3>
+                <ul id="msg-health-incidents"></ul>
+                <h3>Уведомления</h3>
+                <p id="msg-health-delivered"></p>
+                <p id="msg-health-delivery-mode">Если Telegram Милы или общий шлюз недоступен, уведомления ожидают восстановления связи.</p>
+                <ul id="msg-health-deliveries"></ul>
+              </div>
+            </div>
+          </section>
         </div>
 
         <!-- ── Уровни и кэшбэк ── -->
@@ -2346,7 +2456,7 @@
       <header class="stock-page-head">
         <div>
           <div class="stock-breadcrumb">Склад</div>
-          <h1>Товары</h1>
+          <h1 id="stockSectionTitle">Товары</h1>
           <p id="stockCounters" aria-live="polite"></p>
         </div>
         <div class="stock-page-actions" id="stockCatalogTools">
@@ -2354,15 +2464,13 @@
           <button type="button" class="btn btn-pri" data-static-onclick="s275">+ Добавить товар</button>
         </div>
       </header>
-      <nav class="stock-tabs" aria-label="Разделы склада">
-        <button class="tab active" id="stockTabBtn-balances" data-static-onclick="s276">Остатки</button>
-        <button class="tab" id="stockTabBtn-goods" data-static-onclick="s277">Товары</button>
-        <button type="button" class="tab" id="stockTabBtn-docs" data-static-onclick="s278">Операции</button>
-        <button type="button" class="tab" id="stockTabBtn-suppliers" data-static-onclick="s279">Поставщики</button>
-        <button type="button" class="tab" id="stockTabBtn-tech-cards" data-static-onclick="s280">Техкарты</button>
-        <button type="button" class="tab" id="stockTabBtn-inventory" data-static-onclick="s281">Инвентаризация</button>
-        <button type="button" class="tab" id="stockTabBtn-turnover" data-static-onclick="s282">Оборотка</button>
-        <button type="button" class="tab" id="stockTabBtn-settings" data-static-onclick="s283">Настройки</button>
+      <nav id="stockRefsNav" class="stock-subnav" aria-label="Складские справочники" hidden>
+        <a href="#stock/storages">Склады</a>
+        <a href="#stock/suppliers">Поставщики и единицы измерения</a>
+      </nav>
+      <nav id="stockReportsNav" class="stock-subnav" aria-label="Складские отчеты" hidden>
+        <a href="#stock/reports">Оборотная ведомость</a>
+        <a href="#stock/balances">Остатки</a>
       </nav>
       <form id="stockFilters" class="stock-filters" data-static-onsubmit="s284">
         <label class="stock-search-field"><span>Поиск</span><input id="stockSearch" type="search" maxlength="100" placeholder="Поиск по названию товара, штрихкоду или артикулу"></label>
@@ -2381,7 +2489,7 @@
           </div>
         </details>
       </form>
-      <p id="stockStatus" role="status"></p><div id="stockTab-balances"></div><div id="stockTab-goods" hidden></div><div id="stockTab-docs" hidden></div><div id="stockTab-suppliers" hidden></div><div id="stockTab-tech-cards" hidden><div id="stockTechCards"></div></div><div id="stockTab-inventory" hidden></div><div id="stockTab-turnover" hidden></div><div id="stockTab-settings" hidden></div>
+      <p id="stockStatus" role="status"></p><div id="stockTab-balances"></div><div id="stockTab-goods" hidden></div><div id="stockTab-docs" hidden></div><div id="stockTab-suppliers" hidden></div><div id="stockTab-tech-cards" hidden><div id="stockTechCards"></div></div><div id="stockTab-inventory" hidden></div><div id="stockTab-turnover" hidden></div><div id="stockTab-settings" hidden></div><div id="stockTab-storages" hidden></div><div id="stockTab-labels" hidden></div>
     </div>
     <div class="page" id="page-economics">
       <div class="bc-head">
@@ -2412,7 +2520,32 @@
         <button class="tab" id="ecoTabBtn-equipment" data-static-onclick="s297">🔬 Аппараты</button>
         <button class="tab" id="ecoTabBtn-settings" data-static-onclick="s298">⚙️ Настройки</button>
       </div>
-      <div id="ecoTab-services"><p class="eco-kpi-sub">Справочник услуг, цены и специалисты — в <a href="#service-catalog">настройках услуг</a>. Здесь показаны расчёты по состоявшимся визитам за выбранный период.</p><div id="ecoSummary" class="eco-summary"></div><div id="ecoWarnings"></div><div id="ecoServices" class="empty">Загрузка…</div><div id="ecoDetail"></div></div>
+      <div id="ecoTab-services">
+        <p class="eco-kpi-sub">Справочник услуг, цены и специалисты — в <a href="#service-catalog">настройках услуг</a>. Здесь показаны расчёты по состоявшимся визитам за выбранный период.</p>
+        <div class="eco-staff-filter" id="ecoStaffFilter">
+          <span id="ecoStaffFilterLabel">Сотрудники</span>
+          <button type="button" class="btn btn-sm btn-sec" id="ecoStaffFilterButton" aria-labelledby="ecoStaffFilterLabel ecoStaffFilterButton" aria-controls="ecoStaffFilterPanel" aria-expanded="false" disabled>Все сотрудники</button>
+          <div class="card eco-staff-filter-panel" id="ecoStaffFilterPanel" hidden>
+            <label class="fl" for="ecoStaffSearch">Поиск по имени</label>
+            <input id="ecoStaffSearch" type="search" autocomplete="off">
+            <div class="eco-staff-options" id="ecoStaffOptions" role="group" aria-label="Сотрудники отчёта"></div>
+            <div class="eco-kpi-sub" id="ecoStaffFilterStatus" role="status"></div>
+            <div class="eco-actions">
+              <button type="button" class="btn btn-sm btn-pri" id="ecoStaffApply" disabled>Применить</button>
+              <button type="button" class="btn btn-sm btn-sec" id="ecoStaffReset">Сбросить</button>
+            </div>
+          </div>
+        </div>
+        <div id="ecoSummary" class="eco-summary"></div>
+        <section id="ecoSalonContext" class="card eco-salon-context" aria-label="По всему салону" hidden></section>
+        <div id="ecoWarnings"></div>
+        <details id="ecoStaffBreakdown" class="card eco-staff-breakdown" hidden>
+          <summary>По сотрудникам</summary>
+          <div id="ecoByStaff"></div>
+        </details>
+        <div id="ecoServices" class="empty">Загрузка…</div>
+        <div id="ecoDetail"></div>
+      </div>
       <div id="ecoTab-goods" style="display:none"><div id="ecoGoods" class="empty">Загрузка…</div></div>
       <div id="ecoTab-tech-cards" style="display:none"><div id="ecoTechCards" class="empty">Загрузка…</div></div>
       <div id="ecoTab-pay" style="display:none"><div id="ecoPay" class="empty">Загрузка…</div></div>
@@ -2454,7 +2587,7 @@
 </div><!-- /app -->
 
 <!-- HOME CARE FORM OVERLAY -->
-<div class="hc-form-ov" id="hcFormOv" data-static-onclick="s299">
+<div class="hc-form-ov" id="hcFormOv" role="dialog" aria-labelledby="hcFormTitle" data-static-onclick="s299">
   <div class="hc-form-box" id="hcFormBox">
     <!-- Шапка в стиле документа -->
     <div class="hc-form-header" id="hcFormHeader">
@@ -2468,7 +2601,7 @@
       <div class="hc-form-title-row" id="hcFormTitle">Домашний уход</div>
       <div class="hc-form-divider" id="hcFormDivider"></div>
     </div>
-    <button class="mc" data-static-onclick="s300" style="position:absolute;top:16px;right:16px">✕</button>
+    <button class="mc" data-static-onclick="s300" aria-label="Закрыть назначение" style="position:absolute;top:16px;right:16px">✕</button>
 
     <!-- Client selector -->
     <div class="hc-client-input-wrap">
@@ -2609,7 +2742,7 @@
 </div>
 
 <!-- CATALOG PICKER -->
-<div class="hc-picker-ov" id="hcPickerOv" data-static-onclick="s326">
+<div class="hc-picker-ov" id="hcPickerOv" role="dialog" aria-labelledby="hcPickerTitle" data-static-onclick="s326">
   <div class="hc-picker-box">
     <div class="hc-picker-hdr">
       <div id="hcPickerTitle" style="font-weight:700;font-size:14px;flex:1">Выберите</div>
@@ -2705,23 +2838,26 @@
 
 <script src="js/core/index-inline.js?v=2026-11-16-csp"></script>
 <script src="js/pages/staff.js?v=2026-06-11a"></script>
-<script src="js/pages/home-care.js?v=2026-11-13p"></script>
+<script src="js/pages/home-care.js?v=20261223-client-panel"></script>
 <script src="js/pages/segments.js"></script>
-<script src="js/pages/service-catalog.js?v=20261117-mila-prices"></script>
-<script src="js/pages/journal.js?v=20261201-mobile-journal"></script>
-<script src="js/pages/journal-toolbar.js?v=20261201-mobile-journal"></script>
-<script src="js/pages/journal-grid.js?v=20261201-mobile-journal"></script>
-<script src="js/pages/journal-staff-menu.js?v=2026-11-15-toolbar"></script>
-<script src="js/pages/journal-card.js?v=20261213-comment-cards"></script>
-<script src="js/pages/journal-forms.js?v=20261117-unified-services"></script>
-<script src="js/pages/journal-payment.js?v=20261220-finance"></script>
-<script src="js/pages/journal-dispatch.js?v=2026-11-14-staff-final"></script>
-<script src="js/pages/journal-stock.js?v=20261225-material-picker"></script>
+<script src="js/pages/abonements.js?v=20261226"></script>
+<script src="js/pages/service-catalog.js?v=20261118-collapsed"></script>
+<script src="js/pages/journal.js?v=20261225-create-time"></script>
+<script src="js/pages/journal-toolbar.js?v=20261223-personal-grants"></script>
+<script src="js/pages/journal-grid.js?v=20261223-personal-grants"></script>
+<script src="js/pages/journal-staff-menu.js?v=2026-11-24-journal-roles"></script>
+<script src="js/pages/journal-card.js?v=20261225-local-service"></script>
+<script src="js/pages/journal-prescriptions.js?v=20261223-client-panel"></script>
+<script src="vendor/libphonenumber-1.13.19.js"></script>
+<script src="js/pages/journal-forms.js?v=20261225-local-service"></script>
+<script src="js/pages/journal-payment.js?v=20261218-payment-defaults"></script>
+<script src="js/pages/journal-dispatch.js?v=local-visits"></script>
+<script src="js/pages/journal-stock.js?v=20261225-local-consumption"></script>
 <script src="js/pages/journal-visits.js?v=20261115-client-sections"></script>
-<script src="js/pages/journal-loyalty.js?v=20261115-client-sections"></script>
+<script src="js/pages/journal-loyalty.js?v=20261226-abonements"></script>
 <script src="js/pages/journal-chat.js?v=2026-11-17-private-attachments"></script>
 <script src="js/pages/records.js?v=2026-11-08p"></script>
-<script src="js/pages/settings.js?v=20261220-access-rights"></script>
+<script src="js/pages/settings.js?v=20261222-permissions-settings"></script>
 <script src="js/pages/portfolio.js"></script>
 <script src="js/pages/chat-dialog-sort.js?v=2026-07-31a"></script>
 <script src="js/pages/chat-wait-status.js?v=2026-08-12c"></script>
@@ -2730,11 +2866,13 @@
 <script src="js/pages/agent-settings.js?v=2026-09-20"></script>
 <script src="js/pages/agent-model.js?v=2026-09-27"></script>
 <script src="js/pages/messaging-accounts.js?v=2026-10-14"></script>
+<script src="js/pages/messaging-health.js?v=20261129-group-validation"></script>
 <script src="js/pages/patient-portfolio.js?v=2026-06-01e"></script>
 <script src="js/pages/staff-dashboard.js?v=2026-11-08p"></script>
-<script src="js/pages/users.js"></script>
+<script src="js/pages/staff-permissions.js?v=20261223-client-panel"></script>
+<script src="js/pages/users.js?v=20261221"></script>
 <script src="js/pages/clients.js?v=20261227-bonus"></script>
-<script src="js/pages/workday.js?v=2026-11-08p"></script>
+<script src="js/pages/workday.js?v=2026-11-25-primary"></script>
 <script src="js/pages/dashboard.js?v=2026-11-06f"></script>
 <script src="js/pages/dashboard-messengers.js?v=2026-10-04-verdicts1"></script>
 <script src="js/pages/dashboard-verdicts.js?v=2026-11-06c"></script>
@@ -2753,15 +2891,17 @@
 <dialog id="stockDocModal" class="stock-modal" aria-label="Операция склада"><form data-static-onsubmit="s356"><button type="button" data-static-onclick="s357">Закрыть</button><div id="stockDocBody"></div><p id="stockDocError" role="alert"></p><button id="stockDocSave" type="submit">Сохранить</button></form></dialog>
 <dialog id="stockSaleModal" class="stock-modal stock-sale-modal" aria-label="Продажа товара"><form class="stock-sale-form" data-static-onsubmit="s358"><button class="stock-sale-close" type="button" data-static-onclick="s359" aria-label="Закрыть">×</button><div id="stockSaleBody"></div><p id="stockSaleError" role="alert"></p><div id="stockSaleActions" class="stock-sale-actions"><button id="stockSaleSaveUnpaid" type="submit" data-sale-mode="unpaid">Сохранить без оплаты</button><button id="stockSaleSave" type="submit" data-sale-mode="paid">Сохранить и оплатить</button></div></form></dialog>
 <dialog id="stockRefModal" class="stock-modal" aria-label="Справочник"><form data-static-onsubmit="s360"><button type="button" data-static-onclick="s361">Закрыть</button><div id="stockRefBody"></div><p id="stockRefError" role="alert"></p><button type="submit" id="stockRefSave">Сохранить</button></form></dialog>
-<script src="js/pages/stock.js?v=2026-11-15-operations"></script>
+<script src="js/pages/stock.js?v=20261204-sidebar"></script>
 <script src="js/pages/stock-balances.js?v=2026-11-15-catalog"></script>
-<script src="js/pages/stock-docs.js?v=20261220-finance"></script>
-<script src="js/pages/stock-sale.js?v=20261220-finance"></script>
+<script src="js/pages/stock-docs.js?v=20261225-consumables"></script>
+<script src="js/pages/stock-sale.js?v=20261220-finance-sale"></script>
 <script src="js/pages/stock-inventory.js?v=2026-11-14-stock-final"></script>
-<script src="js/pages/stock-refs.js?v=2026-11-14-stock-final"></script>
-<script src="js/pages/economics-table.js?v=2026-10-19e"></script>
-<script src="js/pages/economics.js?v=20261117-unified-services"></script>
-<script src="js/pages/finance.js?v=20261220-finance-nav"></script>
+<script src="js/pages/stock-refs.js?v=20261204-sidebar"></script>
+<script src="js/pages/stock-labels.js?v=20261204-sidebar"></script>
+<div id="stockPrintArea" aria-hidden="true"></div>
+<script src="js/pages/economics-table.js?v=20261225-local-consumption"></script>
+<script src="js/pages/economics.js?v=20261225-local-consumption"></script>
+<script src="js/pages/finance.js?v=20261220-finance-sale"></script>
 <script src="js/pages/finance-directory.js"></script>
 <script src="js/pages/finance-reports.js"></script>
 <script src="js/pages/finance-exchange-ui.js"></script>

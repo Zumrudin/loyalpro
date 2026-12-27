@@ -10,6 +10,8 @@ const { db } = require('../db');
 const store = require('../services/economics/store');
 const report = require('../services/economics/report');
 const sync = require('../services/economics/sync');
+const abonements = require('../services/economics/abonements');
+const goodsPayroll = require('../services/economics/payroll-goods');
 const { FIXED_CATEGORIES } = require('../services/economics/fixed-categories');
 const { EQUIPMENT_SEED } = require('../services/economics/equipment-seed');
 const { equipmentMonthly } = require('../services/economics/allocation');
@@ -38,6 +40,16 @@ const optInt = (v) => {
 };
 function parsePeriodDays(from, to) { return Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1; }
 
+function parseStaffIds(value) {
+  if (value === undefined || value === '') return { value: [] };
+  if (typeof value !== 'string' || value.length > 2000) return { error: 'staff_ids — список id через запятую (до 100)' };
+  const parts = value.split(',');
+  if (parts.length > 100 || parts.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+    return { error: 'staff_ids — до 100 целых положительных id через запятую' };
+  }
+  return { value: [...new Set(parts.map(Number))].sort((a, b) => a - b) };
+}
+
 // Период — общий помощник с дашбордом (utils/period.js): from/to или
 // period=today|day|week|month|quarter|N. Мусор бросает PeriodError → 400.
 function resolvePeriod(req) { return resolvePeriodShared((req && req.query) || {}); }
@@ -49,34 +61,59 @@ function parseIdList(v, label) {
   if (ids.some(x => !x)) return { error: `${label} — целые положительные id` };
   return { value: [...new Set(ids)] };
 }
-// Схема оплаты (спека 2026-10-19-economics-pay-schemes-design.md §2): линии с процентом,
-// базой, коэффициентом ФОТ (null = из настроек салона), фиксом и целями.
+// Новые линии содержат тип позиции и режим оплаты. Старый формат принимается
+// для совместимости API и сохраняет расчёт с фиксом за визит.
 function parsePayScheme(b) {
   b = b || {};
-  const title = String(b.title || '').trim();
+  const title = typeof b.title === 'string' ? b.title.trim() : '';
   if (!title || title.length > 120) return { error: 'Название схемы — 1–120 символов' };
   if (!Array.isArray(b.lines) || !b.lines.length || b.lines.length > MAX_SCHEME_LINES) return { error: `Линии — список из 1–${MAX_SCHEME_LINES}` };
   const lines = [];
   for (const [i, l] of b.lines.entries()) {
     const n = i + 1;
     if (!l || typeof l !== 'object' || Array.isArray(l)) return { error: `Линия ${n}: объект` };
-    const percent = typeof l.percent === 'number' || typeof l.percent === 'string' ? Number(l.percent) : NaN;
+    const explicit = ['itemType', 'payType', 'fixedPerUnit', 'goods', 'goodsCategories'].some(key => Object.hasOwn(l, key));
+    if (explicit && !['service', 'goods'].includes(l.itemType)) return { error: `Линия ${n}: тип позиции service или goods` };
+    if (explicit && !['percent', 'fixed'].includes(l.payType)) return { error: `Линия ${n}: тип оплаты percent или fixed` };
+    const unitFixed = explicit && l.payType === 'fixed';
+    const percent = unitFixed && l.percent == null ? 0
+      : typeof l.percent === 'number' || typeof l.percent === 'string' ? Number(l.percent) : NaN;
     if (l.percent === '' || !Number.isFinite(percent) || percent < 0 || percent > 100) return { error: `Линия ${n}: процент 0–100` };
-    if (!PAY_BASES.includes(l.base)) return { error: `Линия ${n}: база gross или net_of_materials` };
+    const base = unitFixed && l.base == null ? 'gross' : l.base;
+    if (!PAY_BASES.includes(base)) return { error: `Линия ${n}: база gross или net_of_materials` };
+    if (l.itemType === 'goods' && base !== 'gross') return { error: `Линия ${n}: база для товаров — gross` };
     let mult = null;
     if (!(l.payrollMultiplier === undefined || l.payrollMultiplier === null || l.payrollMultiplier === '')) {
       mult = (typeof l.payrollMultiplier === 'number' || typeof l.payrollMultiplier === 'string') ? Number(l.payrollMultiplier) : NaN;
       if (!Number.isFinite(mult) || mult < 1 || mult > 3) return { error: `Линия ${n}: коэффициент ФОТ 1–3 (пусто — из настроек)` };
     }
-    const fixed = l.fixedPerVisit === undefined || l.fixedPerVisit === null || l.fixedPerVisit === '' ? 0 : Number(l.fixedPerVisit);
+    const fixed = l.fixedPerVisit == null || l.fixedPerVisit === '' ? 0
+      : typeof l.fixedPerVisit === 'number' || typeof l.fixedPerVisit === 'string' ? Number(l.fixedPerVisit) : NaN;
     if (!Number.isFinite(fixed) || fixed < 0 || fixed > 1e7) return { error: `Линия ${n}: фикс за визит ≥ 0` };
     const cats = parseIdList(l.categories, `Линия ${n}: категории`); if (cats.error) return cats;
     const svcs = parseIdList(l.services, `Линия ${n}: услуги`); if (svcs.error) return svcs;
-    lines.push({ percent, base: l.base, payroll_multiplier: mult, fixed_per_visit: fixed, categories: cats.value, services: svcs.value });
+    if (!explicit) {
+      lines.push({ percent, base, payroll_multiplier: mult, fixed_per_visit: fixed, categories: cats.value, services: svcs.value });
+      continue;
+    }
+    const fixedPerUnit = !unitFixed && (l.fixedPerUnit == null || l.fixedPerUnit === '') ? 0
+      : (typeof l.fixedPerUnit === 'number' || typeof l.fixedPerUnit === 'string') && l.fixedPerUnit !== '' ? Number(l.fixedPerUnit) : NaN;
+    if (!Number.isFinite(fixedPerUnit) || fixedPerUnit < 0 || fixedPerUnit > 1e7) return { error: `Линия ${n}: фикс за единицу ≥ 0` };
+    if (fixed > 0) return { error: `Линия ${n}: для новой линии укажите фикс за единицу` };
+    if ((unitFixed && percent > 0) || (!unitFixed && fixedPerUnit > 0)) return { error: `Линия ${n}: выберите процент или фикс` };
+    const goods = parseIdList(l.goods, `Линия ${n}: товары`); if (goods.error) return goods;
+    const goodsCats = parseIdList(l.goodsCategories, `Линия ${n}: категории товаров`); if (goodsCats.error) return goodsCats;
+    const isGoods = l.itemType === 'goods';
+    if (isGoods ? cats.value.length || svcs.value.length : goods.value.length || goodsCats.value.length) {
+      return { error: `Линия ${n}: услуги и товары задаются в разных линиях` };
+    }
+    const targets = isGoods ? { goods: goods.value, goods_categories: goodsCats.value } : { categories: cats.value, services: svcs.value };
+    lines.push({ item_type: l.itemType, pay_type: l.payType, percent, fixed_per_unit: fixedPerUnit, base, payroll_multiplier: mult, ...targets });
   }
   const conflicts = schemeLineConflicts(lines);
   if (conflicts.length) return { error: conflictText(conflicts[0]) };
-  return { value: { title, note: String(b.note || '').slice(0, 500), lines } };
+  const note = typeof b.note === 'string' ? b.note.slice(0, 500) : '';
+  return { value: { title, note, lines } };
 }
 function parsePayAssignment(b) {
   b = b || {};
@@ -126,11 +163,12 @@ function parseManualCard(b) {
   if (!raw.length || raw.length > 100) return { error: 'Нужна хотя бы одна позиция (не больше 100)' };
   const items = [];
   for (const [i, it] of raw.entries()) {
-    const gid = optInt(it && it.goodId);
+    const local = it?.goodRowId != null;
+    const gid = optInt(local ? it.goodRowId : it?.goodId);
     const amount = it && (typeof it.amount === 'number' || typeof it.amount === 'string') && it.amount !== '' ? Number(it.amount) : NaN;
-    if (!gid) return { error: `Позиция ${i + 1}: товар — целый id` };
+    if (!gid || (local && it.goodId != null)) return { error: `Позиция ${i + 1}: товар — целый id` };
     if (!Number.isFinite(amount) || amount <= 0 || amount > 1e7) return { error: `Позиция ${i + 1}: количество больше 0` };
-    items.push({ good_id: gid, amount, unit: it.unit ? String(it.unit).slice(0, 50) : null, price_at_sync: null, title: null });
+    items.push({ ...(local ? { good_row_id: gid } : { good_id: gid }), amount, unit: it.unit ? String(it.unit).slice(0, 50) : null, price_at_sync: null, title: null });
   }
   return { value: { title, items } };
 }
@@ -161,19 +199,22 @@ router.use(auth, requireRole('owner', 'admin'));
 // ── отчёт ──
 router.get('/services', async (req, res) => {
   const p = periodOr400(req, res); if (!p) return;
+  const staff = parseStaffIds(req.query.staff_ids); if (staff.error) return res.status(400).json({ error: staff.error });
   try {
     const salon = await salonOr404(req, res); if (!salon) return;
-    const r = await report.buildReport(salon, p.from, p.to);
-    res.json({ from: p.from, to: p.to, services: r.byService, byServiceStaff: r.byServiceStaff, summary: r.summary, settings: r.settings });
+    const r = await report.buildReport(salon, p.from, p.to, { staffIds: staff.value, includeStaffOptions: true });
+    res.json({ from: p.from, to: p.to, services: r.byService, byServiceStaff: r.byServiceStaff, summary: r.summary, settings: r.settings,
+      staffIds: staff.value, byStaff: r.byStaff, staffOptions: r.staffOptions, salonContext: r.salonContext });
   } catch (e) { fail(res, 'services')(e); }
 });
 router.get('/services/:serviceId(\\d+)', async (req, res) => {
   const p = periodOr400(req, res); if (!p) return;
+  const staff = parseStaffIds(req.query.staff_ids); if (staff.error) return res.status(400).json({ error: staff.error });
   try {
     const salon = await salonOr404(req, res); if (!salon) return;
-    const d = await report.serviceDetail(salon, idParam(req.params.serviceId), p.from, p.to);
+    const d = await report.serviceDetail(salon, idParam(req.params.serviceId), p.from, p.to, { staffIds: staff.value });
     if (!d) return res.status(404).json({ error: 'Услуга без визитов в периоде' });
-    res.json({ from: p.from, to: p.to, ...d });
+    res.json({ from: p.from, to: p.to, ...d, staffIds: staff.value });
   } catch (e) { fail(res, 'service detail')(e); }
 });
 router.get('/coverage', async (req, res) => {
@@ -206,7 +247,12 @@ router.put('/goods/:goodId(\\d+)/price', async (req, res) => {
 
 // ── техкарты (статические пути — до /:id) ──
 router.get('/tech-cards', async (req, res) => {
-  try { res.json({ cards: await store.listTechCards(req.user.salonId) }); } catch (e) { fail(res, 'tech-cards')(e); }
+  try {
+    const sid = req.user.salonId;
+    const cards = await store.listTechCards(sid);
+    const bindingServices = req.query?.catalog === '1' ? await store.listCardBindingServices(sid) : undefined;
+    res.json({ cards, bindingServices });
+  } catch (e) { fail(res, 'tech-cards')(e); }
 });
 // Под общей занятостью салона (sync.runExclusive): ручной импорт, ручной /sync и
 // ночной проход взаимно исключаются — двойной клик или клик ночью дают 409.
@@ -220,14 +266,23 @@ router.post('/tech-cards/sync', async (req, res) => {
     res.json(r);
   } catch (e) { if (e.code === 'BUSY') return res.status(409).json({ error: e.message }); fail(res, 'tech-cards sync')(e); }
 });
+async function localMaterialsExist(salonId, card) {
+  const ids = [...new Set(card.items.filter(it => it.good_row_id).map(it => it.good_row_id))];
+  if (!ids.length) return true;
+  const rows = await db.any('SELECT id FROM yclients_goods_catalog WHERE salon_id=$1 AND id=ANY($2::bigint[])', [salonId, ids]);
+  return rows.length === ids.length;
+}
 router.post('/tech-cards', async (req, res) => {
   const p = parseManualCard(req.body); if (p.error) return res.status(400).json({ error: p.error });
-  try { const id = await store.insertManualCard(req.user.salonId, p.value); report.invalidate(req.user.salonId); res.json({ id }); }
+  try {
+    if (!await localMaterialsExist(req.user.salonId, p.value)) return res.status(400).json({ error: 'Товар не найден на складе салона.' });
+    const id = await store.insertManualCard(req.user.salonId, p.value); report.invalidate(req.user.salonId); res.json({ id }); }
   catch (e) { fail(res, 'tech-card create')(e); }
 });
 router.put('/tech-cards/:id(\\d+)', async (req, res) => {
   const p = parseManualCard(req.body); if (p.error) return res.status(400).json({ error: p.error });
   try {
+    if (!await localMaterialsExist(req.user.salonId, p.value)) return res.status(400).json({ error: 'Товар не найден на складе салона.' });
     const ok = await store.updateManualCard(req.user.salonId, idParam(req.params.id), p.value);
     if (!ok) return res.status(404).json({ error: 'Норма не найдена или не ручная' });
     report.invalidate(req.user.salonId); res.json({ ok: true });
@@ -240,7 +295,7 @@ router.delete('/tech-cards/:id(\\d+)', async (req, res) => {
     report.invalidate(req.user.salonId); res.json({ ok: true });
   } catch (e) { fail(res, 'tech-card delete')(e); }
 });
-router.put('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
+router.put('/services/:serviceId(-?\\d+)/tech-card', async (req, res) => {
   const sid = req.user.salonId; const serviceYcId = idParam(req.params.serviceId);
   const b = req.body || {};
   const staff = optInt(b.staffYcId); if (Number.isNaN(staff)) return res.status(400).json({ error: 'staffYcId — целое' });
@@ -248,6 +303,9 @@ router.put('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
   const cardId = optInt(b.techCardId);
   if (!cardId) return res.status(400).json({ error: 'Нужен techCardId (снять привязку — DELETE)' });
   try {
+    if (!Number.isSafeInteger(serviceYcId) || !serviceYcId ||
+        (serviceYcId < 0 && !await store.localCardServiceExists(sid, -serviceYcId)))
+      return res.status(400).json({ error: 'Услуга не найдена в каталоге салона.' });
     if (!(await store.techCardExists(sid, cardId))) return res.status(400).json({ error: 'Техкарта не найдена' });
     await store.upsertServiceTechCard(sid, { serviceYcId, staffYcId: staff, techCardId: cardId, source: 'manual' });
     report.invalidate(sid); res.json({ ok: true });
@@ -255,7 +313,7 @@ router.put('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
 });
 // Снять РУЧНУЮ привязку (?staffYcId= — для сотрудника, без него — общую). removed=0 —
 // ручной привязки не было (выученные/найденные не снимаются: ночной проход вернул бы их).
-router.delete('/services/:serviceId(\\d+)/tech-card', async (req, res) => {
+router.delete('/services/:serviceId(-?\\d+)/tech-card', async (req, res) => {
   const sid = req.user.salonId; const serviceYcId = idParam(req.params.serviceId);
   const staff = optInt((req.query || {}).staffYcId); if (Number.isNaN(staff)) return res.status(400).json({ error: 'staffYcId — целое' });
   try {
@@ -278,13 +336,14 @@ router.post('/services/:serviceId(\\d+)/tech-card/lookup', async (req, res) => {
 router.get('/dictionaries', async (req, res) => {
   try {
     const salon = await salonOr404(req, res); if (!salon) return;
-    const [local, staff, recentServices] = await Promise.all([
+    const [local, staff, recentServices, goods] = await Promise.all([
       loadCatalog(salon.id), store.listDictionaryStaff(salon.id), store.listRecentServices(salon.id),
+      goodsPayroll.dictionaries(salon.id),
     ]);
     const d = buildDictionaries({ ...local, staff, recentServices });
     d.degraded = false;
     d.unlinked_services = local.unlinkedServices;
-    res.json(d);
+    res.json({ ...d, ...goods });
   } catch (e) { fail(res, 'dictionaries')(e); }
 });
 
@@ -379,6 +438,33 @@ router.get('/payroll-check', async (req, res) => {
   } catch (e) { fail(res, 'payroll-check')(e); }
 });
 
+// Reads YClients; writes only the local payroll evidence mirror. The same lock
+// as nightly economics prevents overlapping batches from consuming the quota.
+router.post('/payroll-sync', async (req, res) => {
+  const rawMonth = req.body && req.body.month;
+  const month = typeof rawMonth === 'string' && !rawMonth.startsWith('0000-') ? parseMonth(rawMonth) : null;
+  if (!month) return res.status(400).json({ error: 'month в формате YYYY-MM' });
+  const before = req.body.refreshBefore;
+  if (before !== undefined && (typeof before !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(before)
+    || !Number.isFinite(Date.parse(before)) || Date.parse(before)>Date.now())) {
+    return res.status(400).json({ error: 'Некорректная дата начала обновления' });
+  }
+  const refreshBefore = before || new Date().toISOString();
+  try {
+    const salon = await salonOr404(req, res); if (!salon) return;
+    const key = month.slice(0,7);
+    const { daysInMonth } = require('../services/economics/allocation');
+    const result = await sync.runExclusive(salon.id, () => abonements.syncPeriod(salon,
+      `${key}-01`, `${key}-${String(daysInMonth(key)).padStart(2,'0')}`, { limit: 20, refreshBefore }));
+    report.invalidate(salon.id);
+    res.json({ ...result, refreshBefore });
+  } catch (e) {
+    if (e.code === 'BUSY') return res.status(409).json({ error: 'Синхронизация уже идёт' });
+    // No upstream payload or request URL (may contain private identifiers).
+    res.status(502).json({ error: 'Не удалось обновить данные абонементов. Повторите позже.' });
+  }
+});
+
 // ── постоянные расходы и аппараты ──
 // Число: только number/string, пустая строка — не число (Number('') === 0 молча пропустил бы).
 const numOf = (v) => ((typeof v === 'number' || typeof v === 'string') && String(v).trim() !== '' ? Number(v) : NaN);
@@ -444,6 +530,7 @@ module.exports.parseSettings = parseSettings;
 module.exports.parsePriceBody = parsePriceBody;
 module.exports.parseManualCard = parseManualCard;
 module.exports.parsePeriodDays = parsePeriodDays;
+module.exports.parseStaffIds = parseStaffIds;
 module.exports.resolvePeriod = resolvePeriod;
 module.exports.parseFixedCost = parseFixedCost;
 module.exports.parseEquipment = parseEquipment;

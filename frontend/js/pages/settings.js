@@ -539,12 +539,52 @@ document.addEventListener('click', e => {
   if (modal && e.target === modal) closeStaffModal();
 });
 
+function finAccessFormValues(row, actions) {
+  const grants = row.policy?.actions ?? (row.role === 'admin' ? actions : []);
+  return {
+    actions: grants.filter(action => action !== 'accounts' || row.policy),
+    cashboxView: row.policy?.cashboxView ?? grants.includes('accounts'),
+    allAccounts: row.policy?.accounts == null,
+    accounts: row.policy?.accounts?.join(', ') || '',
+    days: row.policy?.historyDays || '',
+  };
+}
+
+function finAccessFormPayload(fields, grants, version) {
+  const accountIds = fields.accounts.value.trim();
+  const accounts = fields.allAccounts.checked ? null : accountIds ? accountIds.split(',').map(value => value.trim()) : [];
+  return { actions: grants, accounts, historyDays: fields.days.value || null, cashboxView: fields.cashboxView.checked, version };
+}
+
 async function finAccessSettings(host) {
   const panel = document.createElement('div');
   host.replaceChildren(panel);
   panel.textContent = 'Загрузка прав…';
   let data;
   try {
+    if (ME?.role !== 'owner') { panel.textContent = 'Нет доступа'; return; }
+    const status = await api('GET', '/api/staff-permissions/status');
+    if (!panel.isConnected) return;
+    if (status.enabled) {
+      const { users } = await api('GET', '/api/staff-permissions/catalog');
+      if (!panel.isConnected) return;
+      panel.replaceChildren();
+      for (const user of users) {
+        const row = document.createElement('p');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px';
+        const label = document.createElement('span');
+        label.textContent = user.name + ' · ' + (NAV_ROLE_LBL[user.role] || user.role);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sec btn-sm';
+        button.textContent = 'Настроить права';
+        button.onclick = () => openStaffPermissions(user.id);
+        row.append(label, button);
+        panel.append(row);
+      }
+      if (!users.length) panel.textContent = 'В филиале нет сотрудников, которым можно назначить права.';
+      return;
+    }
     data = await api('GET','/api/finance/permissions');
   } catch (error) {
     panel.textContent = error.message || 'Не удалось загрузить права';
@@ -552,23 +592,51 @@ async function finAccessSettings(host) {
   }
   if (!panel.isConnected || ME?.role !== 'owner') return;
   const {rows,actions} = data;
-  const labels = {view:'Просмотр',export:'Выгрузка','branch-opening':'Входящий остаток',manual:'Создание платежей',edit:'Изменение',cancel:'Отмена',transfer:'Переводы',accounts:'Кассы',directory:'Справочники',reports:'Отчёты',receipts:'Нефискальные чеки',refund:'Возвраты',import:'Импорт',kkm:'Операции ККМ'};
+  const labels = {view:'Просмотр',export:'Выгрузка','branch-opening':'Входящий остаток',manual:'Создание платежей',edit:'Изменение',cancel:'Отмена',transfer:'Переводы',accounts:'Управление кассами',directory:'Справочники',reports:'Отчёты',receipts:'Нефискальные чеки',refund:'Возвраты',import:'Импорт',kkm:'Операции ККМ'};
   panel.replaceChildren();
   for (const row of rows) {
     const form = document.createElement('form');
     form.innerHTML = '<h3></h3>' + actions.map(action => '<label><input type="checkbox" name="grant" value="'+finEsc(action)+'"> '+finEsc(labels[action]||action)+'</label> ').join('') +
-      '<p><label>Доступные кассы (ID через запятую, пусто — все) <input name="accounts"></label></p><label>Глубина истории в днях (пусто — вся) <input name="days" type="number" min="1" max="36500"></label> <button class="btn btn-sec">Сохранить</button>';
-    form.querySelector('h3').textContent = row.name + ' · ' + (NAV_ROLE_LBL[row.role] || row.role || '');
-    for (const el of form.querySelectorAll('[name=grant]')) el.checked = (row.policy?.actions || (row.role === 'admin' ? actions : [])).includes(el.value);
-    form.elements.accounts.value = row.policy?.accounts?.join(', ') || '';
-    form.elements.days.value = row.policy?.historyDays || '';
+      '<label><input type="checkbox" name="cashboxView"> Просмотр касс</label>' +
+      '<p><label><input type="checkbox" name="allAccounts"> Все кассы</label> <label>ID доступных касс через запятую (пусто — ни одной) <input name="accounts"></label></p>' +
+      '<label>Глубина истории в днях (пусто — вся) <input name="days" type="number" min="1" max="36500"></label> <button type="submit" class="btn btn-sec">Сохранить</button> <button type="button" class="btn btn-sec" name="reload" hidden>Обновить права сотрудника</button>';
+    const fields = form.elements;
+    const loadRow = latest => {
+      Object.assign(row, latest);
+      form.querySelector('h3').textContent = row.name + ' · ' + (NAV_ROLE_LBL[row.role] || row.role || '');
+      const values = finAccessFormValues(row, actions);
+      for (const el of form.querySelectorAll('[name=grant]')) el.checked = values.actions.includes(el.value);
+      fields.cashboxView.checked = values.cashboxView;
+      fields.allAccounts.checked = values.allAccounts;
+      fields.accounts.disabled = values.allAccounts;
+      fields.accounts.value = values.accounts;
+      fields.days.value = values.days;
+      fields.reload.hidden = true;
+    };
+    loadRow(row);
+    fields.allAccounts.onchange = () => { fields.accounts.disabled = fields.allAccounts.checked; };
+    fields.reload.onclick = async () => {
+      try {
+        const fresh = await api('GET','/api/finance/permissions');
+        const latest = fresh.rows.find(user => user.id === row.id);
+        if (latest) loadRow(latest);
+        else form.remove();
+      } catch (error) { notify(error.message,'err'); }
+    };
     form.onsubmit = async e => {
       e.preventDefault();
       const grants = [...form.querySelectorAll('[name=grant]:checked')].map(el=>el.value);
+      const save = form.querySelector('[type=submit]');
+      save.disabled = true;
       try {
-        await api('PUT','/api/finance/permissions/'+encodeURIComponent(row.id),{actions:grants,accounts:form.elements.accounts.value.trim()?form.elements.accounts.value.split(',').map(v=>v.trim()):null,historyDays:form.elements.days.value||null});
+        const result = await api('PUT','/api/finance/permissions/'+encodeURIComponent(row.id),
+          finAccessFormPayload(fields, grants, row.version));
+        row.version = result.version;
         notify('Права сохранены');
-      } catch(error){notify(error.message,'err');}
+      } catch(error){
+        if (error.status === 409) fields.reload.hidden = false;
+        notify(error.message,'err');
+      } finally { save.disabled = false; }
     };
     panel.append(form);
   }

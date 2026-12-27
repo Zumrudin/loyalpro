@@ -1,0 +1,51 @@
+{
+  "featureCommit": "2005dd1",
+  "release": "/srv/loyalpro/releases/primary-folders-20261125",
+  "previousRelease": "/srv/loyalpro/releases/mila-consent-20261125",
+  "backup": "/srv/loyalpro-backups/pre-primary-folders-20261125",
+  "runtimeFiles": [
+    {
+      "path": "backend/services/paper-folders.js",
+      "before": "0bf2a82dd81499e3965853323f0b531b98139a146ba3723ff5f470af32c53316",
+      "after": "76ebd72cd898a9fe3b381dc2f84463e8b96b1e3679a3a761afdf05456ba10dfa"
+    },
+    {
+      "path": "frontend/js/pages/workday.js",
+      "before": "9efbf8cfb5488d7d33e2bdd41827ca53f2772dd2dff2eed487d498f506693532",
+      "after": "09415b25a03308adf2489bcf43c0ffc62f1233ecb573d66ffb5448e3165a6b8a"
+    },
+    {
+      "path": "frontend/css/paper-folders.css",
+      "before": "5dc8d5b8eaf545ccc383f295a789d1268a9cb1d34b372d2a8c841e266ceb3da0",
+      "after": "843d71ca8f1deab217fb6c398fb80eff9da7e428d3648feb182a2cd7b19cd626"
+    },
+    {
+      "path": "frontend/index.html",
+      "before": "8beb2b57d94b4fa3f2c6759cb4b8ceb8bc82aedef4259f146205993c45055e56",
+      "after": "ff1fb21ecaa1f644261de7a92ccfdc7f78fc2b4c5c338547dc16ced650fbae3e"
+    }
+  ],
+  "https": {
+    "frontend/index.html": 200,
+    "frontend/js/pages/workday.js": 200,
+    "frontend/css/paper-folders.css": 200,
+    "/api/paper-folders/day?date=2026-11-26": 401,
+    "/api/clients": 401
+  },
+  "verification": {
+    "process": "online; cwd matches release",
+    "candidateJest": 28,
+    "isolatedCommitJest": 28,
+    "candidatePostgresFocused": 2,
+    "workspacePostgresFull": 34,
+    "browser": "production candidate: Puppeteer desktop/mobile with synthetic APIs passed",
+    "security": "Existing auth and salon_id scoping preserved; names escaped; read-only classification reuses primary(); no manual patient data mutations"
+  },
+  "notes": [
+    "First candidate route test attempt lacked a test JWT_SECRET; passed with an explicit synthetic test secret.",
+    "No migrations or configuration changes.",
+    "Live authenticated patient UI was not exercised; published assets verified byte-for-byte.",
+    "Commit isolated on fix/primary-folder-highlight based on existing paper-folders delivery; unrelated workspace edits excluded."
+  ],
+  "rollback": "After checking no newer release exists, atomically point /srv/loyalpro/current to previousRelease and run existing ecosystem startOrRestart --only loyalpro as loyalpro with PM2_HOME=/srv/loyalpro/.pm2. No database restore."
+}

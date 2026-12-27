@@ -289,7 +289,8 @@ async function browserCheck({ app, base, token, request, q }) {
       ME.role = 'admin';
       return loadStock();
     });
-    assert.equal(await page.$eval('#stockTabBtn-settings', (el) => el.hidden), true);
+    await page.evaluate(() => stockSwitchTab('settings', false));
+    assert.equal(await page.$eval('#stockTab-settings', el => el.textContent), 'Настройки доступны владельцу');
     assert.deepEqual(errors, []);
     console.log(
       'PASS browser/real API: all tabs, 2 themes/2 viewports, receipt, sale mismatch/success/cancel, inventory autosave/post, purchases, consumable posting and correction, admin settings hidden.',

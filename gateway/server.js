@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { EXT_BY_MIME, safeExt } = require('./lib/telegram-client');
 const { bearerOf, internalOk, chatpushError } = require('./lib/http-auth');
+const { ALERT_SEND_FAILED } = require('./lib/deliveries');
 const { createLogger } = require('./logger');
 const logger = createLogger('Server');
 
@@ -30,6 +31,50 @@ const DEFAULT_LOADERS = {
 
 const DEFAULT_UPLOAD_LIMIT = 50 * 1024 * 1024;
 const TMP_SAFETY_MS = 30 * 60 * 1000;     // страховка, если TDLib так и не подтвердил отправку
+const AUTH_STATES = new Set(['starting', 'wait_phone', 'wait_code', 'wait_password', 'wait_qr', 'ready', 'logged_out', 'error']);
+const CONNECTION_REASONS = { connected: null, connecting: 'connection_connecting', disconnected: 'connection_disconnected', unknown: 'connection_unknown' };
+const DESTINATION_REASONS = new Set(['group_forbidden', 'sender_unavailable', 'topic_required', 'topic_unavailable', 'destination_unknown']);
+
+function positiveInt(value) {
+  if (!['string', 'number'].includes(typeof value) || !/^[1-9]\d{0,9}$/.test(String(value))) return null;
+  const n = Number(value);
+  return n <= 2147483647 ? n : null;
+}
+
+function destinationOf(input) {
+  const rawChat = input?.chatId;
+  if (!['string', 'number'].includes(typeof rawChat) || !/^-[1-9]\d{0,15}$/.test(String(rawChat))) return null;
+  const chatId = Number(rawChat);
+  const topicId = input.topicId == null ? null : positiveInt(input.topicId);
+  if (!Number.isSafeInteger(chatId) || (input.topicId != null && topicId === null)) return null;
+  return { chatId, topicId };
+}
+
+function healthSnapshot(authState, connection, runtimePresent) {
+  const connectionState = Object.hasOwn(CONNECTION_REASONS, connection?.connectionState) ? connection.connectionState : 'unknown';
+  const reasonCode = !runtimePresent ? 'runtime_missing' : connection?.reasonCode === 'transport_stale' ? 'transport_stale' : CONNECTION_REASONS[connectionState];
+  const iso = ms => Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : null;
+  return {
+    runtimePresent, authState: AUTH_STATES.has(authState) ? authState : 'unknown', connectionState,
+    checkedAt: new Date().toISOString(), connectionChangedAt: iso(connection?.connectionChangedAt),
+    lastTransportAckAt: iso(connection?.lastTransportAckAt), reasonCode, source: runtimePresent ? 'runtime' : 'database',
+  };
+}
+
+async function verifyDestination(client, destination) {
+  const unknown = { verified: false, reasonCode: 'destination_unknown' };
+  let timer;
+  try {
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(unknown), 8000); });
+    const result = await Promise.race([client.verifyAlertDestination(destination.chatId, destination.topicId), timeout]);
+    if (result?.verified === true) return { verified: true };
+    return DESTINATION_REASONS.has(result?.reasonCode) ? { verified: false, reasonCode: result.reasonCode } : unknown;
+  } catch (_) {
+    return unknown;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Query-параметры Chatpush: dispatch_routing[] — массив; qs() бэкенда кодирует `k[]=v`.
 // Нет в query — берём из тела (длинный текст не влезает в строку запроса).
@@ -219,6 +264,102 @@ function createApp(deps = {}) {
       res.json({ authState: row.auth_state || 'logged_out', phone: row.phone, displayName: row.display_name, error: row.auth_error, qr: null, pairingCode: null });
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
+
+  function scopedInternal(req, res, next) {
+    const accountId = positiveInt(req.params.id);
+    const salonId = positiveInt(req.headers['x-gateway-salon-id']);
+    if (!accountId || !salonId) return res.status(400).json({ error: 'invalid_scope' });
+    req.gatewayScope = { accountId, salonId };
+    next();
+  }
+
+  function scopedRuntime({ accountId, salonId }) {
+    const client = d.registry.get(accountId);
+    return Number(client?.account?.salon_id) === salonId ? client : null;
+  }
+
+  app.get('/internal/accounts/:id/health', internalAuth, scopedInternal, async (req, res) => {
+    const scope = req.gatewayScope;
+    try {
+      const client = scopedRuntime(scope);
+      if (client) return res.json(healthSnapshot(client.authState, client.connectionHealth?.(), true));
+      const row = await d.repo.getActiveForSalon(scope.accountId, scope.salonId);
+      if (!row) return res.status(404).json({ error: 'account_not_found' });
+      res.json(healthSnapshot(row.auth_state, null, false));
+    } catch (_) {
+      res.status(503).json({ error: 'health_unavailable' });
+    }
+  });
+
+  async function alertSender(scope) {
+    const row = await d.repo.getActiveForSalon(scope.accountId, scope.salonId);
+    if (row?.channel !== 'tdlib') return null;
+    const client = scopedRuntime(scope);
+    return typeof client?.verifyAlertDestination === 'function' ? client : null;
+  }
+
+  app.get('/internal/accounts/:id/alert-destination', internalAuth, scopedInternal, async (req, res) => {
+    const destination = destinationOf(req.query);
+    if (!destination) return res.status(400).json({ error: 'invalid_destination' });
+    try {
+      const client = await alertSender(req.gatewayScope);
+      if (!client) return res.json({ verified: false, reasonCode: 'sender_unavailable' });
+      const result = await verifyDestination(client, destination);
+      if (scopedRuntime(req.gatewayScope) !== client) return res.json({ verified: false, reasonCode: 'sender_unavailable' });
+      res.json(result);
+    } catch (_) {
+      res.status(503).json({ error: 'destination_unknown' });
+    }
+  });
+
+  app.post('/internal/accounts/:id/alert-deliveries', internalAuth, scopedInternal, async (req, res) => {
+    const destination = destinationOf(req.body);
+    const text = req.body?.text;
+    if (!destination || typeof text !== 'string' || !text.trim() || text.length > 4096) {
+      return res.status(400).json({ error: 'invalid_destination' });
+    }
+    let client;
+    try {
+      client = await alertSender(req.gatewayScope);
+      if (!client) return res.status(503).json({ error: 'sender_unavailable' });
+      const verification = await verifyDestination(client, destination);
+      if (!verification.verified) {
+        if (['group_forbidden', 'topic_required', 'topic_unavailable'].includes(verification.reasonCode)) {
+          return res.status(422).json({ error: 'group_forbidden' });
+        }
+        return res.status(503).json({ error: 'sender_unavailable' });
+      }
+      if (scopedRuntime(req.gatewayScope) !== client) return res.status(503).json({ error: 'sender_unavailable' });
+    } catch (_) {
+      return res.status(503).json({ error: 'sender_unavailable' });
+    }
+    if (res.destroyed) return;
+    try {
+      const id = await client.sendText({ text, tdlibUserId: destination.chatId, topicId: destination.topicId, alert: true });
+      res.json({ deliveryId: `g${id}` });
+    } catch (e) {
+      if (e?.code === 'sender_unavailable') return res.status(503).json({ error: e.code });
+      if (e?.code === 'group_forbidden') return res.status(422).json({ error: e.code });
+      res.status(502).json({ error: 'uncertain' });
+    }
+  });
+
+  app.get('/internal/accounts/:id/alert-deliveries/:deliveryId', internalAuth, scopedInternal, async (req, res) => {
+    const id = d.deliveries.parseId(req.params.deliveryId);
+    if (!id) return res.status(404).json({ error: 'delivery_not_found' });
+    const { accountId, salonId } = req.gatewayScope;
+    try {
+      const row = await d.deliveries.getAlert(accountId, salonId, id);
+      if (!row) return res.status(404).json({ error: 'delivery_not_found' });
+      const status = row.status_id === 1 ? 'accepted'
+        : [2, 3, 4].includes(row.status_id) ? 'confirmed'
+          : row.status_id === 5 && row.error === ALERT_SEND_FAILED ? 'failed' : 'unknown';
+      res.json({ status });
+    } catch (_) {
+      res.status(503).json({ error: 'delivery_unknown' });
+    }
+  });
+
   app.post('/internal/accounts/:id/logout', internalAuth, async (req, res) => {
     const id = idOf(req); if (!id) return res.status(400).json({ error: 'bad id' });
     try { await d.registry.logout(id); res.json({ ok: true }); }

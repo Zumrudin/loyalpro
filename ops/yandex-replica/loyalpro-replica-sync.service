@@ -1,0 +1,9 @@
+[Unit]
+Description=Synchronize LoyalPro standby code, certificates and files
+After=network-online.target
+ConditionPathExists=!/etc/loyalpro-replica/ACTIVE
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/loyalpro-replica-sync
+UMask=0077
+TimeoutStartSec=600

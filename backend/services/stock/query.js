@@ -7,6 +7,7 @@ const MAX_PERIOD_DAYS = 731;
 const STATUSES = ['draft', 'posted', 'cancelled'];
 const PAYMENT_STATUSES = ['paid', 'partial', 'unpaid', 'pending', 'failed', 'cancelled', 'not_applicable', 'unknown'];
 const posInt = v => { if (typeof v !== 'string' || !/^\d{1,12}$/.test(v)) return null; const n = Number(v); return n > 0 ? n : null; };
+const signedId = v => typeof v === 'string' && /^-?\d{1,12}$/.test(v) ? Number(v) || null : null;
 const flag = v => v === '1';
 const shortText = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
 
@@ -44,7 +45,7 @@ function parseDocsQuery(q = {}) {
     status: STATUSES.includes(q.status) ? q.status : null,
     origin: ORIGINS.includes(q.origin) ? q.origin : null,
     from, to,
-    client: posInt(q.client), record: posInt(q.record), storage: posInt(q.storage),
+    client: posInt(q.client), record: signedId(q.record), storage: posInt(q.storage),
     page: posInt(q.page) || 1,
     limit: limit ? Math.min(limit, 200) : 50,
   };
@@ -73,7 +74,7 @@ function parseOperationsQuery(q = {}) {
     counterparty: shortText(q.counterparty, 200),
     clientSearch: shortText(q.client_search, 200),
     documentNumber: shortText(q.document_number, 100),
-    service: posInt(q.service),
+    service: signedId(q.service),
     paymentStatus: PAYMENT_STATUSES.includes(q.payment_status) ? q.payment_status : null,
     page: posInt(q.page) || 1,
     limit: limit ? Math.min(limit, 100) : 25,

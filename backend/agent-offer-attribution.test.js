@@ -115,6 +115,14 @@ describe('checkOfferAttribution', () => {
     expect(oa.checkOfferAttribution('В среду у Татьяны 10:00.', { nowMs: NOW })).toEqual([]);
     expect(oa.checkOfferAttribution('В среду у Татьяны 10:00.', { evidence: evidence() })).toEqual([]);
   });
+
+  test.each(['свободного времени нет', 'свободных окошек нет', 'свободных окон нет'])
+  ('«%s» у выбранного мастера не отменяет реальную альтернативу', unavailable => {
+    expect(oa.checkOfferAttribution(
+      `В понедельник, 21 сентября, у Татьяны после обеда ${unavailable}. У Юлии есть окошко в 10:00.`,
+      opts(),
+    )).toEqual([]);
+  });
 });
 
 test('склонение короткого имени: «к Юлии» переключает контекст мастера', () => {

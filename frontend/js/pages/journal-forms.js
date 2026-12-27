@@ -53,37 +53,110 @@ function jrClose(force) {
   journal.scheduleForm = null;
   jrEl('jrModal').close();
 }
+function jrCountryOptions() {
+  const names = new Intl.DisplayNames(['ru'], { type: 'region' });
+  return libphonenumber.getCountries().sort((a,b) => names.of(a).localeCompare(names.of(b), 'ru'))
+    .map(country => `<option value="${country}" ${country === 'RU' ? 'selected' : ''}>+${libphonenumber.getCountryCallingCode(country)} · ${names.of(country)}</option>`).join('');
+}
+function jrManualPhone() {
+  const value = jrEl('jrPhone').value.trim();
+  const country = jrEl('jrCountry').value;
+  if (!country || !/^[+\d ()-]+$/.test(value)) return '';
+  const phone = libphonenumber.parsePhoneNumberFromString(value, {defaultCountry: country, extract: false});
+  return phone?.country === country && phone.isValid() ? phone.number : '';
+}
+function jrValidateManualPhone() {
+  const input = jrEl('jrPhone');
+  const error = input.value && !input.readOnly && !jrManualPhone() ? 'Проверьте номер для выбранной страны.' : '';
+  input.setCustomValidity(error);
+  jrEl('jrPhoneHint').textContent = error;
+}
+async function jrCheckBookingPhone() {
+  const input = jrEl('jrPhone');
+  const box = jrEl('jrPhoneMatches');
+  const hint = jrEl('jrPhoneHint');
+  const ticket = journal.phoneRequest = (journal.phoneRequest || 0) + 1;
+  const modal = journal.modalRequest;
+  box.textContent = '';
+  jrValidateManualPhone();
+  const phone = !input.readOnly && jrManualPhone();
+  if (!phone || !jrCanSearchClients()) return;
+  const message = text => { input.setCustomValidity(text); hint.textContent = text; };
+  const current = () => ticket === journal.phoneRequest && modal === journal.modalRequest && !input.readOnly;
+  message('Проверяем телефон…');
+  try {
+    const { clients } = await jrApi('clients/phone-match', {phone});
+    if (!current()) return;
+    message(clients.length ? 'Этот телефон уже есть в базе. Выберите карточку клиента.' : '');
+    for (const client of clients) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'jr-client-result';
+      button.textContent = [client.name || 'Без имени', client.phone].filter(Boolean).join(' · ');
+      button.onclick = () => jrSelectClient(client);
+      box.append(button);
+    }
+  } catch {
+    if (!current()) return;
+    message('Не удалось проверить телефон.');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Повторить проверку';
+    retry.onclick = jrCheckBookingPhone;
+    box.append(retry);
+  }
+}
 function jrCreateClientPanel() {
-  return `<aside class="jr-booking-client jr-booking-panel jr-create-client"><div class="jr-fields">
-    <label>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label>
+  return `<aside id="jrCreateLookupPanel" class="jr-booking-client jr-booking-panel jr-create-client"><div class="jr-fields">
+    <div id="jrClientLookup" class="jr-client-lookup" ${jrCanSearchClients() ? '' : 'hidden'}><label>Найти клиента<input id="jrClientSearch" type="search" placeholder="Имя или телефон" autocomplete="off"></label>
+      <div id="jrLookupPopup" class="jr-lookup-popup" hidden><strong id="jrClientsTitle">Последние клиенты</strong><div id="jrClientResults" aria-live="polite"></div></div></div>
     <button type="button" class="btn btn-sec" id="jrClearClient" hidden>Другой / новый клиент</button>
     <label>Фамилия<input id="jrSurname" maxlength="60" autocomplete="off" placeholder="Фамилия"></label>
     <label>Имя<input id="jrName" required maxlength="120" autocomplete="off" placeholder="Имя"></label>
     <label>Отчество<input id="jrPatronymic" maxlength="60" autocomplete="off" placeholder="Отчество"></label>
-    <label>Телефон<input id="jrPhone" required type="tel" maxlength="24" autocomplete="off" placeholder="+7 …"></label>
-    <label>Email<input id="jrEmail" type="email" readonly placeholder="Из карточки выбранного клиента"><small>Редактирование — в разделе «Клиенты»</small></label>
+    <div id="jrCreatePhoneField"><label for="jrPhone">Телефон</label><div class="jr-phone-row"><select id="jrCountry" aria-label="Страна и телефонный код">${jrCountryOptions()}</select><input id="jrPhone" required type="tel" maxlength="24" autocomplete="off" aria-describedby="jrPhoneHint" placeholder="Номер без кода страны"></div><small id="jrPhoneHint" class="jr-hint" aria-live="polite"></small><div id="jrPhoneMatches"></div></div>
+    <label id="jrCreateEmailField">Email<input id="jrEmail" type="email" readonly placeholder="Из карточки выбранного клиента"><small>Редактирование — в разделе «Клиенты»</small></label>
     </div><label class="jr-other-visitor"><input type="checkbox" disabled> Записывает другого посетителя <small>Скоро</small></label>
-    <label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>
-    <div id="jrClientSummary" class="jr-hint"></div><h4 id="jrClientsTitle">Последние клиенты</h4><div id="jrClientResults" aria-live="polite"></div></aside>`;
+
+    <div id="jrClientSummary" class="jr-hint"></div>
+    ${jrCanSearchClients() ? '<section aria-labelledby="jrPreviousTitle"><h3 id="jrPreviousTitle">Предыдущие клиенты</h3><div id="jrPreviousClients" aria-live="polite">Загрузка…</div></section>' : ''}</aside><div id="jrDraftClientCard" hidden></div>`;
+}
+function jrRenderClientChoices(container, clients, onPick, emptyText) {
+  container.innerHTML = clients.length ? clients.map((c,i) => `<button type="button" class="jr-client-result" data-client-index="${i}"><span>${jrEscape(c.name || 'Без имени')}</span><small>${jrEscape(c.phone || 'Нет телефона')}</small></button>`).join('') : '<p class="jr-hint">' + emptyText + '</p>';
+  container.querySelectorAll('[data-client-index]').forEach(button => { button.onclick = () => onPick(clients[Number(button.dataset.clientIndex)]); });
+}
+async function jrLoadPreviousClients() {
+  const container = jrEl('jrPreviousClients');
+  if (!container || !jrCanSearchClients() || !jrCanEditJournal()) return;
+  try {
+    const { clients } = await jrApi('clients/previous');
+    jrRenderClientChoices(container, clients.slice(0, 5), jrSelectClient, 'Сегодня ещё не создавали, не изменяли и не оплачивали записи.');
+  } catch (_) {
+    container.textContent = 'Не удалось загрузить предыдущих клиентов.';
+  }
 }
 async function jrLoadClients(query = '', onPick = jrSelectClient) {
+  if (!jrCanEditJournal()) return false;
+  if (!jrCanSearchClients()) {
+    jrEl('jrClientResults').innerHTML = '<p class="jr-hint">Введите данные клиента вручную.</p>';
+    return;
+  }
   const modal = journal.modalRequest;
   const request = journal.clientRequest = (journal.clientRequest || 0) + 1;
   jrEl('jrClientResults').textContent = 'Загрузка…';
   try {
-    const response = await fetch('/api/clients?' + new URLSearchParams({search:query,limit:'6',sort:'last_visit_at',sort_dir:'desc'}), {headers:{Authorization:'Bearer ' + TOKEN},cache:'no-store'});
-    if (!response.ok) throw new Error('Клиенты недоступны');
-    const result = await response.json();
+    const result = await jrApi('clients/search?' + new URLSearchParams({search: query}));
     if (modal !== journal.modalRequest || request !== journal.clientRequest) return;
     journal.clientResults = result.clients || [];
     jrEl('jrClientsTitle').textContent = query ? 'Найденные клиенты' : 'Последние клиенты';
-    jrEl('jrClientResults').innerHTML = journal.clientResults.length ? journal.clientResults.map((c,i) => `<button type="button" class="jr-client-result" data-client-index="${i}"><span>${jrEscape(c.name || 'Без имени')}</span><small>${jrEscape(c.phone || 'Нет телефона')}</small></button>`).join('') : '<p class="jr-hint">Клиенты не найдены. Заполните данные нового клиента.</p>';
-    jrEl('jrClientResults').querySelectorAll('[data-client-index]').forEach(button => { button.onclick = () => onPick(journal.clientResults[Number(button.dataset.clientIndex)]); });
+    jrRenderClientChoices(jrEl('jrClientResults'), journal.clientResults, onPick, 'Клиенты не найдены. Заполните данные нового клиента.');
   } catch (_) {
     if (modal === journal.modalRequest && request === journal.clientRequest) jrEl('jrClientResults').textContent = 'Не удалось загрузить клиентов. Повторите поиск.';
   }
 }
 function jrSelectClient(client) {
+  journal.phoneRequest = (journal.phoneRequest || 0) + 1;
+  jrEl('jrPhoneMatches').textContent = '';
   journal.selectedClient = client || null;
   // Local names may already contain the full name. Preserve that exact value
   // when submitting: POST /records can rename the upstream client by phone.
@@ -93,10 +166,49 @@ function jrSelectClient(client) {
   jrEl('jrName').value = split ? parts[1] : client?.name || '';
   jrEl('jrPatronymic').value = split ? parts[2] : '';
   jrEl('jrPhone').value = client?.phone || '';
+  jrEl('jrCountry').hidden = !!client?.phone;
+  jrEl('jrCountry').value = 'RU';
+  jrEl('jrLookupPopup').hidden = true;
+  jrEl('jrClientSearch').value = '';
   jrEl('jrEmail').value = client?.email || '';
   ['jrSurname','jrName','jrPatronymic','jrPhone'].forEach(id => { jrEl(id).readOnly = !!client; });
   jrEl('jrPhone').readOnly = !!client?.phone;
+  jrValidateManualPhone();
   jrEl('jrClearClient').hidden = !client;
+  const card = jrEl('jrDraftClientCard');
+  const lookup = jrEl('jrCreateLookupPanel');
+  const phoneField = jrEl('jrCreatePhoneField');
+  if (phoneField.parentElement && !lookup.contains(phoneField)) jrEl('jrCreateEmailField').before(phoneField);
+  const showCard = !!client?.id;
+  lookup.hidden = showCard;
+  card.hidden = !showCard;
+  card.innerHTML = '';
+  journal.clientSummary = null;
+  jrChatStop();
+  journal.chat = null;
+  if (showCard && card.querySelector) {
+    const record = { clientName: client.name, clientPhone: client.phone, localClientId: client.id, ycClientId: client.yclients_client_id };
+    card.innerHTML = jrClientPanel(record, false, true, true);
+    if (!client.phone) card.querySelector('#jrClientPane').prepend(phoneField);
+    jrBindCopyPhone();
+    jrBindClientPanel(record);
+    jrBindMobileRecord(record);
+    jrLoadClientSummary(record);
+    const editor = cBindProfileEditor(card.querySelector('#jrClientPane'), client, {
+      name:jrAppointmentAllows('editClientName'), phone:['admin','owner'].includes(jrRole()) && jrAppointmentAllows('editClientPhone')
+    }, () => {
+      if (journal.section) jrSectionClose(true);
+      jrSelectClient(client);
+    });
+    for (const id of ['jrClientLink','jrClientIcon']) {
+      if (editor && jrEl(id)) jrEl(id).onclick = () => { editor.open = true; editor.querySelector('input').focus(); };
+    }
+    jrEl('jrDraftChangeClient').onclick = () => {
+      if (journal.section) jrSectionClose(true);
+      jrSelectClient(null);
+      jrEl('jrClientSearch').focus();
+    };
+  }
   const hasStats = client && (client.visits_count !== undefined || client.bonus_balance !== undefined);
   jrEl('jrClientSummary').textContent = hasStats ? `Визитов: ${Number(client.visits_count) || 0} · Бонусы: ${Number(client.bonus_balance) || 0}. Данные из карточки LoyalPro.` : '';
 }
@@ -127,7 +239,7 @@ function jrLineEditors(choices, selected) {
   }
   jrEl('jrServiceSelection').innerHTML = rows.map(s => {
     const line=journal.lines[s.id], calc=jrLineCalculation(line);
-    return `<section class="jr-line-editor"><div class="jr-line-heading"><strong>${jrEscape(s.title)}</strong><button type="button" data-remove-service="${s.id}" aria-label="Удалить услугу">×</button></div><div class="jr-line-fields"><label>Кол-во<input type="number" min="1" max="100" step="1" required data-line="${s.id}" data-field="quantity" value="${line.quantity}"></label><label>Цена, ₽<input type="number" min="0" max="1000000000" step="0.01" required data-line="${s.id}" data-field="unitPrice" value="${jrEscape(line.unitPrice)}"></label><label>Скидка, %<input type="number" min="0" max="100" step="0.01" required data-line="${s.id}" data-field="discount" value="${line.mode==='total' ? calc?.discount ?? 0 : line.discount}"></label><label>Итого, ₽<input type="number" min="0" step="0.01" required data-line="${s.id}" data-field="total" value="${calc?.total ?? ''}"></label></div>${calc ? '' : '<p class="jr-hint">Проверьте цену, количество и скидку.</p>'}</section>`;
+    return `<section class="jr-line-editor"><div class="jr-line-heading"><strong>${jrEscape(s.title)}</strong><button type="button" data-remove-service="${s.id}" aria-label="Удалить услугу">×</button></div><div class="jr-line-fields"><label>Кол-во<input type="number" min="1" max="100" step="1" required data-line="${s.id}" data-field="quantity" value="${line.quantity}"></label><label>Цена, ₽<input type="number" min="0" max="1000000000" step="0.01" required data-line="${s.id}" data-field="unitPrice"${jrLineEditable('unitPrice') ? '' : ' disabled'} value="${jrEscape(line.unitPrice)}"></label><label>Скидка, %<input type="number" min="0" max="100" step="0.01" required data-line="${s.id}" data-field="discount"${jrLineEditable('discount') ? '' : ' disabled'} value="${line.mode==='total' ? calc?.discount ?? 0 : line.discount}"></label><label>Итого, ₽<input type="number" min="0" step="0.01" required data-line="${s.id}" data-field="total"${jrLineEditable('total') ? '' : ' disabled'} value="${calc?.total ?? ''}"></label></div>${calc ? '' : '<p class="jr-hint">Проверьте цену, количество и скидку.</p>'}</section>`;
   }).join('');
   jrEl('jrServiceSelection').querySelectorAll('[data-line]').forEach(input => {input.onchange=()=>{
     const line=journal.lines[input.dataset.line],field=input.dataset.field;
@@ -202,11 +314,59 @@ function jrRenderServiceChoices() {
   }; });
 }
 function jrUpdateEndTime() {
-  jrEl('jrDuration').value = journal.duration ? journal.duration + ' мин' : 'По выбранным услугам';
   const time = jrEl('jrTime').value;
-  jrEl('jrEndTime').value = time && journal.duration ? jrTimeLabel(jrMinutes(time) + journal.duration) : '—';
+  const end = jrEl('jrEndTime'), length = jrEl('jrDuration');
+  if (journal.draft?.action !== 'create') {
+    length.value = journal.duration ? journal.duration + ' мин' : 'По выбранным услугам';
+    end.value = time && journal.duration ? jrTimeLabel(jrMinutes(time) + journal.duration) : '—';
+    return;
+  }
+  const automatic = journal.duration;
+  const start = time ? jrMinutes(time) : 0;
+  if (start + journal.draft.duration_minutes > 1440) delete journal.draft.duration_minutes;
+  const minutes = journal.draft.duration_minutes ?? automatic;
+  const lengths = Array.from({ length: 144 }, (_, i) => (i + 1) * 5);
+  if (automatic && !lengths.includes(automatic)) lengths.push(automatic);
+  const choices = lengths.filter(n => n + start <= 1440).sort((a,b) => a - b);
+  length.innerHTML = automatic ? choices.map(n => {
+    const hours = Math.floor(n / 60), mins = n % 60;
+    const label = [hours && hours + ' ч', mins && mins + ' мин'].filter(Boolean).join(' ');
+    return `<option value="${n}">${label}</option>`;
+  }).join('') : '<option value="">По выбранным услугам</option>';
+  end.innerHTML = time && automatic ? choices.map(n => {
+    const label = jrTimeLabel(start + n);
+    return `<option value="${label}">${label}</option>`;
+  }).join('') : '<option value="">—</option>';
+  length.disabled = !automatic;
+  end.disabled = !time || !automatic;
+  if (minutes) {
+    length.value = String(minutes);
+    if (time) end.value = jrTimeLabel(start + minutes);
+  }
 }
+function jrChangeCreateDuration(minutes) {
+  const prior = journal.draft.duration_minutes;
+  if (minutes === journal.duration) delete journal.draft.duration_minutes;
+  else journal.draft.duration_minutes = minutes;
+  jrUpdateEndTime();
+  if (minutes < journal.duration || prior < journal.duration) {
+    journal.preferredTime = jrEl('jrTime').value || journal.preferredTime;
+    return jrFindSlots();
+  }
+}
+function jrMoveServices(record, lines) {
+  if (!lines) return jrServicesPanel(record);
+  const services = lines.map(line => {
+    const saved = record.services.find(s => Number(s.id) === Number(line.serviceId));
+    const title = saved?.title || journal.data.services.find(s => jrRecordServiceKey(s) === Number(line.serviceId))?.title;
+    return { ...saved, id: line.serviceId, title, quantity: line.quantity, unitPrice: line.unitPrice,
+      cost: jrLineCalculation(line)?.total };
+  });
+  return jrServicesPanel({ ...record, services });
+}
+
 function jrForm(record, preset = {}) {
+  if (!jrCanEditJournal() || !record && !jrAppointmentAllows('editComposition')) return false;
   if (!journal.data) return;
   journal.modalRequest++; journal.slotRequest++;
   journal.slots = []; journal.duration = null; journal.selectedClient = null; journal.lines = {}; journal.payAfterCreate = null;
@@ -214,11 +374,29 @@ function jrForm(record, preset = {}) {
   journal.draft = { action: record ? 'move' : 'create', ...(record ? { recordId: record.id } : {}) };
   journal.session = record ? jrNewSession({ recordId: record.id, ...(preset.carry || {}) }) : jrNewSession({ create: null, payments: [] });
   journal.payment = null;
+  const extra = { ...record, ...journal.session.edit };
+  const commentId = 'jrComment';
+  const canEditExtra = !record || jrCanChange(record);
   jrShowModal(record ? 'Перенести запись' : 'Новая запись', true);
-  jrEl('jrModalBody').innerHTML = `<form id="jrForm"><div class="jr-booking-layout"><aside class="jr-booking-side"><div class="jr-visit-summary jr-fields"><label>${jrIcon('user')} Сотрудник<select id="jrStaff" required><option value="">Выберите сотрудника</option>${journal.data.staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('')}</select></label><label>${jrIcon('calendar')} Дата<input id="jrFormDate" type="date" required min="${jrToday()}"></label><label>${jrIcon('clock')} Начало визита<select id="jrTime" required disabled><option value="">Выберите услуги</option></select></label><label>Окончание<input id="jrEndTime" readonly value="—"></label><label>Длительность<input id="jrDuration" readonly value="По выбранным услугам"></label><button type="button" class="btn btn-sec" id="jrFindSlots">Показать свободное время</button><p id="jrSlotInfo" class="jr-hint" role="status"></p>${record ? '' : jrStub('Технический перерыв','plus','jr-stub-inline')}</div>
-    ${record ? `<label class="jr-side-label">Комментарий к записи<textarea readonly rows="3">${jrEscape(record.comment || '')}</textarea></label>` : '<label class="jr-side-label">Комментарий к записи<textarea id="jrComment" maxlength="1000" rows="3" placeholder="Добавить комментарий"></textarea></label>'}${record ? jrTools() : '<div class="jr-tools">' + [['Расширенные поля','list'],['Повторение записи','repeat'],['Уведомления о визите','bell']].map(([label,icon]) => jrStub(label,icon)).join('') + '</div>'}</aside>
-    <section class="jr-booking-main jr-booking-panel">${jrStatusBar(record && preset.carry?.edit?.attendance !== undefined ? { ...record, attendance: preset.carry.edit.attendance } : record)}${record && preset.carry?.edit ? '<p class="jr-hint" role="status">Изменения статуса и услуг из карточки сохранятся вместе с переносом.</p>' : ''}${record ? jrServicesPanel(record) : `<div id="jrServiceSelection" class="jr-selected-services" aria-live="polite"></div><section class="jr-service-panel"><div class="jr-service-tabs"><span class="is-active">${jrIcon('list')} Услуги</span>${jrStub('Товары','box','jr-tab-stub')}</div><label class="jr-service-search">Поиск по услугам<input id="jrServiceSearch" type="search" placeholder="Название услуги" autocomplete="off"></label><select id="jrServices" multiple hidden aria-label="Выбранные услуги"></select><p id="jrServicesHint" class="jr-hint">Услуги специалиста · нажмите, чтобы выбрать</p><div id="jrQuickServices" class="jr-service-choices"></div><details class="jr-all-services"><summary>Все услуги</summary><div id="jrAllServices" class="jr-service-tree"></div></details></section>`}${record ? jrPaymentPanel(record) : jrCreatePaymentPanel()}</section>${record ? jrClientPanel(record) : jrCreateClientPanel()}</div>
-    <footer class="jr-booking-footer"><span class="jr-hint">Запись сохранится в журнале.</span><div><button type="button" class="btn btn-sec" id="jrFormClose">Закрыть</button><button type="submit" class="btn btn-pri" id="jrApply" disabled>${record ? 'Сохранить перенос' : 'Создать запись'}</button></div></footer></form>`;
+  jrEl('jrModal').classList?.add('jr-dialog-card', 'jr-dialog-form');
+  jrEl('jrModalBody').innerHTML = `<form id="jrForm"${record ? '' : ' class="jr-create-form"'}><div class="jr-booking-layout"><aside class="jr-booking-side"><div class="jr-visit-summary jr-fields${record ? '' : ' jr-create-schedule'}">
+      <label>${record ? jrIcon('user') + ' Сотрудник' : 'Специалист'}<select id="jrStaff" required><option value="">Выберите сотрудника</option>${journal.data.staff.map(s => `<option value="${s.id}">${jrEscape(s.name)}</option>`).join('')}</select></label>
+      <label>${record ? jrIcon('calendar') + ' ' : ''}Дата<input id="jrFormDate" type="date" required min="${jrToday()}"></label>
+      ${record ? `<label>${jrIcon('clock')} Начало визита<select id="jrTime" required disabled><option value="">Выберите услуги</option></select></label>
+      <label>Окончание<input id="jrEndTime" readonly value="—"></label><label>Длительность<input id="jrDuration" readonly value="По выбранным услугам"></label>` : `
+      <fieldset><legend>Время и длительность</legend><div class="jr-create-times">
+        <select id="jrTime" aria-label="Начало визита" required disabled><option value="">—</option></select>
+        <select id="jrEndTime" aria-label="Окончание визита" required disabled><option value="">—</option></select>
+      </div><select id="jrDuration" aria-label="Длительность визита" required disabled><option value="">По выбранным услугам</option></select></fieldset>
+      <div class="jr-create-break"><label for="jrCreateBreak">Технический перерыв</label>
+        <button id="jrBreakAdd" type="button" class="btn btn-sec">＋ Добавить</button>
+        <select id="jrCreateBreak" hidden><option value="0">Без перерыва</option>${Array.from({ length: 12 }, (_, i) => `<option value="${(i+1)*300}">${(i+1)*5} мин</option>`).join('')}</select>
+      </div>`}<p id="jrSlotInfo" class="jr-hint" role="status"></p></div>
+    ${record ? '' : '<button type="button" class="btn btn-sec jr-create-extra" id="jrExtraOpen" aria-controls="jrExtraPanel" aria-expanded="false">' + jrIcon('list') + 'Расширенные поля</button>'}
+    ${jrPinnedFields(extra, canEditExtra, commentId)}
+    ${record ? jrTools(null, true) : '<div class="jr-tools">' + jrStub('Повторение записи','repeat') + jrStub('Уведомления о визите','bell') + '</div>'}</aside>
+    <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">${jrStatusBar(record && preset.carry?.edit?.attendance !== undefined ? { ...record, attendance: preset.carry.edit.attendance } : record)}${record && preset.carry?.edit ? '<p class="jr-hint" role="status">Изменения из карточки сохранятся вместе с переносом.</p>' : ''}${record ? jrMoveServices(record, preset.carry?.edit?.lines) : `<div id="jrServiceSelection" class="jr-selected-services" aria-live="polite"></div><section class="jr-service-panel"><div class="jr-service-tabs"><span class="is-active">${jrIcon('list')} Услуги</span>${jrStub('Товары','box','jr-tab-stub')}</div><label class="jr-service-search">Поиск по услугам<input id="jrServiceSearch" type="search" placeholder="Название услуги" autocomplete="off"></label><select id="jrServices" multiple hidden aria-label="Выбранные услуги"></select><p id="jrServicesHint" class="jr-hint">Услуги специалиста · нажмите, чтобы выбрать</p><div id="jrQuickServices" class="jr-service-choices"></div><details class="jr-all-services"><summary>Все услуги</summary><div id="jrAllServices" class="jr-service-tree"></div></details></section>`}${record ? jrPaymentPanel(record) : jrCreatePaymentPanel()}</div>${jrExtraPanel(extra, canEditExtra)}</section>${record ? jrClientPanel(record) : jrCreateClientPanel()}</div>
+    <footer class="jr-booking-footer">${record ? '' : '<label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>'}<span class="jr-hint">Запись сохранится в журнале.</span><div><button type="button" class="btn btn-sec" id="jrFormClose">Закрыть</button><button type="submit" class="btn btn-pri" id="jrApply" disabled>${record ? 'Сохранить перенос' : 'Создать запись'}</button></div></footer></form>`;
   jrEl('jrFormClose').onclick = jrClose;
   journal.formTouched = false;
   { const form = jrEl('jrForm'); if (form?.addEventListener) {
@@ -235,7 +413,7 @@ function jrForm(record, preset = {}) {
   // «Записать повторно» passes date:'' — the date is chosen anew.
   jrEl('jrFormDate').value = record?.date || (preset.date !== undefined ? preset.date : jrEl('jrDate').value);
   jrEl('jrStaff').value = String(record?.staffId || preset.staffId || jrEl('jrStaffFilter').value || '');
-  const invalidate = () => { journal.slotRequest++; journal.slots = []; jrEl('jrTime').innerHTML = '<option value="">Проверьте свободное время</option>'; jrEl('jrTime').disabled = true; jrEl('jrApply').disabled = true; jrEl('jrSlotInfo').textContent = ''; journal.duration = null; jrUpdateEndTime(); };
+  const invalidate = () => { delete journal.draft.duration_minutes; journal.slotRequest++; journal.slots = []; jrEl('jrTime').innerHTML = '<option value="">Выберите время</option>'; jrEl('jrTime').disabled = true; jrEl('jrApply').disabled = true; jrEl('jrSlotInfo').textContent = ''; journal.duration = null; jrUpdateEndTime(); };
   const services = () => {
     if (record) return;
     const staffId = Number(jrEl('jrStaff').value);
@@ -255,22 +433,75 @@ function jrForm(record, preset = {}) {
     jrEl('jrTime').innerHTML = `<option value="">${jrEscape(journal.preferredTime)} — проверим после выбора услуг</option>`;
     jrEl('jrSlotInfo').textContent = 'Выберите услуги: проверим выбранное время и длительность визита.';
   }
-  jrEl('jrStaff').onchange = () => { journal.preferredTime = null; invalidate(); services(); };
-  jrEl('jrFormDate').onchange = () => { journal.preferredTime = null; invalidate(); };
+  jrBindExtraPanel(extra, { canEdit: canEditExtra, commentId, onEdit(key, value) {
+    journal.formTouched = true;
+    const target = record ? (journal.session.edit ||= {}) : (journal.draft.extra ||= {});
+    target[key] = value;
+    if (key === 'resourceInstanceIds') {
+      journal.preferredTime = jrEl('jrTime').value || journal.preferredTime;
+      invalidate();
+      jrFindSlots();
+    }
+  } });
+  jrEl('jrStaff').onchange = () => { journal.preferredTime = null; invalidate(); services(); return jrFindSlots(); };
+  jrEl('jrFormDate').onchange = () => { journal.preferredTime = null; invalidate(); return jrFindSlots(); };
   if (!record) {
+    jrEl('jrEndTime').onchange = () => jrChangeCreateDuration(jrMinutes(jrEl('jrEndTime').value) - jrMinutes(jrEl('jrTime').value));
+    jrEl('jrDuration').onchange = () => jrChangeCreateDuration(Number(jrEl('jrDuration').value));
+    const pause = jrEl('jrCreateBreak'), addPause = jrEl('jrBreakAdd');
+    pause.onchange = () => {
+      journal.draft.technicalBreak = Number(pause.value);
+      pause.hidden = !journal.draft.technicalBreak;
+      addPause.hidden = !pause.hidden;
+      if (pause.hidden) addPause.focus?.();
+      journal.preferredTime = jrEl('jrTime').value || journal.preferredTime;
+      return jrFindSlots();
+    };
+    addPause.onclick = () => {
+      journal.formTouched = true;
+      pause.value = '300';
+      pause.onchange();
+      pause.focus?.();
+    };
     jrEl('jrServiceSearch').oninput = jrRenderServiceChoices;
     jrEl('jrServices').onchange = () => {
       if (jrEl('jrTime').value) journal.preferredTime = jrEl('jrTime').value;
       invalidate(); jrRenderServiceChoices();
       if (jrEl('jrServices').selectedOptions.length) jrFindSlots();
     };
-    jrEl('jrClientSearch').oninput = () => jrLoadClients(jrEl('jrClientSearch').value.trim());
+    const search = jrEl('jrClientSearch');
+    jrLoadPreviousClients();
+    const lookup = jrEl('jrClientLookup');
+    const popup = jrEl('jrLookupPopup');
+    search.onfocus = search.oninput = () => {
+      popup.hidden = false;
+      jrLoadClients(search.value.trim());
+    };
+    lookup.onfocusout = e => { if (!lookup.contains(e.relatedTarget)) popup.hidden = true; };
+    lookup.onkeydown = e => {
+      if (e.key === 'Escape' && !popup.hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        search.focus();
+        popup.hidden = true;
+      }
+    };
+    jrEl('jrCountry').onchange = jrEl('jrPhone').oninput = jrCheckBookingPhone;
     jrEl('jrClearClient').onclick = () => jrSelectClient(null);
-    jrLoadClients();
-    if (preset.client?.phone) jrSelectClient(preset.client);
+    if (preset.client?.phone) {
+      if (preset.client.id) jrSelectClient(preset.client);
+      else {
+        jrEl('jrName').value = preset.client.name || '';
+        const digits = preset.client.phone.replace(/\D/g,'');
+        const parsed = libphonenumber.parsePhoneNumberFromString('+' + digits);
+        if (parsed?.country) jrEl('jrCountry').value = parsed.country;
+        jrEl('jrPhone').value = parsed?.nationalNumber || digits;
+        jrCheckBookingPhone();
+      }
+    }
   }
   jrEl('jrTime').onchange = () => { jrEl('jrApply').disabled = !journal.slots.includes(jrEl('jrTime').value); jrUpdateEndTime(); };
-  jrEl('jrFindSlots').onclick = jrFindSlots;
+  jrFindSlots();
   jrEl('jrForm').onsubmit = e => {
     e.preventDefault();
     const session = journal.session;
@@ -280,47 +511,65 @@ function jrForm(record, preset = {}) {
     return jrSave(record ? { sessionId: session.sessionId, recordId: record.id, move: draft, ...(session.edit ? { edit: { ...session.edit, ...(session.servicesVersion ? { servicesVersion: session.servicesVersion } : {}) } } : {}) } : { sessionId: session.sessionId, create: draft });
   };
 }
+function jrBookingPhone(client) {
+  if (!client?.phone) return jrManualPhone();
+  if (!client.id || client.phone.trim().startsWith('+')) return client.phone;
+  const digits = client.phone.replace(/\D/g,'');
+  // Local legacy rows may store a Russian number without +7 or with trunk 8.
+  if (/^\d{10}$|^8\d{10}$/.test(digits)) {
+    const ru = libphonenumber.parsePhoneNumberFromString(digits,'RU');
+    if (ru?.isValid() && ru.country === 'RU') return ru.number;
+  }
+  return '+' + digits;
+}
 function jrFormDraft(record) {
   const draft = { date: jrEl('jrFormDate').value, time: jrEl('jrTime').value, staffId: Number(jrEl('jrStaff').value) };
-  if (!record) Object.assign(draft, { serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: journal.selectedClient?.phone || jrEl('jrPhone').value, comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
+  if (!record) Object.assign(draft, { ...journal.draft?.extra, ...(journal.draft?.duration_minutes ? { duration_minutes: journal.draft.duration_minutes } : {}),
+    ...(journal.draft?.technicalBreak ? { technicalBreak: journal.draft.technicalBreak } : {}), serviceSource: journal.data.serviceSource, ...(journal.data.serviceSource === 'internal' ? {lines:jrSelectedLines()} : {}), serviceIds: Array.from(jrEl('jrServices').selectedOptions).map(o => Number(o.value)), ...(journal.selectedClient?.id ? {selectedClientId:journal.selectedClient.id} : {}), clientName: journal.selectedClient?.name || [jrEl('jrSurname').value,jrEl('jrName').value,jrEl('jrPatronymic').value].map(s => s.trim()).filter(Boolean).join(' '), clientPhone: jrBookingPhone(journal.selectedClient), comment: jrEl('jrComment').value, ...(jrEl('jrCreateNoNotify')?.checked ? { notifyClient: false } : {}) });
   return draft;
 }
 async function jrFindSlots() {
+  if (!jrCanEditJournal()) return false;
   const request = ++journal.slotRequest;
   const params = { date: jrEl('jrFormDate').value, staffId: jrEl('jrStaff').value };
   if (journal.draft.recordId) params.recordId = journal.draft.recordId;
   else params.serviceIds = Array.from(jrEl('jrServices').selectedOptions).map(o => o.value).join(',');
   if (!params.recordId && journal.data.serviceSource) { params.serviceSource = journal.data.serviceSource; params.quantities = Array.from(jrEl('jrServices').selectedOptions).map(o=>journal.lines?.[o.value]?.quantity || 1).join(','); }
-  if (!params.staffId || (!params.recordId && !params.serviceIds)) { jrMessage('Выберите сотрудника и услуги.'); return; }
+  const assigned = (params.recordId ? journal.session?.edit : journal.draft.extra)?.resourceInstanceIds;
+  if (assigned) params.resourceInstanceIds = assigned.join(',');
+  if (!params.recordId && journal.draft.duration_minutes < journal.duration) params.duration_minutes = journal.draft.duration_minutes;
+  if (!params.recordId && journal.draft.technicalBreak) params.technicalBreak = journal.draft.technicalBreak;
+  if (!params.date || !params.staffId || (!params.recordId && !params.serviceIds)) return;
   jrMessage('');
   journal.slots = []; jrEl('jrApply').disabled = true; jrEl('jrTime').disabled = true;
   jrEl('jrSlotInfo').textContent = 'Проверяем график и оборудование…';
   try {
     const result = await jrApi('slots?' + new URLSearchParams(params));
     if (request !== journal.slotRequest) return;
-    journal.slots = result.slots; journal.duration = result.duration;
+    journal.slots = result.slots; journal.duration = result.serviceDuration ?? result.duration;
     jrEl('jrTime').innerHTML = '<option value="">Выберите время</option>' + result.slots.map(t => `<option value="${jrEscape(t)}">${jrEscape(t)}</option>`).join('');
     jrEl('jrTime').disabled = !result.slots.length;
     if (journal.preferredTime && result.slots.includes(journal.preferredTime)) {
       jrEl('jrTime').value = journal.preferredTime; jrEl('jrApply').disabled = false;
     }
     jrUpdateEndTime();
-    jrEl('jrSlotInfo').textContent = result.slots.length ? `Длительность визита: ${result.duration} мин.` : 'Свободного времени нет. Выберите другой день или сотрудника.';
+    jrEl('jrSlotInfo').textContent = result.slots.length ? (params.recordId ? `Длительность визита: ${result.duration} мин.` : '') : 'Свободного времени нет. Выберите другой день или сотрудника.';
     if (journal.preferredTime && !result.slots.includes(journal.preferredTime)) jrEl('jrSlotInfo').textContent += ` Выбранное время ${journal.preferredTime} недоступно для этих услуг. Выберите другое время.`;
   } catch (e) { if (request === journal.slotRequest) { jrEl('jrSlotInfo').textContent = ''; jrMessage(e.message); } }
 }
 async function jrCreateWithPayment(draft, preferred) {
+  if (!jrCanEditJournal()) return false;
   const session = journal.session;
   if (!session) return;
   let options = null;
   await jrWithBusy('Проверяем запись…', async () => {
-    try { options = (await jrApi('sessions/validate', { sessionId: session.sessionId, create: draft })).options; }
+    try { options = (await jrSubmitSession('sessions/validate', { sessionId: session.sessionId, create: draft }))?.options; }
     catch (e) { jrMessage(e.message); }
   });
   if (!options || journal.session !== session) return;
   session.create = draft; session.payments = []; session.removePayments = [];
   journal.modalRequest++; journal.slotRequest++;
   jrShowModal('Оплата визита', true);
-  jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-payment';
+  jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-card jr-dialog-payment';
   jrPaymentShow(options, { preferred, keepScroll: false });
 }

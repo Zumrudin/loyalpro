@@ -81,10 +81,28 @@ async function persistWhatsappOutgoing(salonId, { delivery, phone, chatId, text,
 // ключом. Только ЛИЧНЫЕ чаты: в группе `phone` — это номер УЧАСТНИКА, у каждого
 // сообщения свой, общего «номера чата» там нет и ключ всё равно строится от
 // chat_id. Best-effort: вызывающий не должен падать из-за косметики.
-async function adoptPhoneForChat(salonId, chatId, phone) {
+async function adoptPhoneForChat(salonId, chatId, phone, scope = null) {
   const cid = String(chatId || '').trim();
   const ph = String(phone || '').trim();
   if (!salonId || !cid || !ph || isGroupChatId(cid)) return 0;
+  // MAX gateway identity is local to this account/channel. Do not adopt a
+  // colliding ID from Telegram, a previous provider, or another MAX account.
+  if (scope) {
+    if (scope.channel !== 'max' || scope.provider !== 'gateway' || !Number.isSafeInteger(Number(scope.accountId)) || Number(scope.accountId) <= 0) return 0;
+    const r = await db.query(`UPDATE chatpush_messages m SET phone=$3
+      WHERE m.salon_id=$1 AND m.chat_id=$2 AND (m.phone IS NULL OR m.phone='')
+        AND m.channel='max' AND m.provider='gateway' AND m.customer_id=$4
+        AND NOT EXISTS (SELECT 1 FROM chatpush_messages other
+          WHERE other.salon_id=$1 AND other.chat_id=$2 AND other.channel='max'
+            AND NULLIF(other.phone,'') IS NOT NULL AND other.phone<>ALL($5))
+        AND NOT EXISTS (SELECT 1 FROM agent_dialogs d WHERE d.salon_id=$1
+          AND d.dialog_key=ANY($6) AND (d.status IS DISTINCT FROM 'bot' OR d.dirty
+            OR COALESCE(d.collected,'{}'::jsonb)<>'{}'::jsonb))
+        AND NOT EXISTS (SELECT 1 FROM agent_followups f WHERE f.salon_id=$1
+          AND f.dialog_key=ANY($6) AND f.status='scheduled')`,
+    [salonId, cid, ph, Number(scope.accountId), phoneMatchCandidates(ph), [cid, ph]]);
+    return r.rowCount || 0;
+  }
   const r = await db.query(
     `UPDATE chatpush_messages SET phone = $3
       WHERE salon_id = $1 AND chat_id = $2 AND (phone IS NULL OR phone = '')`,

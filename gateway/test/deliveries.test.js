@@ -48,6 +48,18 @@ test('create бросает, если INSERT не вернул строку', as
   await assert.rejects(d.create({ accountId: 1, chatId: 5, phone: 'p', kind: 'text', text: 't' }), /не вернул id/);
 });
 
+test('service delivery insert and status lookup are scoped to the active Telegram tenant', async () => {
+  const db = fakeDb();
+  const d = makeDeliveries(db);
+  assert.equal(await d.create({ accountId: 7, salonId: 5, chatId: -100123, kind: 'health_alert' }), 12);
+  assert.match(db.calls[0][0], /WHERE id=\$1 AND salon_id=\$2 AND provider='gateway' AND channel='tdlib' AND status='active'/);
+  assert.doesNotMatch(db.calls[0][0], /\btext\b/);
+  assert.deepEqual(db.calls[0][1], [7, 5, -100123, 'health_alert', 1, 'Принято']);
+  await d.getAlert(7, 5, 12);
+  assert.match(db.calls[1][0], /WHERE d.id=\$1 AND d.account_id=\$2 AND a.salon_id=\$3 AND a.provider='gateway' AND d.kind=\$4/);
+  assert.deepEqual(db.calls[1][1], [12, 7, 5, 'health_alert']);
+});
+
 test('failStale: гасит «Принято» старше N минут у аккаунта, возвращает число строк', async () => {
   const calls = [];
   const db = { oneOrNone: async () => null, query: async (sql, p) => { calls.push([sql, p]); return { rowCount: 3 }; } };

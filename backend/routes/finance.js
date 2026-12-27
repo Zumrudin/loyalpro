@@ -324,6 +324,10 @@ router.get('/operations/export.csv', handle(async (req, res) => {
 router.get('/operations/:id', handle(async (req,res) => {
   const salonId = req.user.salonId, id = positiveId(req.params.id);
   const scope = req.financeAccess ? require('../services/finance-access-policy').sqlScope(req.financeAccess,{startIndex:3}) : {where:'TRUE',params:[]};
+  if (req.query.sale === '1') {
+    const lines = await db.any(read.saleLinesSql(scope.where), [salonId, id, ...scope.params]);
+    return res.json({ lines });
+  }
   const row = await db.oneOrNone(`${ROW_SQL} WHERE f.salon_id=$1 AND f.id=$2 AND ${scope.where}`, [salonId,id,...scope.params]);
   if (!row) return res.status(404).json({ error: 'Операция не найдена.', code: 'not_found' });
   const history = await db.any(`SELECT h.action,h.created_at AS "createdAt",u.name AS "userName" FROM finance_operation_changes h

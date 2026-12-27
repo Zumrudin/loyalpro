@@ -1,21 +1,36 @@
 'use strict';
 // Data sources for journal READS. `live` asks YClients; `local` reads the
 // mirror (`records`), the reference/schedule cache and the outbox overlay.
-// Write paths (prepare/mutate, the outbox worker) always use `live`.
+// Interactive journal operations always use local data.
 const { db } = require('../../db');
-const config = require('../../config');
 const yc = require('./yclients');
 const m = require('./model');
 const reference = require('./reference-cache');
 const overlay = require('./overlay');
 const scheduleOverlay = require('./schedule-overlay');
-const logger = require('../../logger').createLogger('JournalSources');
 
 const OPEN_OUTBOX_SQL = `SELECT * FROM journal_outbox WHERE salon_id=$1
   AND (status IN ('queued','running','failed') OR (status='done' AND updated_at > NOW()-interval '5 minutes'))
   ORDER BY id`;
-const RECORDS_SQL = `SELECT raw_payload FROM records WHERE salon_id=$1
-  AND visit_date BETWEEN $2::date AND $3::date AND status<>'deleted'`;
+const RECORD_SELECT = `SELECT r.raw_payload, c.name AS client_display_name FROM records r
+  LEFT JOIN clients c ON c.salon_id=r.salon_id AND c.yclients_client_id=r.yclients_client_id
+  WHERE r.salon_id=$1`;
+const RECORDS_SQL = `${RECORD_SELECT}
+  AND r.status<>'deleted' AND (r.visit_date BETWEEN $2::date AND $3::date OR EXISTS (
+    SELECT 1 FROM journal_outbox o WHERE o.salon_id=r.salon_id AND o.yclients_record_id=r.yclients_record_id
+      AND o.status IN ('queued','running','failed')
+      AND left(o.overlay#>>'{patch,datetime}',10) BETWEEN to_char($2::date,'YYYY-MM-DD') AND to_char($3::date,'YYYY-MM-DD')
+  ))`;
+
+// Display metadata only: preserve the upstream client and record revisions.
+function withClientDisplayName(row) {
+  if (!row?.raw_payload) return null;
+  return { ...row.raw_payload, _clientDisplayName: row.client_display_name || null };
+}
+
+async function localLabels(salonId) {
+  return (await reference.getReference(salonId, 'labels')) || [];
+}
 
 function live(salon) {
   const cid = salon.yclients_company_id;
@@ -25,7 +40,7 @@ function live(salon) {
     services: () => yc.list(salon, `/company/${cid}/services/`),
     resources: () => yc.list(salon, `/resources/${cid}`),
     accounts: () => yc.list(salon, `/accounts/${cid}`),
-    labels: () => yc.list(salon, `/labels/${cid}`),
+    labels: () => localLabels(salon.id),
     schedule: (staffId, date) => yc.list(salon, `/schedule/${cid}/${staffId}/${date}/${date}`),
     records: (from, to) => yc.records(salon, from, to),
   };
@@ -36,7 +51,7 @@ async function openOutbox(salonId) {
 }
 
 function local(salon) {
-  const fallback = live(salon);
+
   let pending = null;
   const outbox = () => pending || (pending = openOutbox(salon.id));
   const ref = kind => async () => {
@@ -48,7 +63,7 @@ function local(salon) {
     kind: 'local',
     staff: ref('staff'), services: ref('services'), resources: ref('resources'), accounts: ref('accounts'),
     // Labels are decoration: a cold cache is an empty list, not an error.
-    labels: async () => (await reference.getReference(salon.id, 'labels')) || [],
+    labels: () => localLabels(salon.id),
     // Cache plus local full-day overlays (a miss without an overlay is null,
     // never a YClients call): for scans over many masters/days.
     async cachedSchedule(staffId, date) {
@@ -58,27 +73,18 @@ function local(salon) {
     async schedule(staffId, date) {
       const [cached, rows] = await Promise.all([reference.getSchedule(salon.id, staffId, date), outbox()]);
       const overlaid = scheduleOverlay.applyOne(cached, rows, staffId, date);
-      return overlaid || fallback.schedule(staffId, date);
+      return overlaid || [];
     },
     async records(from, to) {
       const [rows, pendingRows] = await Promise.all([db.any(RECORDS_SQL, [salon.id, from, to]), outbox()]);
-      const list = rows.map(r => r.raw_payload).filter(r => r && !r.deleted);
+      const list = rows.map(withClientDisplayName).filter(r => r && !r.deleted);
       return overlay.applyOverlay(list, pendingRows);
     },
   };
 }
 
-let coldWarned = false;
-async function forSalon(salon) {
-  if (!config.JOURNAL_LOCAL_FIRST) return live(salon);
-  const [staff, services] = await Promise.all([
-    reference.getReference(salon.id, 'staff'), reference.getReference(salon.id, 'services'),
-  ]);
-  if (staff == null || services == null) {
-    if (!coldWarned) { coldWarned = true; logger.warn(`salon ${salon.id}: journal reference cache cold, reading YClients live`); }
-    return live(salon);
-  }
+function forSalon(salon) {
   return local(salon);
 }
 
-module.exports = { live, local, forSalon, openOutbox, OPEN_OUTBOX_SQL, RECORDS_SQL };
+module.exports = { live, local, forSalon, openOutbox, OPEN_OUTBOX_SQL, RECORDS_SQL, RECORD_SELECT, withClientDisplayName };

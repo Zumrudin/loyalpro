@@ -32,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const mapper = require('./mapper');
 const { createLogger } = require('../logger');
+const { ALERT_DELIVERY_KIND, ALERT_SEND_FAILED, ALERT_SEND_UNKNOWN } = require('./deliveries');
 
 const MAX_MESSAGE_AGE_S = 6 * 60 * 60;
 // importContacts Telegram лимитирует жёстко и помечает аккаунты за массовый
@@ -39,6 +40,7 @@ const MAX_MESSAGE_AGE_S = 6 * 60 * 60;
 // уйдёт на другой канал.
 const IMPORT_CONTACTS_PER_DAY = 50;
 const AUTH_STEP_WAIT_MS = 8000;
+const MAX_RECENT_ALERT_MESSAGES = 250;
 
 const { MAX_MEDIA_BYTES, EXT_BY_MIME, safeExt, publicFileName } = require('./media');
 
@@ -57,6 +59,31 @@ const AUTH_MAP = {
   authorizationStateClosing: 'logged_out',
   authorizationStateClosed: 'logged_out',
 };
+
+const CONNECTION_MAP = {
+  connectionStateReady: 'connected',
+  connectionStateWaitingForNetwork: 'disconnected',
+  connectionStateConnectingToProxy: 'connecting',
+  connectionStateConnecting: 'connecting',
+  connectionStateUpdating: 'connecting',
+};
+
+function canSendGroupText(status, chat, group, now) {
+  switch (status?._) {
+    case 'chatMemberStatusCreator': return status.is_member === true;
+    case 'chatMemberStatusAdministrator': return true;
+    case 'chatMemberStatusMember':
+      return !group.is_broadcast_group && chat.permissions?.can_send_basic_messages === true
+        && (!status.member_until_date || status.member_until_date * 1000 > now);
+    case 'chatMemberStatusRestricted':
+      return !group.is_broadcast_group && status.is_member === true && status.permissions?.can_send_basic_messages === true;
+    default: return false;
+  }
+}
+
+function alertSendError(code, status) {
+  return Object.assign(new Error(code), { code, status });
+}
 
 let tdlConfigured = false;
 function defaultCreateClient(opts) {
@@ -98,10 +125,15 @@ class TelegramClient {
     this.id = account.id;
     this.log = createLogger(`TG#${account.id}`);
     this.authState = 'starting';
+    this.authorizationUpdate = 0;
+    this.connectionState = 'unknown';
+    this.connectionChangedAt = null;
     this.lastAuthError = null;
     this.ownPhone = mapper.normalizePhone(account.phone);
     this.me = null;
-    this.pendingSends = new Map();   // временный id сообщения TDLib → id доставки
+    this.pendingSends = new Map();   // временный id TDLib → { id, kind } доставки
+    this.alertSendingIds = new Map();  // локальный TDLib sending_id → доставка до ответа invoke
+    this.recentAlertMessages = new Set();
     this.imports = { day: null, count: 0 };
     this.pendingFiles = new Map();   // временный id сообщения TDLib → временный файл send_file
     this.chatQueues = new Map();     // chat_id → хвост цепочки обработки
@@ -139,6 +171,9 @@ class TelegramClient {
   async onUpdate(u) {
     switch (u._) {
       case 'updateAuthorizationState': return this.onAuthState(u.authorization_state);
+      case 'updateConnectionState':
+        if (!this.closed) this.setConnectionState(CONNECTION_MAP[u.state?._] || 'unknown');
+        return;
       case 'updateNewMessage': return this.onNewMessage(u.message);
       case 'updateMessageSendSucceeded': return this.onSendSucceeded(u);
       case 'updateMessageSendFailed': return this.onSendFailed(u);
@@ -147,6 +182,7 @@ class TelegramClient {
   }
 
   async onAuthState(st) {
+    const update = ++this.authorizationUpdate;
     const mapped = AUTH_MAP[st._] || 'error';
     this.log.info(`auth: ${st._}`);
     if (st._ === 'authorizationStateWaitTdlibParameters') { this.authState = mapped; return; }   // tdl отправит параметры сам
@@ -157,7 +193,9 @@ class TelegramClient {
       } catch (e) {
         this.log.error(`getMe не удался (${e.message}) — работаем без своего номера`);
       }
+      if (this.closed || update !== this.authorizationUpdate) return;
       await this.d.repo.setAuth(this.id, 'ready', { error: null, phone: this.ownPhone, displayName: this.me ? mapper.fullName(this.me) : null });
+      if (this.closed || update !== this.authorizationUpdate) return;
       this.authState = 'ready';   // отправки разрешаем только после записи состояния в БД
       this.lastAuthError = null;
       this.log.info(`готов: ${this.ownPhone || '?'} (${this.me ? mapper.fullName(this.me) : '?'})`);
@@ -174,6 +212,7 @@ class TelegramClient {
     }
     this.authState = mapped;
     if (st._ === 'authorizationStateClosed') this.closed = true;
+    if (mapped === 'logged_out') this.setConnectionState('disconnected');
     // Неподдерживаемые состояния (e-mail, регистрация, подтверждение с другого
     // устройства) — в auth_error, чтобы администратор видел, что произошло.
     const error = mapped === 'error' ? `неподдерживаемое состояние ${st._}` : null;
@@ -235,6 +274,55 @@ class TelegramClient {
     return { authState: this.authState, phone: this.ownPhone, displayName: this.me ? mapper.fullName(this.me) : null, error: this.lastAuthError };
   }
 
+  setConnectionState(state) {
+    if (state === this.connectionState) return;
+    this.connectionState = state;
+    this.connectionChangedAt = this.d.now();
+  }
+
+  connectionHealth() {
+    return { connectionState: this.connectionState, connectionChangedAt: this.connectionChangedAt };
+  }
+
+  canSendAlert() {
+    return this.client && !this.closed && this.authState === 'ready' && this.connectionState === 'connected';
+  }
+
+  async verifyAlertDestination(chatId, topicId = null) {
+    const unavailable = { verified: false, reasonCode: 'sender_unavailable' };
+    const denied = { verified: false, reasonCode: 'group_forbidden' };
+    if (!this.canSendAlert()) return unavailable;
+    let chat;
+    try {
+      chat = await this.client.invoke({ _: 'getChat', chat_id: chatId });
+      if (chat?.id !== chatId || !mapper.isGroupChat(chat) || mapper.isChannel(chat)) return denied;
+      const basic = chat.type._ === 'chatTypeBasicGroup';
+      const group = basic
+        ? await this.client.invoke({ _: 'getBasicGroup', basic_group_id: chat.type.basic_group_id })
+        : await this.client.invoke({ _: 'getSupergroup', supergroup_id: chat.type.supergroup_id });
+      if (basic ? (group?._ !== 'basicGroup' || group.is_active !== true) : (group?._ !== 'supergroup' || group.is_channel !== false || group.is_direct_messages_group)) return denied;
+      const status = group.status;
+      if (!canSendGroupText(status, chat, group, this.d.now())) return denied;
+      // Anonymous admins and send-as selections would mask the configured sender.
+      if (status.is_anonymous || status.rights?.is_anonymous || (chat.message_sender_id &&
+          (chat.message_sender_id._ !== 'messageSenderUser' || chat.message_sender_id.user_id !== this.me?.id))) return denied;
+      if (group.is_forum) {
+        if (topicId === null) return { verified: false, reasonCode: 'topic_required' };
+        const topic = await this.client.invoke({ _: 'getForumTopic', chat_id: chatId, forum_topic_id: topicId });
+        const info = topic?.info;
+        const mayManageTopic = status._ === 'chatMemberStatusCreator' || status.rights?.can_manage_topics || info?.is_outgoing;
+        if (info?.chat_id !== chatId || info?.forum_topic_id !== topicId || ((info.is_closed || info.is_hidden) && !mayManageTopic)) return denied;
+      } else if (topicId !== null) {
+        return { verified: false, reasonCode: 'topic_unavailable' };
+      }
+    } catch (e) {
+      if (!this.canSendAlert()) return unavailable;
+      if ([400, 403, 404].includes(e?.code)) return denied;
+      return { verified: false, reasonCode: 'destination_unknown' };
+    }
+    return this.canSendAlert() ? { verified: true } : unavailable;
+  }
+
   // События одного чата — строго по очереди.
   enqueueChat(chatId, fn) {
     const prev = this.chatQueues.get(chatId) || Promise.resolve();
@@ -246,7 +334,14 @@ class TelegramClient {
   // ── Входящие/эхо ─────────────────────────────────────────────
   async onNewMessage(message) {
     if (this.authState !== 'ready') return;
-    if (message.sending_state) return;          // наша отправка в пути — эхо придёт из onSendSucceeded
+    if (message.sending_state) {
+      const alert = this.alertSendingIds.get(message.sending_state.sending_id);
+      if (message.sending_state._ === 'messageSendingStatePending' && alert?.chatId === message.chat_id) {
+        this.pendingSends.set(message.id, alert);
+      }
+      return; // наша отправка в пути — эхо придёт из onSendSucceeded
+    }
+    if (message.is_outgoing && this.recentAlertMessages.has(this.alertMessageKey(message))) return;
     if (message.date && this.d.now() / 1000 - message.date > MAX_MESSAGE_AGE_S) {
       this.log.warn(`пропущено сообщение ${message.chat_id}:${message.id} старше ${MAX_MESSAGE_AGE_S / 3600} ч (date=${message.date})`);
       return;
@@ -254,32 +349,61 @@ class TelegramClient {
     return this.enqueueChat(message.chat_id, () => this.emitMessage(message, null));
   }
 
-  async deliveryFor(oldMessageId) {
+  async deliveryFor(oldMessageId, sentMessage) {
     // Отправка завершена (успех или отказ) — временный файл send_file TDLib больше не нужен.
     const f = this.pendingFiles.get(oldMessageId);
     if (f) { this.pendingFiles.delete(oldMessageId); removeTmpFile(f); }
-    let deliveryId = this.pendingSends.get(oldMessageId) || null;
+    let delivery = this.pendingSends.get(oldMessageId) || null;
     this.pendingSends.delete(oldMessageId);
-    if (!deliveryId) {
+    if (!delivery) {
       // Рестарт между отправкой и подтверждением: связка только в БД.
-      try { deliveryId = await this.d.deliveries.findByTempId(this.id, oldMessageId); }
-      catch (e) { this.log.warn(`findByTempId(${oldMessageId}): ${e.message}`); }
+      try { delivery = await this.d.deliveries.findByTempId(this.id, oldMessageId, { includeKind: true }); }
+      catch (_) { this.log.warn('не удалось найти доставку по временному id'); }
     }
-    return deliveryId;
+    if (delivery?.kind === ALERT_DELIVERY_KIND) {
+      delivery.finished = true;
+      if (sentMessage) this.rememberAlertMessage(sentMessage);
+    }
+    return delivery;
   }
 
   async onSendSucceeded({ message, old_message_id }) {
-    const deliveryId = await this.deliveryFor(old_message_id);
+    const delivery = await this.deliveryFor(old_message_id, message);
+    const deliveryId = delivery?.id;
+    if (delivery?.kind === ALERT_DELIVERY_KIND) {
+      try { await this.d.deliveries.setStatus(deliveryId, this.d.deliveries.STATUS.SENT, { tdlibMessageId: message.id }); }
+      catch (_) { this.log.warn(`delivery g${deliveryId}: подтверждение не записано`); }
+      return;
+    }
     if (deliveryId) await this.d.deliveries.setStatus(deliveryId, this.d.deliveries.STATUS.SENT, { tdlibMessageId: message.id });
     else this.log.warn(`SendSucceeded без доставки (temp id ${old_message_id}) — эхо уйдёт без delivery_id`);
     return this.enqueueChat(message.chat_id, () => this.emitMessage(message, deliveryId ? `g${deliveryId}` : null));
   }
 
-  async onSendFailed({ old_message_id, error }) {
-    const deliveryId = await this.deliveryFor(old_message_id);
+  async onSendFailed({ old_message_id, error, message }) {
+    const delivery = await this.deliveryFor(old_message_id);
+    const deliveryId = delivery?.id;
+    if (delivery?.kind === ALERT_DELIVERY_KIND) {
+      try { await this.d.deliveries.setStatus(deliveryId, this.d.deliveries.STATUS.FAILED, { error: ALERT_SEND_FAILED }); }
+      catch (_) { this.log.warn(`delivery g${deliveryId}: отказ не записан`); }
+      return;
+    }
+    if (!deliveryId && message?.chat_id < 0) {
+      this.log.warn('не удалось подтвердить отправку в группу');
+      return;
+    }
     const text = error ? `${error.code} ${error.message}` : 'send failed';
     this.log.warn(`отправка не удалась (delivery g${deliveryId || '?'}): ${text}`);
     if (deliveryId) await this.d.deliveries.setStatus(deliveryId, this.d.deliveries.STATUS.FAILED, { error: text });
+  }
+
+  alertMessageKey(message) { return `${message.chat_id}:${message.id}`; }
+
+  rememberAlertMessage(message) {
+    this.recentAlertMessages.add(this.alertMessageKey(message));
+    if (this.recentAlertMessages.size > MAX_RECENT_ALERT_MESSAGES) {
+      this.recentAlertMessages.delete(this.recentAlertMessages.values().next().value);
+    }
   }
 
   async emitMessage(message, deliveryId) {
@@ -379,10 +503,17 @@ class TelegramClient {
     if (this.authState !== 'ready') throw Object.assign(new Error(`аккаунт не авторизован (${this.authState})`), { status: 422 });
   }
 
-  async sendText({ text, phone, tdlibUserId, replyToMessageId }) {
-    this.requireReady();
+  async sendText({ text, phone, tdlibUserId, replyToMessageId, alert = false, topicId = null }) {
+    if (alert) {
+      if (!this.canSendAlert()) throw alertSendError('sender_unavailable', 503);
+    } else {
+      this.requireReady();
+    }
     const chatId = await this.resolveChatId({ tdlibUserId, phone });
-    const deliveryId = await this.d.deliveries.create({ accountId: this.id, chatId, phone: mapper.normalizePhone(phone), kind: 'text', text });
+    const kind = alert ? ALERT_DELIVERY_KIND : 'text';
+    const deliveryId = alert
+      ? await this.d.deliveries.create({ accountId: this.id, salonId: this.account.salon_id, chatId, kind })
+      : await this.d.deliveries.create({ accountId: this.id, chatId, phone: mapper.normalizePhone(phone), kind, text });
     const reply = mapper.parseCompositeId(replyToMessageId);
     const req = {
       _: 'sendMessage', chat_id: chatId,
@@ -391,7 +522,8 @@ class TelegramClient {
     // reply_to только в ТОМ ЖЕ чате и только наш составной id: числовой id
     // Chatpush-эпохи (после переключения канала) просто игнорируется.
     if (reply && reply.chatId === chatId) req.reply_to = { _: 'inputMessageReplyToMessage', message_id: reply.messageId };
-    await this.invokeSend(req, deliveryId);
+    if (alert && topicId !== null) req.topic_id = { _: 'messageTopicForum', forum_topic_id: topicId };
+    await this.invokeSend(req, deliveryId, null, kind);
     return deliveryId;
   }
 
@@ -405,35 +537,64 @@ class TelegramClient {
     const content = type === 'image'
       ? { _: 'inputMessagePhoto', photo: { _: 'inputPhoto', photo: local }, caption: cap }
       : { _: 'inputMessageDocument', document: { _: 'inputDocument', document: local }, caption: cap };
-    await this.invokeSend({ _: 'sendMessage', chat_id: chatId, input_message_content: content }, deliveryId, filePath);
+    await this.invokeSend({ _: 'sendMessage', chat_id: chatId, input_message_content: content }, deliveryId, filePath, 'file');
     return deliveryId;
   }
 
   // filePath — временный файл send_file: TDLib читает его асинхронно ПОСЛЕ ответа
   // sendMessage, поэтому удаляем только по SendSucceeded/SendFailed (deliveryFor)
   // или сразу, если sendMessage отвергнут.
-  async invokeSend(req, deliveryId, filePath) {
+  async invokeSend(req, deliveryId, filePath, kind) {
     let msg;
+    let sendingId;
+    let alert;
     try {
+      if (kind === ALERT_DELIVERY_KIND) {
+        if (!this.canSendAlert()) throw alertSendError('sender_unavailable', 503);
+        sendingId = (Number(deliveryId) % 2147483647) + 1;
+        alert = { id: deliveryId, kind, chatId: req.chat_id, finished: false };
+        this.alertSendingIds.set(sendingId, alert);
+        req.options = { _: 'messageSendOptions', sending_id: sendingId };
+      }
       msg = await this.client.invoke(req);
     } catch (e) {
       if (filePath) removeTmpFile(filePath);
+      if (kind === ALERT_DELIVERY_KIND) {
+        const code = e?.code;
+        const rejected = code === 'sender_unavailable' || [400, 403, 404, 429].includes(code);
+        try {
+          await this.d.deliveries.setStatus(deliveryId, this.d.deliveries.STATUS.FAILED, { error: rejected ? ALERT_SEND_FAILED : ALERT_SEND_UNKNOWN });
+        } catch (_) { /* заявка уже создана; исход в контракте остаётся безопасным */ }
+        if (code === 'sender_unavailable') throw e;
+        if ([403, 404].includes(code)) throw alertSendError('group_forbidden', 422);
+        if (rejected) throw alertSendError('sender_unavailable', 503);
+        throw alertSendError('uncertain', 502);
+      }
       const err = tdlibError('TDLib', e);
       try { await this.d.deliveries.setStatus(deliveryId, this.d.deliveries.STATUS.FAILED, { error: e.message }); }
       catch (e2) { this.log.error(`delivery g${deliveryId}: статус FAILED не записан (${e2.message})`); }
       throw err;
+    } finally {
+      if (alert) this.alertSendingIds.delete(sendingId);
     }
-    this.pendingSends.set(msg.id, deliveryId);
+    if (alert?.finished) return;
+    if (alert && !msg.sending_state) this.rememberAlertMessage(msg);
+    this.pendingSends.set(msg.id, alert || { id: deliveryId, kind });
     if (filePath) this.pendingFiles.set(msg.id, filePath);
     try { await this.d.deliveries.setTempId(deliveryId, msg.id); }
-    catch (e) { this.log.warn(`delivery g${deliveryId}: temp id не записан (${e.message})`); }
+    catch (e) {
+      this.log.warn(alert ? `delivery g${deliveryId}: temp id не записан` : `delivery g${deliveryId}: temp id не записан (${e.message})`);
+    }
   }
 
   async logout() {
     try { await this.client.invoke({ _: 'logOut' }); } catch (_) { /* уже разлогинен */ }
     try { await this.client.close(); } catch (_) { /* уже закрыт */ }
     this.closed = true;
+    this.setConnectionState('disconnected');
     this.pendingSends.clear();
+    this.alertSendingIds.clear();
+    this.recentAlertMessages.clear();
     this.pendingFiles.clear();   // остаток подберёт sweepTmp при следующем старте
     fs.rmSync(this.dirs().base, { recursive: true, force: true });
     await this.d.repo.setAuth(this.id, 'logged_out');
@@ -442,7 +603,10 @@ class TelegramClient {
   async close() {
     try { await this.client.close(); } catch (_) { /* уже закрыт */ }
     this.closed = true;
+    this.setConnectionState('disconnected');
     this.pendingSends.clear();
+    this.alertSendingIds.clear();
+    this.recentAlertMessages.clear();
     this.pendingFiles.clear();   // остаток подберёт sweepTmp при следующем старте
   }
 }

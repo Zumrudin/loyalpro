@@ -347,6 +347,70 @@ describe('бонусы: выручка = cost_to_pay, бонус объясня�
   });
 });
 
+describe('зарплата за выполненные единицы и абонементы', () => {
+  const base = { ...RECORD, consumables: [], payments: [], bonus_redeemed: 0 };
+  const service = ({ id = 1, amount = 1, cash = 0 } = {}) => ({ id, amount, cost_to_pay: cash, cost_per_unit: 5500 });
+  function payContext(line) {
+    const c = ctx();
+    c.pay.schemes = [{ id: 1, lines: [{ item_type: 'service', base: 'gross', ...line }] }];
+    return c;
+  }
+
+  test('абонемент за две единицы входит в зарплату один раз и оставляет денежную выручку нулевой', () => {
+    const c = payContext({ pay_type: 'percent', percent: 15 });
+    const rows = C.buildRows({ ...base, services: [service({ amount: 2 })], abonement_status: 'complete', abonement_by_service: { 1: 9000 } }, c);
+    expect(rows[0]).toMatchObject({ qty: 2, abonement_applied: 9000, payroll_incomplete: false,
+      revenue: 0, pay_base: 9000, pay_type: 'percent', pay_percent: 15, doctor_pay: 1350 });
+    expect(C.summary(rows)).toMatchObject({ abonement_applied: 9000, revenue: 0 });
+  });
+
+  test('сумма по услуге делится между повторными строками по количеству', () => {
+    const c = payContext({ pay_type: 'percent', percent: 15 });
+    const rows = C.buildRows({ ...base, services: [service({ cash: 180 }), service({ amount: 2 }), service({ id: 2 })],
+      abonement_status: 'complete', abonement_by_service: { 1: 13500 } }, c);
+    expect(rows.map(r => r.abonement_applied)).toEqual([4500, 9000, 0]);
+    expect(rows.map(r => r.pay_base)).toEqual([4680, 9000, 0]);
+  });
+
+  test('доли в копейках не становятся отрицательными при округлении', () => {
+    const c = payContext({ pay_type: 'percent', percent: 15 });
+    const rows = C.buildRows({ ...base, services: Array.from({ length: 4 }, () => service()),
+      abonement_status: 'complete', abonement_by_service: { 1: 0.02 } }, c);
+    expect(rows.map(r => r.abonement_applied)).toEqual([0.01, 0, 0.01, 0]);
+  });
+
+  test('абонемент оставляет для бонусов только непокрытый разрыв до прайса', () => {
+    const c = payContext({ pay_type: 'percent', percent: 15 });
+    const visit = { ...base, services: [service({ cash: 250 })], bonus_redeemed: 1500,
+      abonement_status: 'complete', abonement_by_service: { 1: 4500 } };
+    c.settings.pay_base_includes_bonuses = true;
+    expect(C.buildRows(visit, c)[0]).toMatchObject({ revenue: 250, abonement_applied: 4500, bonus_applied: 750, pay_base: 5500, doctor_pay: 825 });
+    c.settings.pay_base_includes_bonuses = false;
+    expect(C.buildRows(visit, c)[0]).toMatchObject({ revenue: 250, bonus_applied: 750, pay_base: 4750, doctor_pay: 712.5 });
+  });
+
+  test('округление не назначает бонус услуге с полностью покрытым разрывом', () => {
+    const c = payContext({ pay_type: 'percent', percent: 15 });
+    const rows = C.buildRows({ ...base, bonus_redeemed: 0.01, abonement_status: 'complete', abonement_by_service: { 2: 5500 },
+      services: [service({ cash: 5499 }), service({ cash: 5499 }), service({ cash: 5499 }), service({ id: 2 })] }, c);
+    expect(rows.map(row => row.bonus_applied)).toEqual([0, 0.01, 0, 0]);
+  });
+
+  test.each(['missing', 'stale', 'unsupported'])('%s: предупреждение и только подтверждённая денежная база', (status) => {
+    const c = payContext({ pay_type: 'percent', percent: 15 });
+    const [row] = C.buildRows({ ...base, services: [service()], abonement_status: status, abonement_by_service: { 1: 4500 } }, c);
+    expect(row).toMatchObject({ abonement_applied: 0, payroll_incomplete: true, revenue: 0, pay_base: 0, doctor_pay: 0 });
+  });
+
+  test('фикс начисляется за каждую единицу по линии независимо от способа оплаты услуг', () => {
+    const c = payContext({ pay_type: 'fixed', fixed_per_unit: 150 });
+    const rows = C.buildRows({ ...base, services: [service({ amount: '2' }), service({ id: 2, cash: 1200 })],
+      abonement_status: 'complete', abonement_by_service: { 1: 9000 } }, c);
+    expect(rows.map(r => r.doctor_pay)).toEqual([300, 150]);
+    expect(rows[0]).toMatchObject({ pay_type: 'fixed', pay_fixed_per_unit: 150, pay_base: 0, doctor_cost: 390 });
+  });
+});
+
 describe('applyOverhead + aggregate', () => {
   function rowsFixture() {
     const rows = C.buildRows(RECORD, ctx());

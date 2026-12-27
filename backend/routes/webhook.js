@@ -8,6 +8,7 @@ const { handleRecordEvent } = require('../services/notifications');
 const care = require('../services/care/enroll');
 const reminders = require('../services/reminders/enroll');
 const { upsertClientFromYc } = require('../services/client-upsert');
+const { currentClient } = require('../services/yclients-client-identity');
 const economics = require('../services/economics');
 const followupQueue = require('../services/agent/followup-queue');
 const { normalizePhoneKey } = require('../services/agent-gate');
@@ -146,9 +147,9 @@ router.post('/webhook.v2/:companyId', async (req, res) => {
     // До 25.09.2026 отсюда брались только ФИО/телефон/почта/ДР, а траты/визиты/
     // уровень писал ТОЛЬКО runSync (сломан лимитом YClients с 26.06). Правило
     // разбора одно на вебхук и ночную сверку — services/client-upsert.js.
-    if (resourceType === 'client' && payload.data) {
+    if (resourceType === 'client' && payload.data?.id && payload.status !== 'delete') {
       const settings = await getLoyaltySettings(salon.id);
-      await upsertClientFromYc(salon.id, payload.data, settings);
+      await upsertClientFromYc(salon.id, await currentClient(salon, payload.data.id), settings);
     }
 
     if (resourceType === 'finances_operation') {

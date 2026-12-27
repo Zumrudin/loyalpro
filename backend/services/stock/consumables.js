@@ -6,7 +6,7 @@ const { fail, consumableDelta } = require('./model');
 const { pickTechCard } = require('../economics/tech-cards');
 const { unitPriceAsOf, round4 } = require('../economics/price');
 function serviceId(s) {
-  return Number(s.yclients_id ?? s.id ?? s.service_yc_id);
+  return Number(s.stockServiceId ?? s.yclients_id ?? s.id ?? s.service_yc_id);
 }
 function countOf(service) {
   const count = Number(service.amount ?? service.quantity);
@@ -15,7 +15,7 @@ function countOf(service) {
 function groupServices(services) {
   const grouped = new Map();
   for (const service of services) {
-    // A local service without a YC mapping still gets its own read-only group.
+    // A negative service key is reserved for an unmapped local catalog row.
     const id = serviceId(service) || -Number(service.id);
     if (!Number.isSafeInteger(id) || !id) continue;
     const group = grouped.get(id) || { id, title: service.title || 'Услуга', amount: 0 };
@@ -28,12 +28,17 @@ function cardFor(service, staffId, links, cards) {
   const link = pickTechCard(links, serviceId(service), staffId);
   return link && cards.find((card) => String(card.id) === String(link.tech_card_id));
 }
-function expectedFor(service, staffId, links, cards, priceFn, goods) {
+function expectedFor(service, staffId, links, cards, priceFn, goods, requireCatalog = false) {
   const card = cardFor(service, staffId, links, cards);
   const out = new Map();
   for (const item of card?.items || []) {
-    const good = goods.find((g) => Number(g.yclients_good_id) === Number(item.good_id));
-    if (!good) continue;
+    const good = item.good_row_id != null
+      ? goods.find(g => Number(g.id) === Number(item.good_row_id))
+      : goods.find(g => g.yclients_good_id != null && Number(g.yclients_good_id) === Number(item.good_id));
+    if (!good) {
+      if (requireCatalog) fail('Расходник из техкарты не найден в каталоге салона. Проверьте состав техкарты.', 409, 'material_not_found');
+      continue;
+    }
     const p = priceFn(good.id) || { price: 0 };
     const qty = Math.abs(Number(item.amount) || 0) * countOf(service);
     const row = out.get(Number(good.id)) || {
@@ -112,9 +117,11 @@ function serviceState(ctx, service, movements) {
   return { entries, actual: actualRows(entries), card, applied, appliedCount, saved, revision };
 }
 async function forRecord(salonId, recordId) {
-  const ctx = await store.consumablesContext(salonId, recordId);
+  const identity = await store.consumableRecordIdentity(salonId, recordId);
+  if (!identity) fail('Запись не найдена.', 404, 'not_found');
+  const ctx = await store.consumablesContext(salonId, recordId, undefined, identity);
   if (!ctx) fail('Запись не найдена.', 404, 'not_found');
-  const movements = recordId < 0 ? [] : await store.recordConsumableMovements(salonId, recordId);
+  const movements = await store.recordConsumableMovements(salonId, identity.recordIds);
   const priceMap = await prices(salonId, ctx);
   const catalog = new Map(ctx.goods.map((g) => [Number(g.id), g]));
   const groups = groupServices(ctx.services);
@@ -128,6 +135,7 @@ async function forRecord(salonId, recordId) {
         unitPrice: price, cost: round4(r.actual * price), expectedCost: round4(r.expected * price) };
     });
     return { id: s.id, title: s.title, rows, count: s.amount, applied, appliedCount, revision,
+      cardForOtherStaffOnly: !card && ctx.links.some(link => Number(link.service_yc_id) === s.id && link.staff_yc_id != null && Number(link.staff_yc_id) !== Number(ctx.staffId)),
       techCard: card ? { id: Number(card.id), title: card.title || '' } : null };
   });
   const unassigned = actualRows(
@@ -150,9 +158,8 @@ async function forRecord(salonId, recordId) {
       ),
       expected: round4(services.flatMap((s) => s.rows).reduce((v, r) => v + r.expectedCost, 0)),
     },
-    editable: recordId > 0 && !ctx.deleted && !ctx.pending,
-    note: recordId < 0 ? 'Запись ещё не отправлена. Доступна только норма.'
-      : ctx.deleted ? 'Запись удалена. Расходники доступны для просмотра.'
+    editable: !ctx.deleted && !ctx.pending,
+    note: ctx.deleted ? 'Запись удалена. Расходники доступны для просмотра.'
       : ctx.pending ? 'Изменения записи ожидают синхронизации. Расходники доступны для просмотра.' : null,
   };
 }
@@ -195,80 +202,179 @@ function storageDeltas(delta, entries, defaultStorage) {
   if (remaining) fail('Не удалось определить склад исходного списания.', 409, 'invalid_actual');
   return lines;
 }
-async function applyTargets(salonId, userId, recordId, targets, legacy) {
-  if (recordId < 0) fail('Для локальной записи доступна только норма.', 409, 'local_record');
-  if (!Array.isArray(targets) || !targets.length || targets.length > 500)
-    fail('Ожидается список услуг.', 400, 'validation');
-  return transaction(salonId, async (q) => {
-    await q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`stock-consumables:${salonId}:${recordId}`]);
-    const ctx = await store.consumablesContext(salonId, recordId, q);
-    if (!ctx) fail('Запись не найдена.', 404, 'not_found');
-    if (ctx.pending) fail('Изменения записи ожидают синхронизации.', 409, 'record_pending');
-    if (ctx.deleted) fail('Нельзя изменить удалённую запись.', 409, 'record_deleted');
-    const groups = new Map(groupServices(ctx.services).map((s) => [s.id, s]));
-    const movements = await store.recordConsumableMovements(salonId, recordId, q);
-    const catalog = new Map(ctx.goods.map((g) => [Number(g.id), g]));
-    const changed = [];
-    const byStorage = new Map();
-    const seen = new Set();
-    for (const target of targets) {
-      if (!Number.isSafeInteger(target?.serviceId) || target.serviceId <= 0 || seen.has(target.serviceId))
-        fail('Некорректный список услуг.', 400, 'validation');
-      seen.add(target.serviceId);
-      const service = groups.get(target.serviceId);
-      if (!service) fail('Услуга не найдена в записи.', 404, 'not_found');
-      const state = serviceState(ctx, service, movements);
-      validateTarget(target.lines, state.actual, catalog);
-      const deltas = consumableDelta(target.lines, state.actual);
-      const same = !deltas.length && state.applied && service.amount === state.appliedCount;
-      if (!legacy) {
-        if (!Number.isFinite(target.count) || target.count <= 0 || typeof target.revision !== 'string' ||
-            !/^[0-9a-f]{64}$/.test(target.revision)) fail('Некорректные данные услуги.', 400, 'validation');
-        if (target.count !== service.amount || (target.revision !== state.revision && !same))
-          fail('Состав записи изменился. Обновите данные.', 409, 'stale_consumables');
+function normLines(ctx, service) {
+  return expectedFor(service, ctx.staffId, ctx.links, ctx.cards, () => null, ctx.goods, true);
+}
+
+function mirrorOwns(keys, serviceId, goodRowId) {
+  return keys.some(m => Number(m.good_row_id) === goodRowId &&
+    (m.service_yc_id == null || Number(m.service_yc_id) === serviceId));
+}
+
+// Keep the card baseline and any deliberate deviation identifiable. A later
+// provider movement replaces the baseline only, including after a count change.
+function postingLines(delta, state, service, ctx, mirrored, removed) {
+  const good = delta.goodRowId;
+  const entries = state.entries.filter(m => Number(m.good_row_id) === good);
+  let autoQty = 0;
+  if (!mirrorOwns(mirrored, service.id, good)) {
+    if (!entries.length && delta.qtyBase < 0) {
+      const expected = expectedFor(service, ctx.staffId, ctx.links, ctx.cards, () => null, ctx.goods);
+      autoQty = -(expected.find(r => r.goodRowId === good)?.qtyBase || 0);
+    } else if (removed || state.appliedCount !== service.amount) {
+      const ratio = removed ? 0 : service.amount / state.appliedCount;
+      const previous = entries.filter(m => m.consumable_auto).reduce((sum, m) => sum + Number(m.qty_base), 0);
+      autoQty = round4(previous * (ratio - 1));
+    } else if (!state.saved && !state.actual.find(r => r.goodRowId === good)?.qtyBase &&
+               entries.length && entries.every(m => m.consumable_auto)) {
+      autoQty = delta.qtyBase;
+    }
+  }
+  const lines = [];
+  if (autoQty) {
+    for (const row of storageDeltas({goodRowId: good, qtyBase: autoQty},
+      entries.filter(m => m.consumable_auto), ctx.defaultStorage)) {
+      lines.push({ ...row, serviceId: service.id, consumableAuto: true });
+      entries.push({good_row_id: good, storage_id: row.storageId, qty_base: row.qtyBase});
+    }
+  }
+  const manualQty = round4(delta.qtyBase - autoQty);
+  if (manualQty) {
+    for (const row of storageDeltas({goodRowId: good, qtyBase: manualQty}, entries, ctx.defaultStorage)) {
+      lines.push({ ...row, serviceId: service.id, consumableAuto: false });
+    }
+  }
+  return lines;
+}
+
+function attendanceTarget(ctx, service, state, mirrored) {
+  const saved = ctx.states.find(s => Number(s.service_yc_id) === service.id);
+  const desired = new Map(state.actual.map(r => [r.goodRowId, r.qtyBase]));
+  const external = good => mirrorOwns(mirrored, service.id, good);
+  if (saved) {
+    // A saved empty composition is intentional. Preserve manual substitutions.
+    const multiplier = service.amount / state.appliedCount;
+    for (const [good, qty] of desired) if (!external(good)) desired.set(good, round4(qty * multiplier));
+  } else {
+    for (const row of normLines(ctx, service)) {
+      if (!external(row.goodRowId) && !desired.get(row.goodRowId)) desired.set(row.goodRowId, row.qtyBase);
+    }
+  }
+  return { serviceId: service.id, lines: [...desired].map(([goodRowId, qtyBase]) => ({ goodRowId, qtyBase })) };
+}
+
+async function applyInTransaction(salonId, userId, requestedId, targets, mode, q) {
+  const lock = id => q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`stock-consumables:${salonId}:${id}`]);
+  // Alias binding and mirror delivery acquire the external key before the local key.
+  let identity = await store.consumableRecordIdentity(salonId, requestedId, q);
+  if (!identity) fail('Запись не найдена.', 404, 'not_found');
+  const externalId = identity.ycRecordId || (requestedId > 0 ? requestedId : null);
+  if (externalId) {
+    await lock(externalId);
+    identity = await store.consumableRecordIdentity(salonId, requestedId, q);
+  }
+  if (identity.recordId < 0) {
+    await lock(identity.recordId);
+    identity = await store.consumableRecordIdentity(salonId, requestedId, q);
+  }
+  const recordId = identity.recordId;
+  const ctx = await store.consumablesContext(salonId, requestedId, q, identity);
+  if (!ctx) fail('Запись не найдена.', 404, 'not_found');
+  if (ctx.pending) fail('Изменения записи ожидают синхронизации.', 409, 'record_pending');
+  if (ctx.deleted) fail('Нельзя изменить удалённую запись.', 409, 'record_deleted');
+  const groups = new Map(groupServices(ctx.services).map((s) => [s.id, s]));
+  const movements = await store.recordConsumableMovements(salonId, identity.recordIds, q);
+  const mirrored = await store.consumableMirrorKeys(q, salonId, identity.recordIds);
+  const removed = new Set();
+  if (mode === 'attendance') {
+    targets = [...groups.values()].map(s => attendanceTarget(ctx, s, serviceState(ctx, s, movements), mirrored));
+    // Services removed from an arrived visit return their locally posted consumption.
+    for (const prior of ctx.states) {
+      const id = Number(prior.service_yc_id);
+      if (groups.has(id)) continue;
+      const service = { id, amount: Number(prior.applied_count) };
+      groups.set(id, service);
+      removed.add(id);
+      const actual = serviceState(ctx, service, movements).actual;
+      targets.push({ serviceId: id, lines: actual.filter(r => mirrorOwns(mirrored, id, r.goodRowId)) });
+    }
+  }
+  const catalog = new Map(ctx.goods.map((g) => [Number(g.id), g]));
+  const changed = [];
+  const byStorage = new Map();
+  const seen = new Set();
+  for (const target of targets) {
+    if (!Number.isSafeInteger(target?.serviceId) || target.serviceId === 0 || seen.has(target.serviceId))
+      fail('Некорректный список услуг.', 400, 'validation');
+    seen.add(target.serviceId);
+    const service = groups.get(target.serviceId);
+    if (!service) fail('Услуга не найдена в записи.', 404, 'not_found');
+    const state = serviceState(ctx, service, movements);
+    validateTarget(target.lines, state.actual, catalog);
+    const deltas = consumableDelta(target.lines, state.actual);
+    const same = !deltas.length && state.applied && service.amount === state.appliedCount;
+    if (mode === 'batch') {
+      if (!Number.isFinite(target.count) || target.count <= 0 || typeof target.revision !== 'string' ||
+          !/^[0-9a-f]{64}$/.test(target.revision)) fail('Некорректные данные услуги.', 400, 'validation');
+      if (target.count !== service.amount || (target.revision !== state.revision && !same))
+        fail('Состав записи изменился. Обновите данные.', 409, 'stale_consumables');
+    }
+    // A confirmed mirror-only composition also needs its original repetition count.
+    if (!removed.has(service.id) && ((same && state.saved) || (mode === 'legacy' && !deltas.length))) continue;
+    if (mode === 'attendance' && !deltas.length && !state.applied && !target.lines.length) continue;
+    changed.push(service);
+    for (const delta of deltas) {
+      if (mode !== 'attendance' && mirrorOwns(mirrored, service.id, delta.goodRowId)) {
+        await store.acceptConsumableCompensation(q, salonId, identity.recordIds, service.id, delta.goodRowId);
       }
-      // A confirmed mirror-only composition also needs its original repetition count.
-      if ((same && state.saved) || (legacy && !deltas.length)) continue;
-      changed.push(service);
-      for (const delta of deltas) {
-        for (const line of storageDeltas(delta, state.entries, ctx.defaultStorage)) {
-          if (!byStorage.has(line.storageId)) byStorage.set(line.storageId, []);
-          byStorage.get(line.storageId).push({ ...line, serviceId: service.id });
-        }
+      for (const line of postingLines(delta, state, service, ctx, mirrored, removed.has(service.id))) {
+        if (!byStorage.has(line.storageId)) byStorage.set(line.storageId, []);
+        byStorage.get(line.storageId).push(line);
       }
     }
-    if (!changed.length) return { unchanged: true };
-    const priceMap = byStorage.size ? await prices(salonId, ctx, q) : new Map();
-    const documentIds = [];
-    const now = new Date();
-    for (const [storageId, lines] of byStorage) {
-      const doc = await store.insertDocument(q, salonId, {
-        kind: 'consumable', status: 'posted', storageId, recordId,
-        docDate: now, masterStaffYcId: ctx.staffId, createdBy: userId,
+  }
+  if (!changed.length) return { unchanged: true };
+  const priceMap = byStorage.size ? await prices(salonId, ctx, q) : new Map();
+  const documentIds = [];
+  const now = new Date();
+  for (const [storageId, lines] of byStorage) {
+    const doc = await store.insertDocument(q, salonId, {
+      kind: 'consumable', status: 'posted', storageId, recordId,
+      docDate: now, masterStaffYcId: ctx.staffId, createdBy: userId,
+    });
+    documentIds.push(doc.id);
+    for (const line of lines) {
+      const price = priceMap.get(line.goodRowId) || 0;
+      const movement = await store.insertMovement(q, salonId, {
+        documentId: doc.id, goodRowId: line.goodRowId, storageId, qty: Math.abs(line.qtyBase), unitType: 2,
+        qtyBase: line.qtyBase, costPerUnit: price, cost: round4(-line.qtyBase * price),
+        recordId, serviceYcId: line.serviceId, consumableAuto: line.consumableAuto, masterStaffYcId: ctx.staffId, source: 'loyalpro', occurredAt: now,
       });
-      documentIds.push(doc.id);
-      for (const line of lines) {
-        const price = priceMap.get(line.goodRowId) || 0;
-        const movement = await store.insertMovement(q, salonId, {
-          documentId: doc.id, goodRowId: line.goodRowId, storageId, qty: Math.abs(line.qtyBase), unitType: 2,
-          qtyBase: line.qtyBase, costPerUnit: price, cost: round4(-line.qtyBase * price),
-          recordId, serviceYcId: line.serviceId, masterStaffYcId: ctx.staffId, source: 'loyalpro', occurredAt: now,
-        });
-        movements.push({ id: movement.id, good_row_id: line.goodRowId, storage_id: storageId,
-          qty_base: line.qtyBase, service_yc_id: line.serviceId });
-      }
+      movements.push({ id: movement.id, good_row_id: line.goodRowId, storage_id: storageId,
+        qty_base: line.qtyBase, service_yc_id: line.serviceId });
     }
-    for (const service of changed) {
-      const revision = movementRevision(movements.filter((m) => Number(m.service_yc_id) === service.id));
+  }
+  for (const service of changed) {
+    const revision = movementRevision(movements.filter((m) => Number(m.service_yc_id) === service.id));
+    if (removed.has(service.id)) {
+      await q('DELETE FROM stock_consumable_service_state WHERE salon_id=$1 AND record_id=ANY($2::bigint[]) AND service_yc_id=$3',
+        [salonId, identity.recordIds, service.id]);
+    } else {
       await store.saveConsumableState(q, salonId, recordId, service.id, service.amount, revision);
     }
-    return legacy ? { documentId: documentIds[0] } : { documentIds };
-  });
+  }
+  return mode === 'legacy' ? { documentId: documentIds[0] } : { documentIds };
 }
 function update(salonId, userId, recordId, serviceYcId, body) {
-  return applyTargets(salonId, userId, recordId, [{ serviceId: serviceYcId, lines: body?.lines }], true);
+  return transaction(salonId, q => applyInTransaction(salonId, userId, recordId,
+    [{ serviceId: serviceYcId, lines: body?.lines }], 'legacy', q));
 }
 function updateBatch(salonId, userId, recordId, body) {
-  return applyTargets(salonId, userId, recordId, body?.services, false);
+  const targets = body?.services;
+  if (!Array.isArray(targets) || !targets.length || targets.length > 500) fail('Ожидается список услуг.', 400, 'validation');
+  return transaction(salonId, q => applyInTransaction(salonId, userId, recordId, targets, 'batch', q));
 }
-module.exports = { expectedFor, actualRows, compare, forRecord, update, updateBatch };
+function applyAttendance(salonId, userId, recordId, q) {
+  return applyInTransaction(salonId, userId, recordId, null, 'attendance', q);
+}
+module.exports = { applyAttendance, expectedFor, actualRows, compare, forRecord, update, updateBatch };

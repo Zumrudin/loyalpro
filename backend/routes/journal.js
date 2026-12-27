@@ -14,13 +14,32 @@ const visitHistory = require('../services/journal/visit-history');
 const clientLoyalty = require('../services/journal/client-loyalty');
 const staffSchedule = require('../services/journal/staff-schedule');
 const daySummary = require('../services/journal/day-summary');
-router.use(auth, requireRole('owner', 'admin'));
-router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+const access = require('../services/journal/access');
+const { getAppointmentAccess } = require('../services/appointment-access');
+router.use(auth, requireRole('owner', 'admin', 'admin_cashier', 'specialist'));
+router.use(async (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    req.appointmentAccess = await getAppointmentAccess(req.user);
+  } catch {
+    return res.status(502).json({ error: 'Не удалось проверить права сотрудника.', code: 'unavailable' });
+  }
+  if (!access.allowed(req.user.role, req.method, req.path || req.url, req.appointmentAccess, req.body)) {
+    return res.status(403).json({ error: 'Доступен только просмотр журнала' });
+  }
+  next();
+});
 const handle = fn => async (req, res) => {
-  try { res.json(await fn(req)); }
+  try {
+    const result = access.present(await fn(req), req.user.role, req.appointmentAccess);
+    if (/^\/(?:day|week|month|records\/-?\d+)\/?$/.test(req.path || req.url.split('?')[0])) {
+      result.appointmentAccess = req.appointmentAccess;
+    }
+    res.json(result);
+  }
   catch (e) {
     // Never return upstream messages (they can contain client data / credentials).
-    if (e instanceof m.JournalError) return res.status(e.status).json({ error: e.message, code: e.code });
+    if (e instanceof m.JournalError) return res.status(e.status).json(access.present({ error: e.message, code: e.code }, req.user.role, req.appointmentAccess));
     res.status(502).json({ error: 'Не удалось загрузить данные. Обновите журнал.', code: 'unavailable' });
   }
 };
@@ -29,21 +48,20 @@ router.post('/operations/review', requireRole('owner'), handle(req => {
   if (req.body?.checkedInYclients !== true || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.operationId || '')) m.fail('Подтвердите сверку операции в YClients.');
   return service.review(req.user.salonId, req.user.userId || req.user.id, req.body.operationId);
 }));
-router.get('/payments/:id', handle(req => req.query.local === '1'
-  ? paymentsLocal.localPaymentOptions(req.user.salonId, m.nonZeroId(req.params.id))
-  : payments.options(req.user.salonId, m.positiveId(req.params.id))));
-router.post('/payments', handle(req => payments.pay(req.user.salonId, req.user.userId || req.user.id, payments.parse(req.body))));
+router.get('/payments/:id', handle(req => paymentsLocal.localPaymentOptions(req.user.salonId, m.nonZeroId(req.params.id))));
+const localSessionsOnly = handle(() => m.fail('Сохраните изменения через форму журнала LoyalPro.', 410, 'local_sessions_only'));
+router.post('/payments', localSessionsOnly);
 router.post('/payments/review', requireRole('owner'), handle(req => payments.review(req.user.salonId, req.user.userId || req.user.id, req.body)));
-// Local-first form sessions: validated on local data, executed by the outbox worker.
+// Appointment sessions use local data.
 router.post('/sessions/validate', handle(async req => {
-  const { options, overlay } = await sessions.validate(req.user.salonId, sessions.parseSession(req.body));
-  return { ok: true, options, overlay };
+  const { options, overlay } = await sessions.validate(req.user.salonId, sessions.parseSession(req.body), req.appointmentAccess);
+  return req.user.role === 'specialist' ? { ok: true } : { ok: true, options, overlay };
 }));
-// Saved locally only: YClients is updated by «Отправить в YClients» (dispatch).
-router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, sessions.parseSession(req.body))));
+// Appointment sessions are excluded from dispatch.
+router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, sessions.parseSession(req.body), req.appointmentAccess)));
 // Saved locally only; explicit dispatch executes the stored full-day snapshot.
-router.get('/staff-schedule/changes', handle(req => staffSchedule.changes(req.user.salonId)));
-for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, handle(req =>
+router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
+for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), handle(req =>
   staffSchedule.recover(req.user.salonId, m.positiveId(req.params.id), action)));
 router.post('/staff-schedule', requireRole('owner', 'admin'), handle(req => staffSchedule.enqueue(
   req.user.salonId, req.user.userId || req.user.id, staffSchedule.parse(req.body))));
@@ -63,17 +81,27 @@ router.get('/week', handle(req => service.week(req.user.salonId, m.dateKey(req.q
 router.get('/month', handle(req => month.month(req.user.salonId, req.query.month)));
 router.get('/records/:id', handle(req => service.detail(req.user.salonId, m.nonZeroId(req.params.id))));
 router.get('/records/:id/history', handle(req => history.load(req.user.salonId, m.nonZeroId(req.params.id))));
+router.post('/clients/phone-match', handle(req => require('../services/journal/booking-client').lookup(req.user.salonId, req.body?.phone)));
+router.get('/clients/previous', handle(req => clientSummary.previous(req.user.salonId)));
+router.get('/clients/search', handle(req => clientSummary.search(req.user.salonId, req.query.search)));
 router.get('/clients/summary', handle(req => clientSummary.summary(req.user.salonId, req.query)));
 const cardComments = require('../services/journal/card-comments');
 router.get('/clients/:id/comments', handle(req => cardComments.list(req.user.salonId, m.positiveId(req.params.id))));
 router.post('/clients/:id/comments', handle(req => cardComments.add(req.user.salonId, m.positiveId(req.params.id),
   req.user.userId || req.user.id, req.body)));
 router.get('/clients/visits', handle(req => visitHistory.load(req.user.salonId, req.query)));
-router.get('/clients/loyalty', handle(req => clientLoyalty.load(req.user.salonId, req.query)));
+router.get('/clients/loyalty', handle(req => clientLoyalty.load(req.user.salonId, req.query, { localPasses: ['owner','admin'].includes(req.user.role) })));
 router.get('/slots', handle(req => {
   const draft = { date: m.dateKey(req.query.date), staffId: m.positiveId(req.query.staffId) };
-  if (req.query.recordId) draft.recordId = m.positiveId(req.query.recordId);
+  if (req.query.recordId) draft.recordId = m.nonZeroId(req.query.recordId);
   else {
+    const timing = {};
+    for (const key of ['duration_minutes', 'technicalBreak']) {
+      if (req.query[key] === undefined) continue;
+      if (typeof req.query[key] !== 'string' || !/^\d+$/.test(req.query[key])) m.fail('Некорректная длительность.');
+      timing[key] = Number(req.query[key]);
+    }
+    Object.assign(draft, m.createTiming(timing));
     const values = String(req.query.serviceIds || '').split(',');
     if (values.length > 10) m.fail('Слишком много услуг.');
     draft.serviceIds = [...new Set(values.map(m.positiveId))];
@@ -87,9 +115,14 @@ router.get('/slots', handle(req => {
       }
     }
   }
+  if (req.query.resourceInstanceIds !== undefined) {
+    const raw = req.query.resourceInstanceIds;
+    if (typeof raw !== 'string' || (raw && !/^\d+(,\d+)*$/.test(raw))) m.fail('Некорректный список аппаратов.');
+    draft.resourceInstanceIds = m.parseResourceInstanceIds(raw ? raw.split(',').map(Number) : []);
+  }
   return service.slots(req.user.salonId, draft);
 }));
 for (const action of ['create', 'move', 'cancel', 'confirm']) {
-  router.post('/' + action, handle(req => service.mutate(req.user.salonId, req.user.userId || req.user.id, m.parseDraft(req.body, action))));
+  router.post('/' + action, localSessionsOnly);
 }
 module.exports = router;

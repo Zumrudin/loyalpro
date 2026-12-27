@@ -34,7 +34,7 @@ initDarkMode();
 // Тёмная тема в Ivory не применяется, её выбор (lp_dark) не стирается.
 function _skinAvailable() {
   const h = location.hostname;
-  return h.startsWith('dev.') || h === 'localhost' || h === '127.0.0.1' || h === '89.125.92.223';
+  return h.startsWith('dev.') || h === 'localhost' || h === '127.0.0.1' || h === '2.57.243.49';
 }
 function _skinIvory() {
   return !_skinAvailable() || localStorage.getItem('lp_skin') !== 'classic';

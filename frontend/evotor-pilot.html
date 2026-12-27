@@ -1,0 +1,8 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тестовый заказ Эвотор · LoyalPro</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f6f2ec;color:#29241f;font:16px/1.5 system-ui,sans-serif}main{max-width:780px;margin:6vh auto;padding:24px}form{background:white;border:1px solid #ded5c9;border-radius:16px;padding:24px}h1{font-size:clamp(24px,5vw,36px)}label{display:grid;gap:4px}input,button{font:inherit;padding:8px 12px;border:1px solid #bdb1a4;border-radius:8px;min-width:0}button{cursor:pointer;background:white}button[type=submit]{background:#39312b;color:white}fieldset{display:grid;grid-template-columns:2fr 1fr 1fr auto;align-items:end;gap:8px;border:0;padding:0;margin:16px 0}a{color:inherit}@media(max-width:600px){fieldset{grid-template-columns:1fr 1fr}fieldset label:first-child{grid-column:span 2}}
+</style></head><body><main><a href="/#finance/kkm">← Финансы</a><h1>Тестовый заказ Эвотор</h1>
+<p>Откройте приложение «LoyalPro · тест» на выбранной кассе. Добавьте услуги и товары для одного чека. Тестовые услуги передаются без НДС. Заказ доступен 10 минут.</p>
+<form><label>Загрузить тестовый заказ из файла JSON<input type="file" id="import-order" accept=".json,application/json"></label><label>Код с экрана кассы<input name="code" required maxlength="19" autocomplete="off"></label>
+<button type="button" id="sample">Заполнить тестовый чек на 3 ₽</button><div id="items"></div><button type="button" id="add">Добавить товар</button><button type="button" id="add-service">Добавить услугу</button>
+<button type="submit">Подготовить заказ</button><p role="status"></p></form></main><script src="/js/evotor-pilot.js"></script></body></html>

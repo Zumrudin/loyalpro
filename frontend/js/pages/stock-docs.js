@@ -188,7 +188,7 @@ function stockOpsCost(value) {
   return value == null || value === '' || !Number.isFinite(Number(value)) ? 'Нет данных' : stockMoney(value);
 }
 function stockOpsVisit(recordId, visitAt) {
-  if (!Number.isSafeInteger(Number(recordId)) || Number(recordId) <= 0) return '—';
+  if (!Number.isSafeInteger(Number(recordId)) || Number(recordId) === 0) return '—';
   return `<button type="button" class="stock-link" ${UIEvents.attrs("click","stock-docs-7",[UIEvents.value(Number(recordId))])}>${stockEsc(visitAt?stockDate(visitAt):'Визит №'+Number(recordId))}</button>`;
 }
 function stockOperationsTable(rows) {

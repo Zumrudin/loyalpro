@@ -16,7 +16,6 @@ async function paymentAccount(q,salonId,method) {
 const { transaction } = require('./documents');
 const finOps = require('../finance-ops');
 const appointmentGoods = require('./appointment-goods');
-const { ycSearchClientIdByPhone } = require('../yclients');
 const { normalizePhoneKey } = require('../agent-gate');
 const validId = v => ['number', 'string'].includes(typeof v) && Number.isSafeInteger(Number(v)) && Number(v) > 0;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -38,23 +37,7 @@ async function resolveClient(salonId, body, q = (sql, args) => db.query(sql, arg
     if (!rows.length) rows = (await q(`SELECT id, yclients_client_id FROM clients WHERE salon_id=$1
       AND RIGHT(regexp_replace(COALESCE(phone,''),'\\D','','g'),10)=$2 LIMIT 2`, [salonId, p10])).rows;
     if (rows.length > 1) m.fail('Найдено несколько клиентов. Выберите клиента.', 409, 'ambiguous_client');
-    if (!rows.length) {
-      const salon = (await q('SELECT * FROM salons WHERE id=$1', [salonId])).rows[0];
-      if (!salon) m.fail('Салон не найден.', 404, 'not_found');
-      let ycClientId;
-      try {
-        // Единственный разрешённый внешний запрос: POST /clients/search, только чтение.
-        ycClientId = await ycSearchClientIdByPhone(salon, phone);
-      } catch (_) {
-        m.fail('Поиск клиента временно недоступен.', 502, 'client_search_unavailable');
-      }
-      if (!validId(ycClientId)) m.fail('Клиент не найден.', 404, 'client_not_found');
-      // Конкурентный импорт клиента не должен затирать его имя, телефон или бонусы.
-      rows = (await q(`INSERT INTO clients (salon_id, yclients_client_id, phone, name)
-        VALUES ($1, $2, $3, '')
-        ON CONFLICT (salon_id, yclients_client_id) DO UPDATE SET id=clients.id
-        RETURNING id, yclients_client_id`, [salonId, Number(ycClientId), phone])).rows;
-    }
+
   }
   if (!rows[0]) m.fail('Клиент не найден.', 404, 'client_not_found');
   return rows[0];

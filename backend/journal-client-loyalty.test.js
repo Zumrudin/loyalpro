@@ -73,3 +73,20 @@ test('a foreign id paired with a local phone uses the company-scoped lookup', as
   expect(yc.ycGetClientCardsStrict).toHaveBeenCalledWith(SALON, 555);
   expect(yc.ycGetClientCardsStrict).not.toHaveBeenCalledWith(SALON, 999999);
 });
+
+test('local snapshot replaces only its YClients ID and stays available offline', async () => {
+  const row = {id:123,number:'TEST',external_id:'2',state:{
+    type:{mode:'shared',title:'Local',activation:'sale',services:[{id:7,title:'Service'}]},
+    issuedOn:'2026-01-01',activatedOn:'2026-01-01',remaining:{shared:1},expiresOn:'2026-12-01'
+  }};
+  db.any.mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+  const out = await L.load(3, {}, {now:NOW,localPasses:true});
+  expect(out.abonements.map(a=>a.id)).toEqual(['local-123',5,6]);
+  expect(out.abonements[0]).toMatchObject({balance:1,active:true,network:'LoyalPro'});
+  expect(db.any.mock.calls[1][1]).toEqual([3,10]);
+  yc.ycGetClientAbonements.mockRejectedValueOnce(new Error());
+  db.any.mockResolvedValueOnce([]).mockResolvedValueOnce([row]);
+  const offline = await L.load(3, {}, {now:NOW,localPasses:true});
+  expect(offline.abonements).toHaveLength(1);
+  expect(offline.errors.abonements).toBeTruthy();
+});

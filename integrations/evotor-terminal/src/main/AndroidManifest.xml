@@ -1,0 +1,20 @@
+<manifest xmlns:tools="http://schemas.android.com/tools" xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <provider android:authorities="ru.evotor.evotorpos.inventory;ru.evotor.evotorpos.v2.receipt"/>
+        <intent><action android:name="evotor.intent.action.edit.SELL"/></intent>
+        <intent><action android:name="evo.v2.receipt.sell.openReceipt"/></intent>
+    </queries>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application tools:replace="android:allowBackup,android:label" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/network_security"
+        android:label="LoyalPro · тест" android:theme="@android:style/Theme.Material.Light">
+        <meta-data android:name="app_uuid" android:value="${evotorAppUuid}"/>
+        <activity android:name="ru.loyalpro.evotor.OrderActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+                <category android:name="android.intent.category.EVOTOR"/>
+            </intent-filter>
+            <meta-data android:name="ru.evotor.launcher.GRANTS" android:resource="@array/pilot_grants"/>
+        </activity>
+    </application>
+</manifest>

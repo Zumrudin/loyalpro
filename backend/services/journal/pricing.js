@@ -7,10 +7,10 @@ function money(value, label = 'Сумма') {
  if (!Number.isSafeInteger(cents) || cents > 100000000000) invalid(`${label}: слишком большое значение.`);
  return cents;
 }
-function line(input) {
+function line(input, allowLocal = false) {
  if (!input || typeof input !== 'object') invalid('Некорректная строка услуги.');
  const serviceId = Number(input.serviceId), quantity = Number(input.quantity);
- if (!Number.isSafeInteger(serviceId) || serviceId < 1) invalid('Некорректная услуга.');
+ if (!Number.isSafeInteger(serviceId) || !serviceId || (!allowLocal && serviceId < 0)) invalid('Некорректная услуга.');
  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) invalid('Количество — целое число от 1 до 100.');
  const unitPrice = money(input.unitPrice, 'Цена');
  const gross = unitPrice * quantity;
@@ -29,9 +29,9 @@ function line(input) {
  }
  return {serviceId,quantity,unitPrice:unitPrice/100,discount,total:total/100,gross:gross/100,discountAmount:(gross-total)/100,mode:input.mode || 'discount'};
 }
-function quote(inputs, serviceIds) {
+function quote(inputs, serviceIds, { allowLocal = false } = {}) {
  if (!Array.isArray(inputs) || !inputs.length || inputs.length > 10) invalid('Укажите от 1 до 10 строк услуг.');
- const lines = inputs.map(line), ids = lines.map(l=>l.serviceId);
+ const lines = inputs.map(input => line(input, allowLocal)), ids = lines.map(l=>l.serviceId);
  if (new Set(ids).size !== ids.length || ids.length !== serviceIds.length || serviceIds.some(id=>!ids.includes(id))) invalid('Состав расчёта не совпадает с выбранными услугами.');
  const cents=lines.reduce((sum,l)=>sum+Math.round(l.total*100),0);
  if (!Number.isSafeInteger(cents) || cents>100000000000) invalid('Сумма визита слишком большая.');

@@ -152,3 +152,31 @@ test('string zero paid_full is not a payment', () => {
   expect(normalizeRecord({ paid_full: '0', paid_amount: 0 }).paid).toBe(false);
   expect(normalizeRecord({ paid_full: '1', paid_amount: 0 }).paidFull).toBe(true);
 });
+
+// Synthetic identity fixtures only.
+test.each([
+  [{ name: 'Family Given Middle' }, 'Family Given Middle'],
+  [{ surname: 'Family', name: 'Given', patronymic: 'Middle' }, 'Family Given Middle'],
+  [{ surname: 'Family', name: 'Given' }, 'Family Given'],
+  [{}, 'Без имени'],
+])('journal formats all client name fields: %j', (client, expected) => {
+  expect(m.normalizeRecord({ ...record, client }).clientName).toBe(expected);
+});
+test('current client name changes display without changing record revisions', () => {
+  const refreshed = { ...record, _clientDisplayName: 'Renamed Synthetic' };
+  expect(m.normalizeRecord(refreshed).clientName).toBe('Renamed Synthetic');
+  expect(m.revision(refreshed)).toBe(m.revision(record));
+  expect(m.editRevision(refreshed)).toBe(m.editRevision(record));
+});
+
+test('explicit international prefix preserves short numbers and calling codes starting with 8', () => {
+  for (const digits of ['3545550100', '81355550100']) {
+    expect(m.parseDraft({...base, clientPhone: '+' + digits}, 'create').clientPhone).toBe(digits);
+  }
+});
+test('cancelled visits release staff and equipment for the full visit', () => {
+  const ctx = { ...context, resourceIds: ['5'], resources: [{ id: 5, instances: [{ id: 50 }] }] };
+  const cancelled = { ...record, attendance: -1, resource_instance_ids: [50] };
+  expect(m.slotsFor({ ...ctx, records: [cancelled] })).toContain('10:00');
+  expect(m.slotsFor({ ...ctx, records: [cancelled, { ...record, id: 9 }] })).not.toContain('10:00');
+});

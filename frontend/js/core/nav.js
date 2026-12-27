@@ -16,6 +16,15 @@ function nav(el) {
     location.hash = 'finance/' + el.dataset.financeTab;
     return;
   }
+  if (el.dataset.p === 'stock' && el.dataset.stockTab) {
+    if (!_navAllowed('stock') || (el.dataset.stockTab === 'settings' && ME?.role !== 'owner')) return;
+    closeMenu();
+    const hash = '#stock/' + el.dataset.stockTab;
+    // Let hashchange load the target once, including when already inside stock.
+    if (location.hash !== hash) location.hash = hash;
+    else if (_navPage !== 'stock') navTo('stock', { keepHash: true });
+    return;
+  }
   navTo(el.dataset.p, { reset: true });
   // Пункт-ярлык на раздел другой страницы («Лояльность» → Настройки › Уровни и
   // кэшбэк). Подсветку navTo ставит пункту БЕЗ data-stg — переносим её на ярлык.
@@ -33,7 +42,7 @@ function nav(el) {
 const NAV_PAGE_TITLES = {
   dashboard: 'Обзор клиники', workday: 'Рабочий день', 'staff-dashboard': 'Мои результаты', clients: 'Пациенты клиники',
   journal: 'Журнал записи', records: 'Записи', chat: 'Диалоги с пациентами', care: 'Продолжение заботы',
-  'service-catalog': 'Услуги', stock: 'Товары и склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
+  abonements: 'Абонементы', 'service-catalog': 'Услуги', stock: 'Склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
   'staff-analytics': 'Сотрудники', settings: 'Управление клиникой', edocs: 'Документы',
 };
 const NAV_ROLE_LBL = { owner: 'Владелец', admin: 'Администратор', specialist: 'Специалист', admin_cashier: 'Администратор-кассир' };
@@ -41,11 +50,21 @@ function _navPageTitle() {
   const t = document.getElementById('pgTitle');
   if (!t) return;
   const act = document.querySelector('#mainNav .tn.active');
-  t.textContent = act?.dataset.stg || act?.dataset.financeTab ? act.textContent.trim()
+  t.textContent = act?.dataset.stg || act?.dataset.stockTab || act?.dataset.financeTab ? act.textContent.trim()
     : (NAV_PAGE_TITLES[_navPage] || act?.textContent.trim() || '');
   const e = document.getElementById('pgEyebrow');
   const role = (typeof ME !== 'undefined' && ME) ? (NAV_ROLE_LBL[ME.role] || '') : '';
   if (e) e.textContent = [role, 'PERI CLINIC'].filter(Boolean).join(' · ');
+}
+
+function navStockHighlight(tab) {
+  const section = ({ good: 'goods', doc: 'docs', suppliers: 'storages', balances: 'reports', turnover: 'reports' })[tab] || tab || 'goods';
+  document.querySelectorAll('.tn[data-p="stock"][data-stock-tab]').forEach(item => {
+    const active = item.dataset.stockTab === section && item.style.display !== 'none';
+    item.classList.toggle('active', active);
+    if (active) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  });
 }
 
 // Группа меню (Развитие / Материалы / Управление) раскрывается кликом по заголовку.
@@ -113,6 +132,8 @@ function _navAllowed(p) {
 function navTo(p, opts) {
   opts = opts || {};
   if (typeof finPaymentBeforeNavigate === 'function' && !finPaymentBeforeNavigate(p)) return false;
+  if (p !== 'stock' && typeof stockResetLabels === 'function') stockResetLabels();
+  if (typeof resetAbonements === 'function' && _navPage === 'abonements') resetAbonements();
   _navRevision++;
   _navLoadPromise = null;
   if (typeof vdStop === 'function') vdStop();
@@ -123,7 +144,7 @@ function navTo(p, opts) {
   if (typeof stopChatPolling === 'function') stopChatPolling();
   // Опрос статусов «Документов» жив только на своей странице.
   if (typeof edStopPolling === 'function') edStopPolling();
-  document.querySelectorAll('.tn').forEach(n => n.classList.remove('active'));
+  document.querySelectorAll('.tn').forEach(n => { n.classList.remove('active'); n.removeAttribute('aria-current'); });
   // Генератор справки — под-страница раздела «Справки»: держим его пункт активным.
   const highlight = (p === 'medical-cert') ? 'cert-requests' : p;
   // подсветить пункт в ОБОИХ меню (верхнее + drawer)
@@ -142,10 +163,12 @@ function navTo(p, opts) {
   _navPage = p;
   document.body.dataset.page = p;
   _navSyncHash(p, opts);
+  if (p === 'stock') navStockHighlight((location.hash || '').split('/')[1]);
   _navAfterHighlight();
   if (p === 'dashboard')       { loadDashboard(); loadLs(); }
   if (p === 'workday')         loadWorkday();
   if (p === 'clients')         loadClients();
+  if (p === 'abonements') loadAbonements();
   if (p === 'service-catalog') loadServiceCatalog();
   if (p === 'journal') _navLoadPromise = Promise.resolve(loadJournal());
   if (p === 'records')         { setDefDates(); loadRecords(1); }
@@ -181,12 +204,14 @@ async function refreshFinanceAccess() {
   catch (_) { /* Existing role defaults remain available. */ }
 }
 function applyRoleNav(role) {
+  if (!['owner','admin'].includes(role) && typeof resetAbonements === 'function') resetAbonements();
   const rightsItem = document.querySelector('.stg-item[data-sec="access-rights"]');
   if (rightsItem) rightsItem.style.display = role === 'owner' ? '' : 'none';
   if (role !== 'owner') {
     document.getElementById('settingsFinancePermissions')?.replaceChildren();
     if (rightsItem?.classList.contains('active')) navStg('loyalty-levels', document.querySelector('.stg-item[data-sec="loyalty-levels"]'));
   }
+  if (typeof stockResetLabels === 'function') stockResetLabels();
   // покрываем оба набора пунктов: десктопное меню (#mainNav) и мобильный drawer (#mnavList)
   const navItems = document.querySelectorAll('#mainNav .tn, #mnavList .tn');
   navItems.forEach(item => {
@@ -195,7 +220,6 @@ function applyRoleNav(role) {
       ? window.financeGrants.granted === true : roles.includes(role);
     const visible = allowed && (!item.dataset.financeTab || financeMenuVisible(item.dataset.financeTab));
     item.style.display = visible ? '' : 'none';
-
     item.classList.remove('active');
   });
   // Группа без доступных роли пунктов прячется целиком; заголовок секции —
@@ -228,7 +252,7 @@ function _mobileNavAllowed(key) {
     && ['owner', 'admin'].includes(ME?.role)
     && !(typeof journal !== 'undefined' && journal.data?.date === document.getElementById('jrDate')?.value
       && (journal.data?.capabilities?.canManageSchedule === false || journal.data?.capabilities?.canEdit === false));
-  return _navAllowed(key === 'notifications' ? 'broadcasts' : key);
+  return _navAllowed(key);
 }
 function _mobileNavSync() {
   document.querySelectorAll('[data-mobile-nav]').forEach(button => {
@@ -236,7 +260,7 @@ function _mobileNavSync() {
     if (!key) return;
     button.disabled = !_mobileNavAllowed(key);
     button.title = button.disabled ? 'Недоступно с текущими правами' : '';
-    const active = key === _navPage || (key === 'notifications' && _navPage === 'broadcasts');
+    const active = key === _navPage;
     button.classList.toggle('active', active);
     if (active) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -247,7 +271,7 @@ document.addEventListener('click', async event => {
   if (!button || button.disabled || !_mobileNavAllowed(button.dataset.mobileNav)) return;
   const key = button.dataset.mobileNav;
   if (key === 'more') { openMenu(); return; }
-  const page = key === 'schedule' ? 'journal' : key === 'notifications' ? 'broadcasts' : key;
+  const page = key === 'schedule' ? 'journal' : key;
   // navTo can refuse navigation when an existing payment form has unsaved work.
   if (navTo(page, { reset: true }) === false || _navPage !== page) return;
   if (key === 'schedule') {
@@ -261,7 +285,6 @@ document.addEventListener('click', async event => {
       || jrEl('jrDate').value !== date || !jrCanManageSchedule()) return;
     if (typeof jrScheduleChangesOpen === 'function') jrScheduleChangesOpen();
   }
-  if (key === 'notifications' && typeof bcSwitchTab === 'function') bcSwitchTab('rules');
 });
 
 // ── SETTINGS SIDEBAR NAV ──
@@ -279,7 +302,10 @@ function navStg(id, el) {
   if (id === 'access-rights') finAccessSettings(document.getElementById('settingsFinancePermissions'));
   if (id === 'staff-profiles') loadStaffProfiles();
   if (id === 'agent-model') loadAgentModel();
-  if (id === 'messengers') loadMessagingAccounts();
+  if (id === 'messengers') {
+    loadMessagingAccounts();
+    loadMessagingHealth();
+  }
 }
 
 // ── LAUNCH APP ──
@@ -360,8 +386,8 @@ window.addEventListener('hashchange', () => {
     // Тот же раздел — сменился только хвост. Хвост есть у чата, дашборда и «Документов».
     if (page === 'dashboard' && typeof dashboardOnHashArg === 'function') dashboardOnHashArg(arg);
     if (page === 'chat' && typeof chatOnHashArg === 'function') chatOnHashArg(arg);
-    if (page === 'stock' && typeof stockOnHashArg === 'function') stockOnHashArg(arg);
     if (page === 'finance' && typeof financeShowRoute === 'function' && finPaymentBeforeNavigate()) financeShowRoute(arg);
+    if (page === 'stock' && typeof stockOnHashArg === 'function') stockOnHashArg(arg);
     if (page === 'edocs' && typeof edocsOnHashArg === 'function') edocsOnHashArg(arg);
     return;
   }
@@ -378,6 +404,7 @@ window.addEventListener('hashchange', () => {
 });
 
 function showLogin() {
+  if (typeof resetAbonements === 'function') resetAbonements();
   if (typeof vdStop === 'function') vdStop();
   if (typeof bcStopMonitor === 'function') bcStopMonitor();
   if (typeof edStopPolling === 'function') edStopPolling();

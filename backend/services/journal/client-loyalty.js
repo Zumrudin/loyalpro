@@ -1,7 +1,7 @@
 'use strict';
 // «Лояльность» клиента в карточке записи журнала: карты лояльности, абонементы
-// и сертификаты. Карты, абонементы и сертификаты живут в YClients (у нас их нет),
-// поэтому читаются живьём; история операций карты — наша (loyalty_card_transactions).
+// и сертификаты. К живым данным YClients добавляем локальные абонементы
+// и историю операций карты из loyalty_card_transactions.
 // Каждая часть читается отдельно: сбой одной (null + текст в errors) не прячет
 // остальные. Отдаются ВСЕ элементы с флагом active, фильтр «только активные» — на фронте.
 const { db } = require('../../db');
@@ -152,6 +152,16 @@ async function load(salonId, query = {}, deps = {}) {
     else errors.certificates = 'Не удалось получить сертификаты.';
   } else {
     errors.abonements = errors.certificates = live ? 'Телефон клиента неизвестен.' : 'Салон не подключён к YClients.';
+  }
+
+  if (client && deps.localPasses) {
+    try {
+      const rows = await db.any(`SELECT id,number,external_id,state FROM abonement_passes
+        WHERE salon_id=$1 AND client_id=$2 ORDER BY id DESC`, [salonId, client.id]);
+      if (rows.length) abonements = require('../abonements/journal').combine(rows,abonements,todayKey);
+    } catch {
+      errors.abonements = 'Не удалось загрузить локальные абонементы.';
+    }
   }
 
   return { clientId: client?.id ?? null, name: client?.name || null, phone: ph, cards, abonements, certificates, errors };

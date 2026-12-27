@@ -27,6 +27,7 @@ describe('parseOperationsQuery', () => {
       search: 'x', counterparty: 'clinic', clientSearch: '7999', documentNumber: '123', service: 44,
       paymentStatus: 'partial',
     });
+    expect(parseOperationsQuery({ service: '-44' }).service).toBe(-44);
     expect(parseOperationsQuery({ search: 'x'.repeat(300) }).search).toHaveLength(200);
     expect(() => parseOperationsQuery({ from: '2026-11-01' })).toThrow(StockError);
   });

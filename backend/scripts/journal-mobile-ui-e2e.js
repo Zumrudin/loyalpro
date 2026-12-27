@@ -46,6 +46,31 @@ async function main() {
       await page.goto(origin + '/#journal', { waitUntil: 'networkidle0' });
       await page.evaluate(async selectedDate => { jrEl('jrDate').value = selectedDate; await loadJournal(); }, date);
       await page.waitForSelector('.jr-visit');
+      // Model incoming YClients updates through refreshed day API responses.
+      const statusColors = [];
+      for (const [attendance, paidFull] of [[0, false], [2, false], [1, false], [1, true], [-1, false]]) {
+        records[1].attendance = attendance; records[1].paidFull = paidFull;
+        let desktopColor;
+        for (const width of [1280, 390, 360]) {
+          await page.setViewport({ width, height: 852 });
+          await page.evaluate(() => loadJournal({ silent: true }));
+          const state = await page.$eval('[data-record="102"]', el => {
+            const label = el.querySelector('.jr-visit-body>small');
+            return { color: getComputedStyle(el).backgroundColor,
+              display: getComputedStyle(label).display, classes: el.className };
+          });
+          assert(state.classes.includes(`jr-status-${attendance}`));
+          if (width === 1280) desktopColor = state.color;
+          else {
+            assert.equal(state.color, desktopColor, `${role}: mobile status ${attendance}, paid=${paidFull} differs from desktop`);
+            assert.notEqual(state.display, 'none', `${role}: mobile status label is hidden`);
+          }
+        }
+        statusColors.push(desktopColor);
+      }
+      assert.equal(new Set(statusColors).size, 5, 'All attendance/payment states must remain distinguishable');
+      records[1].attendance = 0; records[1].paidFull = false;
+      await page.evaluate(() => loadJournal({ silent: true }));
       for (const width of [393, 390, 360, 1280]) {
         await page.setViewport({ width, height: width === 1280 ? 900 : 852 });
         await page.evaluate(() => jrRender());
@@ -102,10 +127,14 @@ async function main() {
       await page.select('#jrStaffFilter', '');
       assert.equal(await page.$$eval('.jr-column', nodes => nodes.length), 2);
       assert.equal(await page.$eval('#mobileBottomNav', el => getComputedStyle(el).display !== 'none'), true);
-      for (const key of ['journal', 'schedule', 'clients', 'notifications', 'more']) {
+      for (const key of ['journal', 'clients', 'chat', 'more']) {
         assert(await page.$(`[data-mobile-nav="${key}"]`), `${role}: missing ${key}`);
       }
-      assert.equal(await page.$eval('[data-mobile-nav="schedule"]', el => el.disabled), !capabilities.canManageSchedule);
+      assert.equal(await page.$('[data-mobile-nav="schedule"]'), null);
+      assert.equal(await page.$$eval('#mobileBottomNav [data-mobile-nav]', nodes => nodes.length), 4);
+      assert.equal(await page.$('[data-mobile-nav="notifications"]'), null);
+      assert.equal(await page.$eval('[data-mobile-nav="chat"]', el => el.textContent.trim()), 'Сообщения');
+      assert.equal(await page.$eval('[data-mobile-nav="chat"]', el => el.disabled), specialist);
       await page.click('[data-mobile-nav="more"]');
       assert.equal(await page.$eval('#mobileBottomNav', el => el.hasAttribute('inert')), true);
       // The button can enter the viewport before its drawer finishes sliding;
@@ -159,15 +188,27 @@ async function main() {
         await page.waitForFunction(() => document.getElementById('stockSaleModal').open);
         await page.evaluate(() => document.getElementById('stockSaleModal').close());
       }
-      if (capabilities.canManageSchedule) {
-        await page.evaluate(() => { window.__quickActions = []; jrScheduleChangesOpen = () => window.__quickActions.push('schedule'); bcSwitchTab = tab => window.__quickActions.push('notifications:' + tab); });
-        await page.click('[data-mobile-nav="schedule"]');
-        await page.waitForFunction(() => window.__quickActions.includes('schedule'), {timeout: 3000}).catch(async e => { throw new Error('schedule quick action: ' + JSON.stringify(await page.evaluate(() => ({ page: _navPage, revision: _navRevision, request: journal.request, data: journal.data?.date, date: jrEl('jrDate').value, allowed: _mobileNavAllowed('schedule'), can: jrCanManageSchedule(), errors: jrEl('jrState').textContent })))); });
-        await page.click('[data-mobile-nav="notifications"]');
-        await page.waitForFunction(() => window.__quickActions.includes('notifications:rules'));
-        assert.equal(await page.evaluate(() => document.body.dataset.page), 'broadcasts');
+      // Exercise canonical chat navigation without SSE tickets or message APIs.
+      await page.evaluate(() => { window.__chatLoads = 0; loadChat = () => window.__chatLoads++; });
+      if (!specialist) {
+        await page.evaluate(() => {
+          window.__paymentBeforeNavigate = finPaymentBeforeNavigate;
+          finPaymentBeforeNavigate = () => false;
+        });
+        await page.click('[data-mobile-nav="chat"]');
+        assert.equal(await page.evaluate(() => _navPage), 'journal');
+        assert.equal(await page.evaluate(() => window.__chatLoads), 0);
+        await page.evaluate(() => { finPaymentBeforeNavigate = window.__paymentBeforeNavigate; });
+      }
+      await page.click('[data-mobile-nav="chat"]');
+      assert.equal(await page.evaluate(() => window.__chatLoads), specialist ? 0 : 1);
+      assert.equal(await page.evaluate(() => _navPage), specialist ? 'journal' : 'chat');
+      assert.equal(await page.$eval('[data-mobile-nav="chat"]', el => el.getAttribute('aria-current')), specialist ? null : 'page');
+      if (!specialist) {
+        assert.equal(await page.evaluate(() => location.hash), '#chat');
         await page.click('[data-mobile-nav="journal"]');
         await page.waitForFunction(() => document.body.dataset.page === 'journal' && journal.data);
+        assert.equal(await page.$eval('[data-mobile-nav="chat"]', el => el.classList.contains('active')), false);
       }
       assert.deepEqual(errors, [], `${role}: browser errors`);
       assert.deepEqual(writes, [], `${role}: unexpected API writes`);

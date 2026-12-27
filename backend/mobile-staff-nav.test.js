@@ -13,7 +13,8 @@ function harness(role = 'admin') {
   const context = vm.createContext({ Promise, ME: { role }, journal: { request: 0, data: null },
     document: { body: { dataset: {} }, getElementById: get, querySelector: () => null,
       querySelectorAll: selector => selector.startsWith('#mainNav .tn[data-p=')
-        ? (['owner', 'admin'].includes(context.ME.role) || selector.includes('journal') ? [{ style: {} }] : []) : [],
+        ? (['owner', 'admin'].includes(context.ME.role) || selector.includes('journal')
+          || (context.ME.role === 'admin_cashier' && selector.includes('chat')) ? [{ style: {} }] : []) : [],
       addEventListener: (key, fn) => { listeners[key] = fn; } },
     window: { addEventListener() {} }, location: { hash: '' },
     loadJournal: jest.fn(() => {
@@ -21,7 +22,7 @@ function harness(role = 'admin') {
       context.journal.data = null;
       return new Promise(resolve => { pending.push(result => { context.journal.data = result; resolve(); }); });
     }),
-    loadClients: jest.fn(), loadBroadcasts: jest.fn(async () => {}), bcSwitchTab: jest.fn(),
+    loadClients: jest.fn(), loadChat: jest.fn(), loadBroadcasts: jest.fn(async () => {}), bcSwitchTab: jest.fn(),
     jrEl: get, jrScheduleChangesOpen: jest.fn(),
     jrCanManageSchedule: () => ['owner', 'admin'].includes(context.ME.role)
       && context.journal.data?.capabilities?.canManageSchedule !== false,
@@ -59,20 +60,62 @@ test('same-page payment guard prevents loading and opening schedule', async () =
   expect(h.context.loadJournal).not.toHaveBeenCalled();
   expect(h.context.jrScheduleChangesOpen).not.toHaveBeenCalled();
 });
-test.each(['specialist', 'admin_cashier'])('%s cannot invoke management shortcuts', async role => {
+test.each(['specialist', 'admin_cashier'])('%s cannot invoke schedule management shortcut', async role => {
   const h = harness(role);
   await h.click('schedule');
-  await h.click('notifications');
   expect(h.context.loadJournal).not.toHaveBeenCalled();
   expect(h.context.loadBroadcasts).not.toHaveBeenCalled();
   expect(h.context.jrScheduleChangesOpen).not.toHaveBeenCalled();
   expect(h.context.bcSwitchTab).not.toHaveBeenCalled();
 });
-test('notification shortcut selects existing rules tab', async () => {
+test.each(['owner', 'admin', 'admin_cashier'])('%s opens existing chat from Messages', async role => {
+  const h = harness(role);
+  h.context.location.hash = '#chat/synthetic-dialog';
+  await h.click('chat');
+  expect(h.context.loadChat).toHaveBeenCalledTimes(1);
+  expect(h.run('_navPage')).toBe('chat');
+  expect(h.context.location.hash).toBe('chat');
+  expect(h.context.loadBroadcasts).not.toHaveBeenCalled();
+  expect(h.context.bcSwitchTab).not.toHaveBeenCalled();
+});
+test('specialist cannot open Messages', async () => {
+  const h = harness('specialist');
+  expect(h.context._mobileNavAllowed('chat')).toBe(false);
+  await h.click('chat');
+  expect(h.context.loadChat).not.toHaveBeenCalled();
+});
+test('payment guard blocks Messages navigation', async () => {
   const h = harness();
-  await h.click('notifications');
-  expect(h.context.loadBroadcasts).toHaveBeenCalledTimes(1);
-  expect(h.context.bcSwitchTab).toHaveBeenCalledWith('rules');
+  h.run("_navPage = 'journal'");
+  h.context.finPaymentBeforeNavigate = jest.fn(() => false);
+  await h.click('chat');
+  expect(h.context.finPaymentBeforeNavigate).toHaveBeenCalledWith('chat');
+  expect(h.context.loadChat).not.toHaveBeenCalled();
+  expect(h.run('_navPage')).toBe('journal');
+});
+test('Messages follows canonical active page and menu permission', () => {
+  const h = harness();
+  const button = { dataset: { mobileNav: 'chat' }, classList: { toggle: jest.fn() },
+    setAttribute: jest.fn(), removeAttribute: jest.fn() };
+  const original = h.context.document.querySelectorAll;
+  h.context.document.querySelectorAll = selector => selector === '[data-mobile-nav]' ? [button] : original(selector);
+  h.run("_navPage = 'chat'");
+  h.context._mobileNavSync();
+  expect(button.disabled).toBe(false);
+  expect(button.classList.toggle).toHaveBeenLastCalledWith('active', true);
+  expect(button.setAttribute).toHaveBeenLastCalledWith('aria-current', 'page');
+  h.run("_navPage = 'journal'");
+  h.context.ME.role = 'specialist';
+  h.context._mobileNavSync();
+  expect(button.disabled).toBe(true);
+  expect(button.classList.toggle).toHaveBeenLastCalledWith('active', false);
+  expect(button.removeAttribute).toHaveBeenLastCalledWith('aria-current');
+});
+test('bottom navigation replaces Notifications with Messages', () => {
+  const html = fs.readFileSync(require('node:path').join(__dirname, '../frontend/index.html'), 'utf8');
+  expect(html).toContain('data-mobile-nav="chat" aria-label="Сообщения"');
+  expect(html).not.toContain('data-mobile-nav="notifications"');
+  expect(html).not.toContain('data-mobile-nav="schedule"');
 });
 test('current-date server denial disables schedule after load, stale denial does not', async () => {
   const h = harness();

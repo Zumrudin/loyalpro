@@ -7,6 +7,12 @@ jest.mock('./services/service-catalog-policy', () => ({
 jest.mock('./config', () => ({ JWT_SECRET: 'synthetic-test-secret' }));
 jest.mock('./db', () => ({ db: { oneOrNone: jest.fn(), any: jest.fn() }, pool: { connect: jest.fn() } }));
 jest.mock('./services/service-catalog', () => ({forJournal:jest.fn(),resolve:jest.fn(),journalService:jest.requireActual('./services/service-catalog').journalService}));
+// Exercise service computations with the fixture adapter. journal-sources.test.js
+// separately checks that production requests always select the local adapter.
+jest.mock('./services/journal/sources', () => {
+  const sources = jest.requireActual('./services/journal/sources');
+  return { ...sources, forSalon: sources.live };
+});
 jest.mock('./services/journal/yclients', () => ({ list: jest.fn(), records: jest.fn(), getRecord: jest.fn(), write: jest.fn(), remove: jest.fn() }));
 const { db, pool } = require('./db');
 const yc = require('./services/journal/yclients');
@@ -18,7 +24,7 @@ const record = { id: 8, staff_id: 1, datetime: '2030-04-01T10:00:00+03:00', sean
 let conn, prior, unresolved;
 const draft = () => ({ operationId, action: 'confirm', recordId: 8, version: m.revision(record) });
 beforeEach(() => {
-  jest.clearAllMocks(); localCatalog.forJournal.mockResolvedValue({categories:[],services:[{id:70,yclientsId:7,title:'Local',duration:60,priceMin:500,staffIds:[1]}]}); prior = null; unresolved = null;
+  jest.clearAllMocks(); db.any.mockResolvedValue([]); localCatalog.forJournal.mockResolvedValue({categories:[],services:[{id:70,yclientsId:7,title:'Local',duration:60,priceMin:500,staffIds:[1]}]}); prior = null; unresolved = null;
   conn = { release: jest.fn(), query: jest.fn(async sql => {
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
     if (sql.includes('SELECT request_hash')) return { rows: prior ? [prior] : [] };
@@ -254,6 +260,23 @@ test('edit stale form fails before external write', async () => {
   await expect(service.mutate(3,4,{...draft(),action:'edit',edit:{servicesVersion:'0'.repeat(64),lines:[{serviceId:Number(record.services?.[0]?.id||1),quantity:1,unitPrice:100,discount:0}]}})).rejects.toMatchObject({code:'edit_conflict'});
   expect(yc.write).not.toHaveBeenCalled();
 });
+test('local catalog slots and prices support a service without a YClients mapping', async () => {
+  const salon = { id: 3, yclients_company_id: 30 };
+  const localRow = { id: 7, yclients_id: null, title: 'Local only', duration: 25, price_min: 100, staff: [{id: 1}] };
+  localCatalog.resolve.mockResolvedValue([localRow]);
+  const src = { kind: 'local', staff: async () => [{ id: 1 }], services: async () => [
+    { id: 7, title: 'Unrelated external ID', staff: [{ id: 2 }], duration: 3600 },
+  ], schedule: async () => [{ date: '2030-04-01', is_working: 1, slots: [{ from: '09:00', to: '12:00' }] }],
+  records: async () => [] };
+  const booking = { action: 'create', staffId: 1, date: '2030-04-01', time: '10:00',
+    serviceSource: 'internal', serviceIds: [7], quantities: { 7: 2 } };
+  expect(await service.availability(salon, booking, null, src))
+    .toMatchObject({ duration: 50, servicePayload: [{ id: -7, cost: 100 }] });
+  expect(localCatalog.resolve).toHaveBeenCalledWith(salon, [7], { includeLocal: true });
+  await expect(service.availability(salon, booking, null, { ...src, kind: 'live' }))
+    .rejects.toMatchObject({ status: 409 });
+  expect(yc.write).not.toHaveBeenCalled();
+});
 test('edit paid visit remains blocked', async () => {
   const paid={...record,paid_amount:100};yc.getRecord.mockResolvedValue(paid);
   await expect(service.mutate(3,4,{...draft(),version:m.revision(paid),action:'edit',edit:{attendance:0}})).rejects.toThrow('оплаты');
@@ -397,16 +420,17 @@ describe('parity fields (12.11.2026)', () => {
     await service.mutate(3, 4, { ...d, operationId: '32345678-1234-4123-8123-123456789012' }, { apiId: 'evil; DROP' });
     expect(yc.write.mock.calls[0][2]).not.toHaveProperty('api_id');
   });
-  test('day carries the salon label list, normalised', async () => {
-    const base = yc.list.getMockImplementation();
-    yc.list.mockImplementation(async (s, path) => path === '/labels/30' ? [{ id: 3, title: 'VIP', color: 'FF0000' }] : base(s, path));
-    const out = await service.day(3, '2030-04-01');
-    expect(out.labels).toEqual([{ id: 3, title: 'VIP', color: '#ff0000' }]);
-  });
-  test('day survives a labels failure with an empty list', async () => {
-    const base = yc.list.getMockImplementation();
-    yc.list.mockImplementation(async (s, path) => { if (path === '/labels/30') throw new Error('boom'); return base(s, path); });
-    expect((await service.day(3, '2030-04-01')).labels).toEqual([]);
+  test('even live calendars read appointment categories locally for the authenticated salon', async () => {
+    const cache = require('./services/journal/reference-cache');
+    const read = jest.spyOn(cache, 'getReference').mockResolvedValue([{ id: 3, title: 'VIP', color: 'FF0000' }]);
+    try {
+      const out = await service.day(3, '2030-04-01');
+      expect(out.labels).toEqual([{ id: 3, title: 'VIP', color: '#ff0000' }]);
+      expect(read).toHaveBeenCalledWith(3, 'labels');
+      expect(yc.list.mock.calls.some(([, path]) => path.includes('/labels/'))).toBe(false);
+      read.mockRejectedValueOnce(new Error('unavailable'));
+      expect((await service.day(3, '2030-04-01')).labels).toEqual([]);
+    } finally { read.mockRestore(); }
   });
   test('availability: explicit duration and the record technical break', async () => {
     const salon = { id: 3, yclients_company_id: 30 };
@@ -511,4 +535,49 @@ describe('canonical settings assignments for journal writes', () => {
   await expect(service.availability({id:3,yclients_company_id:30},draft,record)).resolves.toMatchObject({duration:60});
   await expect(service.availability({id:3,yclients_company_id:30},draft,{...record,staff_id:2})).rejects.toMatchObject({code:'service_assignment'});
  });
+});
+test('move slot lookup resolves an unsent record inside its salon', async () => {
+  const parent = { id: 8, status: 'queued', overlay: { kind: 'create', staffId: 1,
+    date: '2030-04-01', time: '10:00', duration: 45, services: [{ id: 7 }] } };
+  db.oneOrNone.mockImplementation(async (sql, params) => {
+    if (sql.includes('FROM journal_outbox')) {
+      expect(params).toEqual([3, 8]);
+      return parent;
+    }
+    return { id: 3, yclients_company_id: 30 };
+  });
+  const result = await service.slots(3, { date: '2030-04-01', staffId: 1, recordId: -8 });
+  expect(result.duration).toBe(45);
+  expect(result.slots).toContain('10:00');
+  expect(yc.getRecord).not.toHaveBeenCalled();
+});
+
+test('only the added portion may overlap a later staff visit', async () => {
+  const salon = { id: 3, yclients_company_id: 30 };
+  const draft = { action: 'create', staffId: 1, date: '2030-04-01', time: '09:00', serviceIds: [7] };
+  yc.records.mockResolvedValue([record]); // 10:00–11:00
+  const availability = fields => service.availability(salon, { ...draft, ...fields });
+  const shortened = await availability({ durationOverride: 30, time: '09:30' });
+  expect(shortened).toMatchObject({ duration: 30, serviceDuration: 60 });
+  expect(shortened.slots).toContain('09:30');
+  expect(await availability({})).not.toHaveProperty('overlap');
+  expect(await availability({ durationOverride: 90 })).toMatchObject({ duration: 90, overlap: true });
+  for (const fields of [
+    { time: '09:05' },                   // standard portion already occupied
+    { time: '10:00' },                   // occupied start
+    { durationOverride: 185 },            // outside shift
+    { technicalBreak: 300 },              // technical break still occupied
+    { durationOverride: 60, technicalBreak: 300 }, // only the break overlaps
+  ]) {
+    const out = await availability({ durationOverride: 90, confirmOverlap: true, ...fields });
+    expect(out).not.toHaveProperty('overlap');
+    expect(out.slots).not.toContain(fields.time || draft.time);
+  }
+  expect(await availability({ durationOverride: 120, technicalBreak: 300 })).toHaveProperty('overlap', true);
+  const src = require('./services/journal/sources').live(salon);
+  src.resources = async () => [{ id: 5, instances: [{ id: 55 }] }];
+  src.records = async () => [{ ...record, resource_instance_ids: [55] }];
+  const equipmentBusy = await service.availability(salon, { ...draft, durationOverride: 90, resourceInstanceIds: [55] }, null, src);
+  expect(equipmentBusy).not.toHaveProperty('overlap');
+  expect(equipmentBusy.slots).not.toContain(draft.time);
 });

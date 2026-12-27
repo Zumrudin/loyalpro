@@ -1,0 +1,70 @@
+{
+  "release": "/srv/loyalpro/releases/client-identity-20261124",
+  "previousRelease": "/srv/loyalpro/releases/paper-folders-20261124",
+  "backup": "/srv/loyalpro-backups/pre-client-identity-20261124",
+  "backupDumpBytes": 15400826,
+  "backupValidated": true,
+  "authorizedOperations": [
+    "deploy and restart backend",
+    "refresh one specified client name from YClients"
+  ],
+  "runtimeFiles": {
+    "backend/routes/webhook.js": {
+      "before": "f6ba7785345234f9fbea7fc5697c9eeea444714ef87e8243688be67d77cc08af",
+      "after": "1ebe9aa27f966d800db2fa7a51d56154b213be01a515a44efdc44971fd107e80"
+    },
+    "backend/services/loyalty.js": {
+      "before": "d1c8a56d1c2dfed3cab2826297c74afaabcfa0a725557c46944904841c270d96",
+      "after": "bb37159934970fd837e6fbf7e04fff3afdd52b076d792ef64403da93b76b368b"
+    },
+    "backend/services/yclients-client-identity.js": {
+      "before": null,
+      "after": "af58633ef45b13089e8f068731241382ce6d880a534f00fbe1c7ef834b8457ef"
+    },
+    "backend/services/journal/index.js": {
+      "before": "b6571aa06d30ab772345cba2828317fe29fc3f83c9c3d3417dd789e6c21f3a9f",
+      "after": "23eacd29849582d8a343c3100c32c2f4e6c86102f2cc4a3eef2a8bff68b31185"
+    },
+    "backend/services/journal/model.js": {
+      "before": "a381d9c6af862503290c49c12ebb5bccf82a30bb9f7492a3c1ef19e8bc1a39c7",
+      "after": "bece9fa5453cfd26c4edc90be64113f4c839092a993c9347db655c9aa5b7555f"
+    },
+    "backend/services/journal/overlay.js": {
+      "before": "04b1c5c2440fba6229210d7b70cb84e412897dc965b3f467d4afcdfaf7b99d30",
+      "after": "199a3a492c1511215b4b2dddde59912de9a8317679c70e564c37ecb4dfe660a8"
+    },
+    "backend/services/journal/sources.js": {
+      "before": "6cf84dbcd94ac8ee00417d388608e98ccce897afd06c0a4efc62452073d93d41",
+      "after": "16b2ee45ed1a01543ba24725fcdae014c6626b343266851981bb154736484fa6"
+    }
+  },
+  "tests": {
+    "productionCandidatePassed": 178,
+    "optInIntegrationSkipped": 9,
+    "otherHomeCareCasesNotSelected": 27,
+    "browserE2ERun": false,
+    "initialCandidateRun": "missing synthetic JWT test setting; rerun with synthetic JWT passed"
+  },
+  "productionVerification": {
+    "manifestMatches": 7,
+    "processStatus": "online",
+    "restartCount": 48,
+    "httpsRoot": 200,
+    "unauthenticatedClientsHomeCareJournal": 401,
+    "clientRowsRepaired": 1,
+    "unrelatedClientFieldsPreserved": true,
+    "prescriptionsVerified": 1,
+    "journalRecordsVerified": 5,
+    "newRuntimeErrors": 0,
+    "identityRefreshFailures": 0
+  },
+  "rollback": {
+    "application": "After confirming no newer release, atomically restore current to previousRelease and run the existing ecosystem startOrRestart as loyalpro with PM2_HOME=/srv/loyalpro/.pm2. Repeat HTTPS/auth/log checks.",
+    "data": "No schema changes. Preserve corrected identity; do not restore the full database dump. Private before-row backup exists for a separately authorized targeted recovery."
+  },
+  "limitations": [
+    "No bulk historical client repair was run.",
+    "No real patient message, booking or bonus operation was manually executed.",
+    "Live browser E2E was not run."
+  ]
+}

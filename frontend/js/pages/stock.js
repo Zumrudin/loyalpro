@@ -14,15 +14,19 @@ const _stock = {
   catalogPageSize: 25,
   selectedGoods: new Set(),
   bulkBusy: false,
+  loadRequest: 0,
 };
 const STOCK_TABS = {
+  storages: 'Склады',
   balances: 'Остатки',
   goods: 'Товары',
-  docs: 'Операции',
-  suppliers: 'Справочники',
-  'tech-cards': 'Техкарты',
+  docs: 'Складские операции',
+  suppliers: 'Поставщики и единицы измерения',
+  'tech-cards': 'Технологические карты',
   inventory: 'Инвентаризация',
   turnover: 'Оборотка',
+  reports: 'Отчеты',
+  labels: 'Печать товарных ценников',
   settings: 'Настройки',
 };
 function stockEl(id) {
@@ -75,7 +79,11 @@ function stockToday() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date());
 }
 async function loadStock() {
+  const request = ++_stock.loadRequest;
+  const role = ME?.role;
+  const current = () => request === _stock.loadRequest && ME?.role === role && /^#stock(?:\/|$)/.test(location.hash);
   if (typeof stockResetOperations === 'function') stockResetOperations();
+  if (typeof stockResetLabels === 'function') stockResetLabels();
   stockEl('stockStatus').textContent = 'Загрузка…';
   try {
     // Категории относятся к салону: не переносим их при смене контекста.
@@ -84,14 +92,15 @@ async function loadStock() {
     _stock.goods = [];
     _stock.selectedGoods.clear();
     _stock.catalogPage = 1;
-    _stock.dictionaries = await stockApi('/dictionaries');
-    stockEl('stockTabBtn-settings').hidden = ME?.role !== 'owner';
+    const dictionaries = await stockApi('/dictionaries');
+    if (!current()) return;
+    _stock.dictionaries = dictionaries;
     stockRenderFilters();
     await stockOnHashArg((location.hash || '').replace(/^#stock\/?/, ''));
     await stockLoadCounters();
-    stockEl('stockStatus').textContent = '';
+    if (current()) stockEl('stockStatus').textContent = '';
   } catch (e) {
-    stockEl('stockStatus').textContent = e.message;
+    if (current()) stockEl('stockStatus').textContent = e.message;
   }
 }
 async function stockOnHashArg(arg) {
@@ -111,23 +120,43 @@ async function stockOnHashArg(arg) {
 }
 async function stockSwitchTab(tab, updateHash = true) {
   if (!STOCK_TABS[tab]) return;
+  if (tab !== 'labels' && typeof stockResetLabels === 'function') stockResetLabels();
   _stock.tab = tab;
   stockEl('page-stock').classList.toggle('stock-operations-active', tab === 'docs');
   if (tab !== 'goods') stockUnmountCatalogTools();
+  const pane = tab === 'reports' ? 'turnover' : tab;
   for (const key of Object.keys(STOCK_TABS)) {
-    stockEl('stockTab-' + key).hidden = key !== tab;
-    stockEl('stockTabBtn-' + key).classList.toggle('active', key === tab);
+    const node = stockEl('stockTab-' + key);
+    if (node) node.hidden = key !== pane;
   }
   if (updateHash && location.hash !== '#stock/' + tab) {
     location.hash = 'stock/' + tab;
     return;
   }
   stockEl('stockFilters').hidden = !['goods', 'balances'].includes(tab);
+  const title = stockEl('stockSectionTitle');
+  if (title) title.textContent = STOCK_TABS[tab];
+  const refsNav = stockEl('stockRefsNav');
+  const reportsNav = stockEl('stockReportsNav');
+  if (refsNav) refsNav.hidden = !['storages', 'suppliers'].includes(tab);
+  if (reportsNav) reportsNav.hidden = !['reports', 'turnover', 'balances'].includes(tab);
+  for (const group of [refsNav, reportsNav]) {
+    if (!group || typeof group.querySelectorAll !== 'function') continue;
+    group.querySelectorAll('a').forEach(link => {
+      const active = link.getAttribute('href') === '#stock/' + (tab === 'turnover' ? 'reports' : tab);
+      if (active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  if (typeof navStockHighlight === 'function') { navStockHighlight(tab); _navAfterHighlight(); }
   const loaders = {
     docs: stockLoadDocs,
     suppliers: stockLoadRefs,
+    storages: () => stockLoadRefs('storages'),
     inventory: stockLoadInventory,
     turnover: stockLoadTurnover,
+    reports: stockLoadTurnover,
+    labels: () => stockLoadLabels(),
     settings: stockLoadSettings,
     'tech-cards': () => ecoLoadTechCards('stockTechCards'),
   };

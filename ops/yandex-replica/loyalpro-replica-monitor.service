@@ -1,0 +1,7 @@
+[Unit]
+Description=Check LoyalPro replica health
+After=postgresql@18-main.service
+ConditionPathExists=!/etc/loyalpro-replica/ACTIVE
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/loyalpro-replica-status

@@ -371,7 +371,7 @@ function checkFabricatedUnavailabilityReason(text) {
 // 79265824264: «на 18:00 все три процедуры подряд уже не помещаются» при 18:00
 // в starts стыковки) — прежний список знал только формы про одиночный слот.
 const UNAVAILABLE_RE =
-  /(занят[а-яё]*|недоступн[а-яё]*|нет\s+свободн[а-яё]*|уже\s+нет|не\s+получ[а-яё]*|не\s+выйдет|не\s+остал[а-яё]*|нет\s+(?:окошк|окн|врем)[а-яё]*|не\s+помещ[а-яё]*|не\s+помест[а-яё]*|не\s+влез[а-яё]*)/iu;
+  /(занят[а-яё]*|недоступн[а-яё]*|нет\s+свободн[а-яё]*|свободн[а-яё]*\s+(?:окошк|окн|окон|врем)[а-яё]*[^.!?;\n]{0,40}?(?<![\p{L}])нет(?![\p{L}])|уже\s+нет|не\s+получ[а-яё]*|не\s+выйдет|не\s+остал[а-яё]*|нет\s+(?:окошк|окн|врем)[а-яё]*|не\s+помещ[а-яё]*|не\s+помест[а-яё]*|не\s+влез[а-яё]*)/iu;
 
 function checkFalseUnavailability(text, opts = {}) {
   const free = opts.freeTimes;
@@ -588,8 +588,7 @@ const FABRICATION_TYPES = new Set([
   'false_unavailability', 'alien_time_attribution', 'fabricated_unavailability_reason',
   'unverified_offer_date',
 ]);
-const SAFE_FALLBACK_TEXT = 'Понимаю Вас. Напишите, какой день и половина дня Вам удобнее, '
-  + 'и я посмотрю свободные окошки.';
+const SAFE_FALLBACK_TEXT = 'Понимаю Вас. Могу предложить другое время или проверить другого специалиста. Что для Вас удобнее?';
 function fabricationViolations(violations) {
   return (violations || []).filter(v => FABRICATION_TYPES.has(v.type));
 }

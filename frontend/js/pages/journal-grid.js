@@ -14,6 +14,7 @@ function jrCellState(staff, minute, date, records, now = Date.now(), cellMinutes
   return 'free';
 }
 function jrGridCreate(staffId, time, date) {
+  if (!jrCanCreateAppointment()) return;
   if (!journal.data) return;
   const day = journal.view === 'week' && journal.week ? journal.week.days.find(d => d.date === date) : null;
   const staff = day ? { id: journal.week.staff.id, workRanges: day.workRanges || [] } : jrStaffList().find(s => s.id === staffId);
@@ -87,7 +88,7 @@ function jrColumnHtml(s, date, records, allRecords, start, end, now) {
     const state = jrCellState(s, t, date, allRecords, now, step), time = jrTimeLabel(t);
     const position = `top:${(t - start) * pxPerMin}px;height:${step * pxPerMin}px`;
     const classes = `jr-cell jr-cell-${state}${t % 60 === 0 ? ' jr-cell-hour' : ''}`;
-    cells += state === 'free'
+    cells += state === 'free' && jrCanCreateAppointment()
       ? `<button type="button" class="${classes}" data-staff="${s.id}" data-date="${date}" data-time="${time}" style="${position}" aria-label="${jrEscape(time + ' — новая запись, ' + (s.name || ''))}"><span>${time} Новый сеанс</span></button>`
       : `<div class="${classes}" style="${position}" aria-hidden="true">${state === 'break' && prev !== 'break' ? '<span>Перерыв</span>' : ''}</div>`;
     prev = state;
@@ -147,7 +148,7 @@ function jrHeadingIdentity(staff, date) {
 function jrCalendarHtml({ start, end, columnCount, headings, columns, corner = 'Время', week = false }) {
   const labels = jrHourLabels(start, end);
   const height = (end - start) * jrPxPerMin();
-  const create = jrIsMobile() && !week && jrCanEditJournal()
+  const create = jrIsMobile() && !week && jrCanCreateAppointment()
     ? '<button type="button" class="jr-mobile-create" data-jr-create aria-label="Новая запись">+</button>' : jrEscape(corner);
   return `<div class="jr-calendar${week ? ' jr-week' : ''}" data-start="${start}" data-end="${end}" style="--jr-columns:${columnCount};--jr-height:${height}px"><div class="jr-corner">${create}</div>${headings}<div class="jr-corner jr-corner-right" aria-hidden="true">Время</div><div class="jr-hours">${labels}<span class="jr-now-label" hidden></span></div>${columns}<div class="jr-hours jr-hours-right" aria-hidden="true">${labels}</div></div>`;
 }
@@ -191,7 +192,7 @@ function jrStartNowClock(grid) {
 }
 function jrBindGrid(grid) {
   grid.querySelectorAll('[data-jr-create]').forEach(button => {
-    button.addEventListener('click', () => { if (jrCanEditJournal()) jrForm(); });
+    button.addEventListener('click', () => { if (jrCanCreateAppointment()) jrForm(); });
   });
   grid.querySelectorAll('[data-record]').forEach(el => {
     // A click right after a drag is the end of that drag, not «open the card».
@@ -313,7 +314,7 @@ function jrDragAllowed(r) {
 // session, while the grid keeps deleted, continued, locked, and malformed cards
 // inert.
 function jrResizeAllowed(r) {
-  return !!r && !r.continued && !r.deleted && !jrLocked(r) && /^\d\d:\d\d$/.test(r.time || '');
+  return jrCanEditJournal() && !!r && !r.continued && !r.deleted && !jrLocked(r) && /^\d\d:\d\d$/.test(r.time || '');
 }
 // Visits of one column's date: in the week a continuation on the next day has
 // the SAME id as the original, so the id alone picks the wrong block.
@@ -457,6 +458,7 @@ async function jrDragEnd(ev) {
 }
 // Same session endpoint as the forms; saved locally, sent by «Отправить в YClients».
 async function jrDragSave(body) {
+  if (!jrCanEditJournal()) return false;
   try {
     await jrApi('sessions', body);
     notify('Сохранено в журнале.');

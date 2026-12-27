@@ -49,6 +49,7 @@ const ECO_SERVICE_COLS = [
   { key: 'operating_pct', title: '%', fmt: 'pct' },
   { key: 'profit_per_hour', title: '₽/час', fmt: 'money' },
 ];
+const ECO_STAFF_COLS = [{ ...ECO_SERVICE_COLS[0], title: 'Сотрудник' }, ...ECO_SERVICE_COLS.slice(1)];
 function ecoFmt(v, fmt) {
   if (fmt === 'money') return ecoMoney(v);
   if (fmt === 'pct') return ecoPct(v);
@@ -113,17 +114,27 @@ function ecoSortNext(state, key) {
 }
 
 /** Плитки сводки периода: {kpi, title, sub} — строки уже отформатированы, без HTML. */
-function ecoSummaryTiles(s) {
+function ecoSummaryTiles(s, { includeSalonRates = true } = {}) {
   const c = s.coverage || {};
   const bonus = Number(s.bonus_redeemed) > 0 ? ` · бонусов списано ${ecoMoney(s.bonus_redeemed)}` : '';
   return [
     { kpi: ecoMoney(s.revenue), title: 'Выручка', sub: `${ecoNum(s.visits)} визитов · ${ecoNum(s.hours, 0)} ч${bonus}` },
     { kpi: ecoMoney(s.contribution), title: 'Маржинальная прибыль', sub: ecoPct(s.contribution_pct) },
     { kpi: ecoMoney(s.operating_profit), title: 'Операционная прибыль', sub: `${ecoPct(s.operating_pct)} · УСН ≈ ${ecoMoney(s.usn_estimate)}` },
-    { kpi: `${ecoNum(s.rate_minute_fact, 1)} ₽`, title: 'Ставка минуты (факт)',
-      sub: Number(s.rate_minute_capacity) > 0 ? `при полной загрузке ${ecoNum(s.rate_minute_capacity, 1)} ₽ · простой ${ecoMoney(s.idle_cost)}` : 'график сотрудников не загружен' },
+    ...(includeSalonRates ? [{ kpi: `${ecoNum(s.rate_minute_fact, 1)} ₽`, title: 'Ставка минуты (факт)',
+      sub: Number(s.rate_minute_capacity) > 0 ? `при полной загрузке ${ecoNum(s.rate_minute_capacity, 1)} ₽ · простой ${ecoMoney(s.idle_cost)}` : 'график сотрудников не загружен' }] : []),
     { kpi: ecoPct(c.consumables_share), title: 'Визитов со списаниями', sub: `${ecoNum(c.services_without_tech_card)} из ${ecoNum(c.services_total)} услуг без техкарты` },
     { kpi: ecoNum((c.goods_without_price || []).length), title: 'Товаров без цены', sub: `${ecoNum(c.staff_without_pay_rule)} сотрудников без правила оплаты` },
+  ];
+}
+
+function ecoSalonContextTiles(s) {
+  const capacityKnown = Number(s.capacity_minutes) > 0;
+  return [
+    { kpi: `${ecoNum(s.rate_minute_fact, 1)} ₽`, title: 'Ставка минуты (факт)' },
+    { kpi: capacityKnown ? `${ecoNum(s.rate_minute_capacity, 1)} ₽` : '—', title: 'Ставка минуты при полной загрузке',
+      sub: capacityKnown ? `По графику ${ecoNum(s.capacity_minutes / 60, 1)} ч` : 'График сотрудников не загружен' },
+    { kpi: ecoMoney(s.idle_cost), title: 'Стоимость простоя' },
   ];
 }
 
@@ -245,11 +256,12 @@ function ecoParseManualItems(title, rows) {
   if (!rows || !rows.length) return { error: 'Добавьте хотя бы одну позицию' };
   const items = [];
   for (const [i, r] of rows.entries()) {
-    const gid = ecoParseNumber(r.goodId);
+    const local = /^local:([1-9]\d*)$/.exec(String(r.goodId));
+    const gid = local ? Number(local[1]) : ecoParseNumber(r.goodId);
     const amount = ecoParseNumber(r.amount);
     if (!Number.isInteger(gid) || gid <= 0) return { error: `Позиция ${i + 1}: выберите товар` };
     if (!(amount > 0)) return { error: `Позиция ${i + 1}: количество больше 0` };
-    items.push({ goodId: gid, amount, unit: String(r.unit || '').trim() });
+    items.push({ ...(local ? {goodRowId: gid} : {goodId: gid}), amount, unit: String(r.unit || '').trim() });
   }
   return { value: { title: t, items } };
 }
@@ -273,32 +285,40 @@ function ecoOptId(v, label) {
 }
 
 // ── Схемы оплаты труда (зеркало parsePayScheme / pay-rules.js бэкенда) ──
-function ecoLineIsFallback(l) { return !((l && l.services) || []).length && !((l && l.categories) || []).length; }
-/** Конфликты линий: [{kind:'service'|'category'|'fallback', id, lines:[i,j]}] — та же логика, что schemeLineConflicts на бэкенде. */
+function ecoLineItemType(l) { return l && (l.itemType || l.item_type) === 'goods' ? 'goods' : 'service'; }
+function ecoLineIsFallback(l) {
+  const keys = ecoLineItemType(l) === 'goods' ? ['goods', 'goodsCategories', 'goods_categories'] : ['services', 'categories'];
+  return keys.every(key => !((l && l[key]) || []).length);
+}
+/** Каталоги услуг и товаров имеют независимые ID и fallback-линии. */
 function ecoSchemeConflicts(lines) {
-  const out = []; const seen = { service: new Map(), category: new Map() }; const fallbacks = [];
+  const out = [], seen = new Map(), fallbacks = { service: [], goods: [] };
   (lines || []).forEach((l, i) => {
-    for (const [kind, key] of [['service', 'services'], ['category', 'categories']]) {
-      for (const id of (l[key] || [])) {
-        const k = String(id); const first = seen[kind].get(k);
-        if (first === undefined) seen[kind].set(k, i);
-        else if (first !== i && !out.some(c => c.kind === kind && String(c.id) === k)) out.push({ kind, id: Number(id), lines: [first, i] });
+    const itemType = ecoLineItemType(l);
+    const targets = itemType === 'goods' ? [['goods', 'goods'], ['goodsCategory', 'goodsCategories']] : [['service', 'services'], ['category', 'categories']];
+    for (const [kind, key] of targets) {
+      for (const id of (l[key] || (key === 'goodsCategories' ? l.goods_categories : []) || [])) {
+        const k = `${kind}:${id}`, first = seen.get(k);
+        if (first === undefined) seen.set(k, i);
+        else if (first !== i && !out.some(c => c.kind === kind && String(c.id) === String(id))) out.push({ kind, id: Number(id), lines: [first, i] });
       }
     }
-    if (ecoLineIsFallback(l)) fallbacks.push(i);
+    if (ecoLineIsFallback(l)) fallbacks[itemType].push(i);
   });
-  if (fallbacks.length > 1) out.push({ kind: 'fallback', id: null, lines: fallbacks.slice(0, 2) });
+  for (const [type, indices] of Object.entries(fallbacks)) {
+    if (indices.length > 1) out.push({ kind: type === 'goods' ? 'goodsFallback' : 'fallback', id: null, lines: indices.slice(0, 2) });
+  }
   return out;
 }
-/** names: {services: Map(id→title), categories: Map(id→title)} — имена вместо «#id», когда известны. */
 function ecoSchemeConflictText(c, names) {
   const [a, b] = c.lines.map(i => i + 1);
-  if (c.kind === 'fallback') return `Линия «остальные услуги» может быть только одна (линии ${a} и ${b})`;
-  const map = (names || {})[c.kind === 'service' ? 'services' : 'categories'];
-  const nm = map && map.get ? map.get(String(c.id)) : null;
-  return `${c.kind === 'service' ? 'Услуга' : 'Категория'} ${nm ? `«${nm}»` : `#${c.id}`} стоит в линиях ${a} и ${b} — оставьте её в одной`;
+  if (c.kind === 'fallback' || c.kind === 'goodsFallback') return `Линия «${c.kind === 'goodsFallback' ? 'остальные товары' : 'остальные услуги'}» может быть только одна (линии ${a} и ${b})`;
+  const keys = { service: 'services', category: 'categories', goods: 'goods', goodsCategory: 'goodsCategories' };
+  const labels = { service: 'Услуга', category: 'Категория', goods: 'Товар', goodsCategory: 'Категория товаров' };
+  const map = (names || {})[keys[c.kind]], nm = map && map.get ? map.get(String(c.id)) : null;
+  return `${labels[c.kind]} ${nm ? `«${nm}»` : `#${c.id}`} стоит в линиях ${a} и ${b} — оставьте её в одной`;
 }
-/** Форма схемы → тело POST/PUT /pay-schemes. f: {title, note, lines:[{percent, base, mult, fixed, categories:[ids], services:[ids]}], names}. */
+/** Явный выбор режима обязателен для старых линий с фиксированной оплатой. */
 function ecoParseSchemeForm(f) {
   const title = String(f.title || '').trim();
   if (!title) return { error: 'Укажите название схемы' };
@@ -306,20 +326,24 @@ function ecoParseSchemeForm(f) {
   const src = f.lines || [];
   if (!src.length) return { error: 'Добавьте хотя бы одну линию' };
   if (src.length > 50) return { error: 'Не больше 50 линий' };
-  const ids = (arr) => [...new Set((arr || []).map(x => Number(x)).filter(x => Number.isInteger(x) && x > 0))];
+  const ids = (arr) => [...new Set((arr || []).map(Number).filter(x => Number.isInteger(x) && x > 0))];
   const lines = [];
   for (const [i, l] of src.entries()) {
     const n = i + 1;
-    const percent = ecoStrictNumber(l.percent);
+    if (l.itemType !== 'service' && l.itemType !== 'goods') return { error: `Линия ${n}: выберите услуги или косметику` };
+    if (l.payType !== 'percent' && l.payType !== 'fixed') return { error: `Линия ${n}: выберите процент или фикс за единицу; прежний фикс начислялся за визит` };
+    const percent = l.payType === 'percent' ? ecoStrictNumber(l.percent) : 0;
     if (!(percent >= 0 && percent <= 100)) return { error: `Линия ${n}: процент — число от 0 до 100` };
     if (l.base !== 'gross' && l.base !== 'net_of_materials') return { error: `Линия ${n}: выберите базу` };
+    if (l.itemType === 'goods' && l.base !== 'gross') return { error: `Линия ${n}: база косметики — выручка после скидки` };
     const multRaw = String(l.mult === null || l.mult === undefined ? '' : l.mult).trim();
     const mult = multRaw === '' ? null : ecoStrictNumber(multRaw);
     if (mult !== null && !(mult >= 1 && mult <= 3)) return { error: `Линия ${n}: коэффициент ФОТ — от 1 до 3 (пусто — из настроек)` };
-    const fixedRaw = String(l.fixed === null || l.fixed === undefined ? '' : l.fixed).trim();
-    const fixed = fixedRaw === '' ? 0 : ecoStrictNumber(fixedRaw);
-    if (!(fixed >= 0 && fixed <= 1e7)) return { error: `Линия ${n}: фикс за визит — число от 0` };
-    lines.push({ percent, base: l.base, payrollMultiplier: mult, fixedPerVisit: fixed, categories: ids(l.categories), services: ids(l.services) });
+    const fixed = l.payType === 'fixed' ? ecoStrictNumber(l.fixed) : 0;
+    if (!(fixed >= 0 && fixed <= 1e7)) return { error: `Линия ${n}: фикс за единицу — число от 0 до 10 000 000` };
+    const goods = l.itemType === 'goods';
+    lines.push({ itemType: l.itemType, payType: l.payType, percent, base: l.base, payrollMultiplier: mult, fixedPerUnit: fixed,
+      categories: goods ? [] : ids(l.categories), services: goods ? [] : ids(l.services), goods: goods ? ids(l.goods) : [], goodsCategories: goods ? ids(l.goodsCategories) : [] });
   }
   const c = ecoSchemeConflicts(lines);
   if (c.length) return { error: ecoSchemeConflictText(c[0], f.names) };
@@ -327,15 +351,19 @@ function ecoParseSchemeForm(f) {
   if (note.length > 500) return { error: 'Заметка — не длиннее 500 символов' };
   return { value: { title, note, lines } };
 }
-/** Подпись линии в карточке схемы (линия в форме API: payroll_multiplier, fixed_per_visit). */
 function ecoLineText(l) {
-  const parts = [`${ecoNum(Number(l.percent), Number.isInteger(Number(l.percent)) ? 0 : 2)} % ${l.base === 'net_of_materials' ? 'от выручки − материалы' : 'от выручки'}`];
+  const goods = ecoLineItemType(l) === 'goods', modern = l.pay_type === 'percent' || l.pay_type === 'fixed';
+  const parts = [];
+  if (goods) parts.push('Косметика');
+  if (l.pay_type === 'fixed') parts.push(`фикс ${ecoMoney(Number(l.fixed_per_unit))} за единицу`);
+  else parts.push(`${ecoNum(Number(l.percent), Number.isInteger(Number(l.percent)) ? 0 : 2)} % ${l.base === 'net_of_materials' ? 'от выручки − материалы' : 'от выручки'}`);
   const m = Number(l.payroll_multiplier); if (m > 0) parts.push(`ФОТ ×${ecoNum(m, 3).replace(/,?0+$/, '')}`);
-  const f = Number(l.fixed_per_visit); if (f > 0) parts.push(`фикс ${ecoMoney(f)}`);
-  const nc = (l.categories || []).length, ns = (l.services || []).length; const scope = [];
-  if (nc) scope.push(`${nc} ${ecoPlural(nc, 'категория', 'категории', 'категорий')}`);
-  if (ns) scope.push(`${ns} ${ecoPlural(ns, 'услуга', 'услуги', 'услуг')}`);
-  parts.push(scope.length ? scope.join(', ') : 'остальные услуги');
+  const f = Number(l.fixed_per_visit); if (!modern && f > 0) parts.push(`фикс ${ecoMoney(f)} за визит (прежняя линия)`);
+  const nc = (goods ? l.goods_categories || l.goodsCategories || [] : l.categories || []).length;
+  const ns = (goods ? l.goods || [] : l.services || []).length, scope = [];
+  if (nc) scope.push(`${nc} ${ecoPlural(nc, 'категория', 'категории', 'категорий')}${goods ? ' товаров' : ''}`);
+  if (ns) scope.push(`${ns} ${goods ? ecoPlural(ns, 'товар', 'товара', 'товаров') : ecoPlural(ns, 'услуга', 'услуги', 'услуг')}`);
+  parts.push(scope.length ? scope.join(', ') : goods ? 'остальные товары' : 'остальные услуги');
   return parts.join(' · ');
 }
 /** Форма назначения → тело POST/PUT /pay-assignments. */

@@ -15,6 +15,9 @@ const localCatalog = require('../service-catalog');
 const paymentsLocal = require('./payments-local');
 const finOps = require('../finance-ops');
 const audit = require('./audit');
+const consumables = require('../stock/consumables');
+const stockStore = require('../stock/store');
+const { StockError } = require('../stock/model');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_PAYMENTS = 10, MAX_REMOVES = 10, MAX_DROPS = 10;
@@ -45,7 +48,7 @@ function parsePayment(p) {
 }
 function parseRemove(p) {
   if (!isObject(p)) m.fail('Некорректное удаление оплаты.');
-  return { transactionId: m.positiveId(p.transactionId), ...methodOf(p) };
+  return { transactionId: m.nonZeroId(p.transactionId), ...methodOf(p) };
 }
 // A payment saved in the journal but not yet sent: dropped from its package locally.
 function parseDrop(p) {
@@ -73,6 +76,10 @@ function parseSession(body) {
   } else {
     if (!isObject(body.create)) m.fail('Некорректные данные новой записи.');
     const { operationId, ...draft } = m.parseDraft({ ...body.create, operationId: body.sessionId }, 'create');
+    const { customColor, labelIds, resourceInstanceIds } = body.create;
+    if (customColor !== undefined || labelIds !== undefined || resourceInstanceIds !== undefined) {
+      Object.assign(draft, require('./record-edit').parse({ customColor, labelIds, resourceInstanceIds }));
+    }
     out.create = draft;
   }
   if (present(body.edit)) {
@@ -142,44 +149,67 @@ function buildSteps(session) {
 
 async function salonFor(salonId) {
   const salon = await db.oneOrNone('SELECT * FROM salons WHERE id=$1', [salonId]);
-  if (!salon?.yclients_company_id) m.fail('Журнал записи не подключён для салона.', 409);
+  if (!salon) m.fail('Салон не найден.', 404);
   return salon;
 }
 async function createServices(salon, draft, available, src) {
   if (draft.serviceSource === 'internal') {
-    // YClients ids (as in a mirrored record): the unsent new record must be
-    // editable in the card exactly like a saved one.
-    const rows = await localCatalog.resolve(salon, draft.serviceIds);
+    // Linked services keep the same ID as mirrored visits. The negative ID
+    // of a local-only service keeps it distinct from every linked service.
+    const rows = await localCatalog.resolve(salon, draft.serviceIds, { includeLocal: src.kind === 'local' });
     return rows.map((s, i) => {
       const line = draft.lines?.find(l => l.serviceId === Number(s.id));
       const p = available.servicePayload?.[i] || {};
       const cost = line ? line.total : Number(p.cost) || 0;
-      return { ...p, id: Number(s.yclients_id) || Number(s.id), title: String(s.title || ''), amount: line ? line.quantity : Number(p.amount) || 1,
+      const catalogServiceId = Number(s.id);
+      const yclientsId = Number(s.yclients_id);
+      const stockServiceId = yclientsId || -catalogServiceId;
+      return { ...p, id: stockServiceId, catalogServiceId, stockServiceId,
+        title: String(s.title || ''), amount: line ? line.quantity : Number(p.amount) || 1,
         ...(line ? { cost_per_unit: line.unitPrice, first_cost: line.gross, discount: line.discount } : {}), cost };
     });
   }
   const all = await src.services();
   return draft.serviceIds.map(id => {
     const s = all.find(x => Number(x.id) === id) || {};
-    return { id, title: String(s.title || ''), cost: Number(s.price_min) || 0 };
+    return { id, stockServiceId: id, title: String(s.title || ''), cost: Number(s.price_min) || 0 };
   });
 }
 const busy = () => m.fail('Время уже занято. Выберите другое.', 409, 'slot_taken');
 
-async function validate(salonId, session) {
+function compositionOf(services) {
+  const counts = new Map();
+  for (const service of services || []) {
+    const id = Number(service.stockServiceId ?? service.id);
+    const quantity = Number(service.amount ?? service.quantity) || 1;
+    counts.set(id, (counts.get(id) || 0) + quantity);
+  }
+  return [...counts].sort(([a], [b]) => a - b);
+}
+
+async function validate(salonId, session, appointmentAccess) {
   const salon = await salonFor(salonId);
   // Local when local-first is on and the cache is warm, else live (rollback).
   const src = await sources.forSalon(salon);
   let overlay, ctx, attendance, droppedPayments = [];
+  let compositionChanged = false;
   if (session.create) {
     const d = session.create;
-    const available = await index.availability(salon, d, null, src);
-    if (!available.slots.includes(d.time)) busy();
+    if (d.selectedClientId && appointmentAccess && (!appointmentAccess.viewPhone || !appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
+    const selectedClient = await require('./booking-client').verify(salonId, d);
+    const available = await index.availability(salon, d, null, src, appointmentAccess);
+    if (!available.slots.includes(d.time)) {
+      if (!available.overlap) busy();
+      if (!d.confirmOverlap) m.fail('Увеличенное время визита пересекается со следующей записью специалиста.', 409, 'RECORD_OVERLAP');
+    }
     overlay = {
+      ...await require('./record-edit').appearance(d, src),
+      ...(d.resourceInstanceIds !== undefined ? { resource_instance_ids: d.resourceInstanceIds } : {}),
+      ...(d.technicalBreak !== undefined ? { technical_break_duration: d.technicalBreak } : {}),
       kind: 'create', date: d.date, time: d.time, staffId: d.staffId, duration: available.duration,
       services: await createServices(salon, d, available, src),
       ...(d.lines ? { lines: d.lines.map(l => ({ serviceId: l.serviceId, quantity: l.quantity, total: l.total })) } : {}),
-      client: { name: d.clientName, phone: d.clientPhone }, comment: d.comment, attendance: 0,
+      client: { name: d.clientName, phone: d.clientPhone, ...(selectedClient ? {localId: Number(selectedClient.id)} : {}) }, comment: d.comment, attendance: 0,
     };
     ctx = await paymentsLocal.createContext(salonId, overlay);
     attendance = 0;
@@ -225,6 +255,7 @@ async function validate(salonId, session) {
     if (session.move) {
       // A move saved together with a new length/break is checked with them.
       const draft = { action: 'move', recordId: session.recordId, ...session.move,
+        ...(session.edit?.resourceInstanceIds !== undefined ? { resourceInstanceIds: session.edit.resourceInstanceIds } : {}),
         ...(session.edit?.seanceLength !== undefined ? { durationOverride: session.edit.seanceLength } : {}),
         ...(session.edit?.technicalBreak !== undefined ? { technicalBreak: session.edit.technicalBreak } : {}) };
       const available = await index.availability(salon, draft, record, src);
@@ -239,7 +270,14 @@ async function validate(salonId, session) {
       const moved = session.move ? { ...record, datetime: patch.datetime, staff_id: patch.staff_id } : record;
       const localPayment = paymentsLocal.localOptions(ctx);
       const paid = localPayment.paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
-      Object.assign(patch, await require('./record-edit').patch(salon, moved, session.edit, src, index.availability, paid));
+      Object.assign(patch, await require('./record-edit').patch(salon, moved, session.edit, src, index.availability, paid, appointmentAccess));
+      if (patch.services) {
+        compositionChanged = JSON.stringify(compositionOf(patch.services)) !== JSON.stringify(compositionOf(record.services));
+      }
+      if (patch.client) {
+        const matches = await require('./booking-client').matches(salonId, patch.client.phone);
+        if (matches.length === 1 && matches[0].name === patch.client.name) patch.client.localId = Number(matches[0].id);
+      }
       // Display only: the worker builds the YClients body itself; the flag goes
       // to journal_record_prefs (task 5), never into PUT /record.
       if (session.edit.notifyClient !== undefined) patch.notify_client = session.edit.notifyClient;
@@ -273,12 +311,10 @@ async function validate(salonId, session) {
     const taken = new Set((ctx.queued || []).filter(q => q.kind === 'remove_payment').map(q => q.method + ':' + q.transactionId));
     for (const r of session.removePayments) {
       const key = r.method + ':' + r.transactionId;
-      // A transaction absent from the local ledger (e.g. paid in YClients) is
-      // allowed: payments.pay re-checks membership and amount live. One that
-      // IS in the ledger must match it exactly.
+      // Reversals require an identifiable payment already present in this visit.
       const known = paid.find(p => p.method === r.method && p.id === r.transactionId);
       const mismatch = known && (known.methodId !== r.methodId || kop(known.amount) !== kop(r.amount));
-      if (mismatch || taken.has(key)) m.fail('Транзакция уже изменена.', 409);
+      if (!known || mismatch || taken.has(key)) m.fail('Транзакция уже изменена.', 409);
       taken.add(key);
       queued.push({ kind: 'remove_payment', transactionId: r.transactionId, method: r.method, methodId: r.methodId, amount: r.amount });
     }
@@ -288,11 +324,21 @@ async function validate(salonId, session) {
     else overlay.patch.attendance = 1;
   }
   const steps = buildSteps(session);
-  return { steps, overlay, options: paymentsLocal.localOptions(state()), drops: session.dropPayments || [],
+  // Restricted line edits are checked again against the live visit at dispatch.
+  if (appointmentAccess && (!appointmentAccess.editComposition || !appointmentAccess.editPrice || !appointmentAccess.editDiscount)) {
+    const { editComposition, editPrice, editDiscount } = appointmentAccess;
+    for (const step of steps) {
+      if (step.kind === 'create' || (step.kind === 'edit' && step.params.lines)) {
+        step.appointmentAccess = { editComposition, editPrice, editDiscount };
+      }
+    }
+  }
+  const postConsumables = attendance === 1 && (session.payments.length > 0 || session.edit?.attendance === 1 || compositionChanged);
+  return { steps, overlay, postConsumables, options: paymentsLocal.localOptions(state()), drops: session.dropPayments || [],
     audit: audit.build({ session, overlay, beforeRecord: session.create ? null : ctx.record, droppedPayments, accounts: ctx.accounts, steps }) };
 }
 
-const OUTBOX_BY_SESSION = 'SELECT id, request_hash, status FROM journal_outbox WHERE salon_id=$1 AND session_id=$2';
+const OUTBOX_BY_SESSION = 'SELECT id, user_id, request_hash, status FROM journal_outbox WHERE salon_id=$1 AND session_id=$2';
 function replay(row, session, hash) {
   if (row.request_hash !== hash) m.fail('Ключ формы уже использован.', 409, 'session_used');
   return { outboxId: Number(row.id), recordId: session.recordId ?? -Number(row.id), status: row.status, duplicate: true };
@@ -319,16 +365,59 @@ const LOCAL_DELETE_SQL = `WITH parent AS (UPDATE journal_outbox SET status='canc
   INSERT INTO journal_outbox(salon_id,session_id,user_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
   SELECT $1,$3,$4,$5,NULL,id,'cancelled',$6,$7 FROM parent
   ON CONFLICT (salon_id,session_id) DO NOTHING RETURNING id, status`;
+// Local creations have no YClients client id yet. Resolve only an unambiguous
+// tenant-owned phone match; an unknown client can be reconciled by its webhook.
+async function reconcilePaperOutbox(salonId, outboxId) {
+  const folders = require('../paper-folders');
+  await folders.safely(() => folders.reconcileOutbox(salonId, Number(outboxId)));
+}
+
+async function replayWithPaper(salonId, userId, row, session, hash) {
+  if (row.user_id == null || Number(row.user_id) !== Number(userId)) {
+    m.fail('Ключ формы уже использован.', 409, 'session_used');
+  }
+  const result = replay(row, session, hash);
+  await reconcilePaperOutbox(salonId, row.id);
+  return result;
+}
+
+async function reconcilePaperClient(salonId, overlay, recordId) {
+  const folders = require('../paper-folders');
+  await folders.safely(async () => {
+    if (Number(recordId) > 0) {
+      const record = await db.oneOrNone('SELECT id FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, recordId]);
+      if (record?.id) await folders.reconcileRecord(salonId, record.id);
+    }
+    const client = overlay?.client || overlay?.patch?.client;
+    if (client?.id) return folders.reconcileYcClient(salonId, client.id);
+    const phone = String(client?.phone || '').replace(/\D/g, '');
+    if (phone.length < 10) return;
+    const rows = await db.any(
+      "SELECT id FROM clients WHERE salon_id=$1 AND right(regexp_replace(COALESCE(phone,''),'\\D','','g'),10)=$2 LIMIT 2",
+      [salonId, phone.slice(-10)]);
+    if (rows.length === 1) await folders.reconcile(salonId, rows[0].id);
+  });
+}
+
 async function deleteUnsent(salonId, uid, session, hash, parent, actor) {
   if (session.status !== 'delete' || !parent || parent.status !== 'queued' || parent.released_at != null || parent.yclients_record_id != null) return null;
   const overlay = { kind: 'patch', patch: { deleted: true } };
   const beforeRecord = audit.recordAfter(null, parent.overlay, { create: {} });
   const stored = audit.attach(overlay, audit.build({ session, overlay, beforeRecord }), actor);
-  const row = await db.oneOrNone(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
-    hash, JSON.stringify([]), JSON.stringify(stored)]);
+  const row = await withTransaction(async client => {
+    await lockSalon(client, salonId);
+    const opts = await paymentsLocal.localPaymentOptions(salonId, session.recordId);
+    if (opts.summary.paidConfirmed > 0) m.fail('Сначала удалите оплаты визита.', 409);
+    const result = await client.query(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
+      hash, JSON.stringify([]), JSON.stringify(stored)]);
+    return result.rows[0];
+  });
   if (!row) return null;
   // Queued bonus/cash operations of the cancelled packages leave the ledger.
   await finOps.safely('journal-delete-unsent', () => finOps.syncCancelledOutbox(salonId));
+  await reconcilePaperOutbox(salonId, parent.id);
+  await reconcilePaperOutbox(salonId, row.id);
+  await reconcilePaperClient(salonId, parent.overlay);
   return { outboxId: Number(row.id), recordId: session.recordId, status: row.status };
 }
 
@@ -367,13 +456,17 @@ async function applyDrops(client, salonId, drops) {
       WHERE salon_id=$1 AND id=$2`, [salonId, outboxId, JSON.stringify(next), next.length === 0]);
   }
 }
-async function enqueue(salonId, userId, session) {
+async function lockSalon(client, salonId) {
+  const lock = await client.query('SELECT pg_try_advisory_xact_lock($1::int,$2::int) AS locked', [31841, salonId]);
+  if (!lock.rows[0]?.locked) m.fail('Сохраняется другая запись. Повторите через несколько секунд.', 409, 'busy');
+}
+async function enqueue(salonId, userId, session, appointmentAccess) {
   const hash = m.fingerprint(session);
   try {
     // Idempotency first: a replay of a queued session must get the same answer
     // even though its own overlay now occupies the slot.
     const prior = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
-    if (prior) return replay(prior, session, hash);
+    if (prior) return replayWithPaper(salonId, userId, prior, session, hash);
     let parent = await parentOf(salonId, session);
     const uid = Number(userId);
     const owner = Number.isSafeInteger(uid) && uid > 0 ? uid : null;
@@ -383,45 +476,55 @@ async function enqueue(salonId, userId, session) {
     // Lost the race to «Отправить» (or same session concurrently): regular path.
     if (session.status === 'delete' && parent) {
       const again = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
-      if (again) return replay(again, session, hash);
+      if (again) return replayWithPaper(salonId, userId, again, session, hash);
       parent = await parentOf(salonId, session);
     }
-    const { steps, overlay, drops, audit: auditDraft } = await validate(salonId, session);
-    const storedOverlay = audit.attach(overlay, auditDraft, actor);
     const recordId = parent ? (parent.yclients_record_id != null ? Number(parent.yclients_record_id) : null) : (session.recordId ?? null);
-    const onlyDrops = drops.length > 0 && !steps.length;
-    const insert = q => q(`INSERT INTO journal_outbox(salon_id,session_id,user_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
-      VALUES($1,$2,$3,$4,$5,$6,$9,$7,$8) ON CONFLICT (salon_id,session_id) DO NOTHING RETURNING id, status`,
-    [salonId, session.sessionId, owner, hash, recordId, parent ? Number(parent.id) : null,
-      // A drop-only session leaves a closed marker row: replay answers the same, history shows it.
-      JSON.stringify(onlyDrops ? drops.map(() => ({ kind: 'drop_payment', state: 'done' })) : steps), JSON.stringify(storedOverlay), onlyDrops ? 'cancelled' : 'queued']);
-    let row;
-    if (drops.length) {
-      row = await withTransaction(async client => {
-        const q = (sql, args) => client.query(sql, args).then(r => r.rows[0] || null);
-        await applyDrops(client, salonId, drops);
-        return insert(q);
-      });
-      await finOps.safely('journal-drop-payment', async () => {
-        for (const d of drops) await finOps.markStep(salonId, d.opId, 'cancelled');
-        await finOps.syncCancelledOutbox(salonId);
-      });
-    } else {
-      row = await insert((sql, args) => db.oneOrNone(sql, args));
-    }
+    const saved = await withTransaction(async client => {
+      // All appointment and settlement decisions for a salon see the previous committed save.
+      await lockSalon(client, salonId);
+      if ((await client.query(OUTBOX_BY_SESSION, [salonId, session.sessionId])).rows.length) return {};
+      const { steps, overlay, drops, postConsumables, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+      const storedOverlay = { ...audit.attach(overlay, auditDraft, actor), localVisit: true };
+      const onlyDrops = drops.length > 0 && !steps.length;
+      for (const step of steps) step.state = 'done';
+      await applyDrops(client, salonId, drops);
+      const result = await client.query(`INSERT INTO journal_outbox(salon_id,session_id,user_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
+        VALUES($1,$2,$3,$4,$5,$6,$9,$7,$8) ON CONFLICT (salon_id,session_id) DO NOTHING RETURNING id, status`,
+        [salonId, session.sessionId, owner, hash, recordId, parent?.id ?? null,
+          JSON.stringify(onlyDrops ? drops.map(() => ({ kind: 'drop_payment', state: 'done' })) : steps),
+          JSON.stringify(storedOverlay), onlyDrops ? 'cancelled' : 'queued']);
+      const row = result.rows[0];
+      if (!row) return {};
+      const q = client.query.bind(client);
+      if (steps.some(s => PAYMENT_KINDS.has(s.kind))) {
+        await finOps.recordJournalPackage({ ...row, salon_id: salonId, user_id: owner,
+          yclients_record_id: recordId, create_outbox_id: parent?.id, overlay: storedOverlay
+        }, steps, { q });
+      }
+      if (postConsumables) {
+        await consumables.applyAttendance(salonId, owner, recordId ?? session.recordId ?? -Number(row.id), q);
+      }
+      return {row, storedOverlay, drops, onlyDrops, postConsumables};
+    });
+    const {row, storedOverlay, drops, onlyDrops, postConsumables} = saved;
     if (!row) {
       const raced = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
       if (!raced) m.fail('Не удалось сохранить изменения. Повторите.', 409);
-      return replay(raced, session, hash);
+      return replayWithPaper(salonId, userId, raced, session, hash);
     }
+    if (postConsumables) stockStore.invalidateBalances(salonId);
+    if (drops.length) await finOps.safely('journal-drop-payment', async () => {
+      for (const d of drops) await finOps.markStep(salonId, d.opId, 'cancelled');
+      await finOps.syncCancelledOutbox(salonId);
+    });
+    await reconcilePaperOutbox(salonId, row.id);
+    await reconcilePaperClient(salonId, storedOverlay, recordId);
     if (onlyDrops) return { outboxId: Number(row.id), recordId: session.recordId, status: 'saved' };
-    // Ledger of finance operations (never breaks the save: failures are logged, reconcile catches up).
-    await finOps.safely('journal-package', () => finOps.recordJournalPackage({ id: row.id, salon_id: salonId,
-      user_id: owner, yclients_record_id: recordId,
-      create_outbox_id: parent ? Number(parent.id) : null, overlay: storedOverlay, created_at: new Date(), status: 'queued' }, steps));
     return { outboxId: Number(row.id), recordId: session.recordId ?? -Number(row.id), status: row.status };
   } catch (e) {
     if (e.code === '42P01') m.fail('Журнал ещё не подготовлен: требуется миграция базы.', 503);
+    if (e instanceof StockError) m.fail(e.message, e.status, e.code);
     throw e;
   }
 }
@@ -469,4 +572,4 @@ async function dismiss(salonId, outboxId) {
   return { outboxId: Number(updated.id), status: updated.status };
 }
 
-module.exports = { parseSession, buildSteps, validate, enqueue, retry, dismiss, withoutDrops, actorFor, MAX_PAYMENTS, MAX_REMOVES, MAX_DROPS };
+module.exports = { lockSalon, parseSession, buildSteps, validate, enqueue, retry, dismiss, withoutDrops, actorFor, MAX_PAYMENTS, MAX_REMOVES, MAX_DROPS };

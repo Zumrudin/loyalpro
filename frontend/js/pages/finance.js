@@ -305,6 +305,7 @@ function finRenderRows(rows) {
       ? `<a href="#clients" class="fin-client" data-cid="${finEsc(r.clientId)}" data-cname="${finEsc(r.clientName || '')}"><strong>${finEsc(r.clientName || 'Без имени')}</strong></a><br><span class="fin-sub">${finEsc(r.clientPhone || '')}</span>`
       : '<span class="fin-sub">—</span>';
     const recipient = r.recipientName ? finEsc(r.recipientName) : client;
+    const sale = ['goods_sale', 'certificate_sale', 'abonement_sale'].includes(r.kind);
     const detail = `<details class="fin-operation-detail"><summary>${finEsc(FIN_STATUS_SHORT[r.status] || r.status)}</summary><p>${finEsc(r.transferId ? 'Перевод между кассами' : FIN_KIND[r.kind] || r.kind)}</p><p>${finEsc(FIN_METHOD[r.method] || r.method || '—')} · ${finEsc(FIN_ORIGIN[r.origin] || r.origin)}</p></details>`;
     const items = Array.isArray(r.items) && r.items.length ? r.items.map(i => finEsc(i.title || '—')).join('<br>')
       : r.kind === 'goods_sale' ? '<span class="fin-sub">Название товара недоступно</span>' : '—';
@@ -312,8 +313,8 @@ function finRenderRows(rows) {
     const visitTime = visitDate && !isNaN(visitDate) ? `${finRu(finYmd(visitDate))} ${finTime(r.visitAt)}` : '';
     const balance = r.balanceComplete && r.balance != null ? `${Number(r.balance) < 0 ? '−' : ''}${finNum(r.balance)} ₽` : '<span class="fin-sub" title="Недостаточно данных для расчёта остатка кассы">Нет данных</span>';
     return `<tr class="fin-row fin-s-${finEsc(r.status)}">
-      <td class="fin-card-title" style="white-space:nowrap"><button type="button" class="btn btn-sec btn-sm" data-fin-op="${finEsc(r.id)}">${finEsc(finRu(r.date))}<span class="fin-sub"> · ${finEsc(finTime(r.occurredAt))}</span></button></td>
-      <td data-label="№ док-та">${finEsc(r.documentNumber || '—')}</td>
+      <td class="fin-card-title" style="white-space:nowrap"><button type="button" class="btn btn-sec btn-sm" ${sale ? 'data-fin-sale' : 'data-fin-op'}="${finEsc(r.id)}">${finEsc(finRu(r.date))}<span class="fin-sub"> · ${finEsc(finTime(r.occurredAt))}</span></button></td>
+      <td data-label="№ док-та">${sale ? `<button type="button" class="btn btn-sec btn-sm" data-fin-op="${finEsc(r.id)}">${finEsc(r.documentNumber || r.id)}</button>` : finEsc(r.documentNumber || '—')}</td>
       <td data-label="Получатель/Плательщик">${recipient}</td>
       <td data-label="Назначение">${finEsc(r.articleTitle || r.title || FIN_KIND[r.kind] || r.kind)}${detail}</td>
       <td data-label="Касса">${finEsc(r.accountTitle || '—')}</td>
@@ -342,6 +343,8 @@ function finRenderChips() {
 }
 
 function finBodyClick(e) {
+  const sale = e.target.closest('[data-fin-sale]');
+  if (sale) { stockSaleViewOperation(sale.dataset.finSale); return; }
   const operation = e.target.closest('[data-fin-op]');
   if (operation) { window.finOperationOpen?.(operation.dataset.finOp); return; }
   const v = e.target.closest('.fin-visit');

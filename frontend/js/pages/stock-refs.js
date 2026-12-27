@@ -1,12 +1,14 @@
 const _stockRefs = { busy: false };
-async function stockLoadRefs() {
-  const el = stockEl('stockTab-suppliers');
+async function stockLoadRefs(section = 'suppliers') {
+  const el = stockEl('stockTab-' + section);
+  const keys = section === 'storages' ? ['storages'] : ['suppliers', 'units'];
+  const titles = { suppliers: 'Поставщики', units: 'Единицы измерения', storages: 'Склады' };
   try {
     await stockEnsureDictionaries();
-    el.innerHTML = ['suppliers', 'units', 'storages']
+    el.innerHTML = keys
       .map(
-        (key, i) =>
-          `<h3>${['Поставщики','Единицы','Склады'][i]}</h3><button ${UIEvents.attrs("click","stock-refs-1",[String(key)])}>Добавить</button><table class="stock-table"><tbody>${_stock.dictionaries[key].map(r=>`<tr><td>${stockEsc(r.title)} ${r.yclients_storage_id||r.yclients_unit_id?' · YClients':''}</td><td>${key==='storages'&&r.yclients_storage_id||key==='units'&&r.yclients_unit_id?'':`<button ${UIEvents.attrs("click","stock-refs-2",[String(key),UIEvents.value(Number(r.id))])}>Изменить</button>`}${key==='suppliers'?`<button ${UIEvents.attrs("click","stock-refs-3",[UIEvents.value(Number(r.id))])}>Архивировать</button>`:''}</td></tr>`).join('')}</tbody></table>`,
+        (key) =>
+          `<h3>${titles[key]}</h3><button ${UIEvents.attrs("click","stock-refs-1",[String(key)])}>Добавить</button>${!_stock.dictionaries[key].length ? '<p>Пока нет записей.</p>' : ''}<table class="stock-table"><tbody>${_stock.dictionaries[key].map(r=>`<tr><td>${stockEsc(r.title)} ${r.yclients_storage_id||r.yclients_unit_id?' · YClients':''}</td><td>${key==='storages'&&r.yclients_storage_id||key==='units'&&r.yclients_unit_id?'':`<button ${UIEvents.attrs("click","stock-refs-2",[String(key),UIEvents.value(Number(r.id))])}>Изменить</button>`}${key==='suppliers'?`<button ${UIEvents.attrs("click","stock-refs-3",[UIEvents.value(Number(r.id))])}>Архивировать</button>`:''}</td></tr>`).join('')}</tbody></table>`,
       )
       .join('');
   } catch (e) {
@@ -49,7 +51,7 @@ async function stockSaveRef(e) {
     } else for (const k of ['inn', 'phone', 'email', 'contact', 'comment']) b[k] = stockEl('stockRef-' + k).value;
     await stockApi('/' + key + (_stockRefs.id ? '/' + _stockRefs.id : ''), b, _stockRefs.id ? 'PUT' : 'POST');
     stockEl('stockRefModal').close();
-    await stockLoadRefs();
+    await stockLoadRefs(_stock.tab === 'storages' ? 'storages' : 'suppliers');
   } catch (e) {
     stockEl('stockRefError').textContent = e.message;
   } finally {

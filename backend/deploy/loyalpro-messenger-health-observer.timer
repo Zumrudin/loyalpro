@@ -1,0 +1,11 @@
+[Unit]
+Description=Check LoyalPro messenger monitor heartbeat every minute
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=60
+AccuracySec=1
+Unit=loyalpro-messenger-health-observer.service
+
+[Install]
+WantedBy=timers.target

@@ -12,12 +12,24 @@ const STATUS = {
 };
 
 const STALE_REASON = 'шлюз перезапущен, исход неизвестен';
+const ALERT_DELIVERY_KIND = 'health_alert';
+const ALERT_SEND_FAILED = 'alert_send_failed';
+const ALERT_SEND_UNKNOWN = 'alert_send_unknown';
 // Префикс error у доставки, на которую телефон получателя запросил повтор
 // (не смог расшифровать): по нему такие строки отличаются от прочих сбоев.
 const RETRY_ERROR_PREFIX = 'получатель не расшифровал';
 
 function makeDeliveries(db) {
-  async function create({ accountId, chatId, phone, kind, text }) {
+  async function create({ accountId, chatId, phone, kind, text, salonId }) {
+    if (kind === ALERT_DELIVERY_KIND) {
+      const row = await db.oneOrNone(
+        `INSERT INTO gateway_deliveries (account_id, chat_id, kind, status_id, description)
+         SELECT id,$3,$4,$5,$6 FROM messenger_accounts
+         WHERE id=$1 AND salon_id=$2 AND provider='gateway' AND channel='tdlib' AND status='active' RETURNING id`,
+        [accountId, salonId, chatId, kind, STATUS.ACCEPTED[0], STATUS.ACCEPTED[1]]);
+      if (!row) throw Object.assign(new Error('sender_unavailable'), { code: 'sender_unavailable' });
+      return row.id;
+    }
     const row = await db.oneOrNone(
       `INSERT INTO gateway_deliveries (account_id, chat_id, phone, kind, text, status_id, description)
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
@@ -46,6 +58,13 @@ function makeDeliveries(db) {
     return db.oneOrNone(`SELECT * FROM gateway_deliveries WHERE id=$1 AND account_id=$2`, [id, accountId]);
   }
 
+  async function getAlert(accountId, salonId, id) {
+    return db.oneOrNone(`SELECT d.status_id, d.error FROM gateway_deliveries d
+      JOIN messenger_accounts a ON a.id=d.account_id
+      WHERE d.id=$1 AND d.account_id=$2 AND a.salon_id=$3 AND a.provider='gateway' AND d.kind=$4`,
+    [id, accountId, salonId, ALERT_DELIVERY_KIND]);
+  }
+
   // Доставки, зависшие в «Принято» дольше minutes минут: связка «временный id
   // сообщения → доставка» живёт в памяти процесса, после рестарта шлюза исход
   // таких строк уже не узнать — закрываем как «Невозможно доставить», чтобы
@@ -69,14 +88,15 @@ function makeDeliveries(db) {
   // Ищем «Принято» И строки, закрытые failStale (их реальный исход пришёл позже
   // рестарта): иначе досланное TDLib сообщение осталось бы «Невозможно
   // доставить» в журнале при реально ушедшем тексте.
-  async function findByTempId(accountId, tempId) {
+  async function findByTempId(accountId, tempId, { includeKind = false } = {}) {
     const r = await db.oneOrNone(
-      `SELECT id FROM gateway_deliveries
+      `SELECT id, kind FROM gateway_deliveries
         WHERE account_id=$1 AND tdlib_temp_id=$2
           AND (status_id=$3 OR (status_id=$4 AND error=$5))
         ORDER BY id DESC LIMIT 1`,
       [accountId, tempId, STATUS.ACCEPTED[0], STATUS.FAILED[0], STALE_REASON]);
-    return r ? Number(r.id) : null;
+    if (!r) return null;
+    return includeKind ? { id: Number(r.id), kind: r.kind } : Number(r.id);
   }
 
   // WhatsApp: id сообщения строковый (key.id) — та же роль, что у tdlib_temp_id.
@@ -121,7 +141,7 @@ function makeDeliveries(db) {
     return !!(r && r.rowCount);
   }
 
-  return { create, setStatus, setStatusIf, get, failStale, setTempId, findByTempId, setProviderMessageId, findByProviderMessageId, findAnyByProviderMessageId, raiseStatus, markRetryRequested };
+  return { create, setStatus, setStatusIf, get, getAlert, failStale, setTempId, findByTempId, setProviderMessageId, findByProviderMessageId, findAnyByProviderMessageId, raiseStatus, markRetryRequested };
 }
 
 function parseId(s) {
@@ -137,11 +157,12 @@ function getDefault() {
 }
 
 module.exports = {
-  makeDeliveries, parseId, STATUS, STALE_REASON, RETRY_ERROR_PREFIX,
+  makeDeliveries, parseId, STATUS, STALE_REASON, RETRY_ERROR_PREFIX, ALERT_DELIVERY_KIND, ALERT_SEND_FAILED, ALERT_SEND_UNKNOWN,
   create: (...a) => getDefault().create(...a),
   setStatus: (...a) => getDefault().setStatus(...a),
   setStatusIf: (...a) => getDefault().setStatusIf(...a),
   get: (...a) => getDefault().get(...a),
+  getAlert: (...a) => getDefault().getAlert(...a),
   failStale: (...a) => getDefault().failStale(...a),
   setTempId: (...a) => getDefault().setTempId(...a),
   findByTempId: (...a) => getDefault().findByTempId(...a),

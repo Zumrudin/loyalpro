@@ -1,7 +1,7 @@
 'use strict';
-// Константы веб-протокола MAX (то, чем говорит web.max.ru). Источники: типы
-// max-account-api и payloads PyMax (оба MIT, реверс декомпилированного клиента),
-// живая проверка HELLO/QR_START с дев-бокса 13.10.2026. Спека
+// Константы веб-протокола MAX (то, чем говорит web.max.ru). Payloads:
+// max-account-api / PyMax; бинарный транспорт и версия сверены с web.max.ru
+// 27.11.2026, HELLO/QR_START/QR_POLL/PING проверены без авторизации. Спека
 // docs/superpowers/specs/2026-10-13-max-gateway-design.md, §2.1.
 const PROTOCOL_VERSION = 11;
 const CMD = { REQUEST: 0, RESPONSE: 1, ERROR: 3 };
@@ -12,15 +12,15 @@ const Op = {
   NOTIF_MESSAGE: 128, NOTIF_CHAT: 135, NOTIF_ATTACH: 136, NOTIF_PROFILE: 159,
   QR_START: 288, QR_POLL: 289, QR_LOGIN: 291,
 };
-const DEFAULT_WS_URL = 'wss://ws-api.oneme.ru/websocket';
+const DEFAULT_WS_URL = 'wss://api.oneme.ru/websocket';
 const WEB_ORIGIN = 'https://web.max.ru';
 const HEADER_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
-const DEFAULT_APP_VERSION = '26.5.5';
+const DEFAULT_APP_VERSION = '26.11.11';
 // LOGIN отвечает этим, когда токен отозван (разлогин с телефона / «завершить все
 // сеансы») — PyMax app._is_invalid_login_token_error.
 const TOKEN_REVOKED = ['FAIL_LOGIN_TOKEN', 'FAIL_LOGOUT_ALL'];
 
-// Профиль ПРОВЕРЕННЫЙ живьём 13.10.2026 (HELLO принят): менять только вместе с
+// Профиль ПРОВЕРЕННЫЙ живьём 27.11.2026 (HELLO принят): менять только вместе с
 // живой проверкой — сервер сверяет связку deviceType/appVersion.
 function webUserAgent(appVersion) {
   return {

@@ -1,14 +1,19 @@
 'use strict';
-// Схемы оплаты врача (спека docs/superpowers/specs/2026-10-19-economics-pay-schemes-design.md, §3).
-// Схема: { id, lines: [{ percent, base, payroll_multiplier|null, fixed_per_visit, categories:[], services:[] }] }.
+// Схемы оплаты услуг и товаров. Старые линии без pay_type сохраняют fixed_per_visit.
 // Назначение: { id, staff_yc_id, scheme_id, valid_from, valid_to } (строки 'YYYY-MM-DD', NULL = открыто).
-// Приоритет линии: услуга названа прямо → её категория → линия без целей («остальные
-// услуги») → null (нет оплаты, флаг no_pay_rule в calc). Чистый модуль, без БД.
+// Приоритет внутри типа: конкретная позиция → категория → линия без целей → null.
+const TARGETS = {
+  service: [['service', 'services'], ['category', 'categories']],
+  goods: [['good', 'goods'], ['goods_category', 'goods_categories']],
+};
 function isNull(v) { return v === null || v === undefined; }
 function day(v) { return v ? String(v).slice(0, 10) : null; }
 function sameId(a, b) { return !isNull(a) && !isNull(b) && String(a) === String(b); }
 function hasId(list, id) { return !isNull(id) && Array.isArray(list) && list.some(x => String(x) === String(id)); }
-function isFallbackLine(line) { return !(line && Array.isArray(line.services) && line.services.length) && !(line && Array.isArray(line.categories) && line.categories.length); }
+function lineItemType(line) { return line?.item_type === 'goods' ? 'goods' : 'service'; }
+function isFallbackLine(line) {
+  return TARGETS[lineItemType(line)].every(([, key]) => !Array.isArray(line?.[key]) || !line[key].length);
+}
 
 function activeOn(a, d) {
   return (!day(a.valid_from) || !d || day(a.valid_from) <= d) && (!day(a.valid_to) || !d || day(a.valid_to) >= d);
@@ -23,12 +28,18 @@ function pickAssignment(assignments, staffId, date) {
   return cands[0];
 }
 
-/** Индекс линии схемы для услуги (услуга → категория → остальные) или -1. */
-function pickLineIdx(lines, { serviceId, categoryId }) {
+/** Индекс линии схемы для услуги или товара, либо -1. */
+function pickLineIdx(lines, { itemType = 'service', serviceId, categoryId, goodId, goodsCategoryId }) {
+  if (itemType !== 'service' && itemType !== 'goods') return -1;
   const ls = Array.isArray(lines) ? lines : [];
-  let i = ls.findIndex(l => l && hasId(l.services, serviceId)); if (i >= 0) return i;
-  i = ls.findIndex(l => l && hasId(l.categories, categoryId)); if (i >= 0) return i;
-  return ls.findIndex(l => l && isFallbackLine(l));
+  const eligible = l => l && lineItemType(l) === itemType;
+  const [[, items], [, categories]] = TARGETS[itemType];
+  const [itemId, catId] = itemType === 'goods' ? [goodId, goodsCategoryId] : [serviceId, categoryId];
+  const item = ls.findIndex(l => eligible(l) && hasId(l[items], itemId));
+  if (item >= 0) return item;
+  const category = ls.findIndex(l => eligible(l) && hasId(l[categories], catId));
+  if (category >= 0) return category;
+  return ls.findIndex(l => eligible(l) && isFallbackLine(l));
 }
 
 /** Поиск схемы по id: ключи сравниваются строкой — bigint из pg приходит строкой,
@@ -45,36 +56,45 @@ function findScheme(schemes, id) {
 }
 
 /** pay: { assignments: [...], schemes: Map(id→scheme) | [...] }. → { schemeId, lineIdx, line, assignmentId } | null */
-function resolvePay(pay, { staffId, serviceId, categoryId, date }) {
+function resolvePay(pay, query) {
   if (!pay) return null;
-  const a = pickAssignment(pay.assignments, staffId, date);
+  const a = pickAssignment(pay.assignments, query.staffId, query.date);
   if (!a) return null;
   const scheme = findScheme(pay.schemes, a.scheme_id);
   if (!scheme) return null;
-  const lineIdx = pickLineIdx(scheme.lines, { serviceId, categoryId });
+  const lineIdx = pickLineIdx(scheme.lines, query);
   if (lineIdx < 0) return null;
   return { schemeId: Number(scheme.id), lineIdx, line: scheme.lines[lineIdx], assignmentId: a.id };
 }
 
-/** row: {price, revenue, materials_used}; line — линия схемы (fixed_per_visit уже поделён calc'ом);
+/** row: {price, revenue, materials_used, qty, abonement_applied}; line — линия схемы (старый fixed_per_visit уже поделён calc'ом);
  *  settings: {payroll_multiplier, pay_base_includes_bonuses}. Множитель: линия > салон > 1. */
 function doctorPay(row, line, settings = {}) {
   if (!line) return { base: 0, pay: 0, cost: 0, noRule: true };
   const own = Number(line.payroll_multiplier), salon = Number(settings.payroll_multiplier);
   const mult = own > 0 ? own : (salon > 0 ? salon : 1);
-  const start = settings.pay_base_includes_bonuses ? Number(row.price) || 0 : Number(row.revenue) || 0;
+  if (line.pay_type === 'fixed') {
+    const pay = (Number(line.fixed_per_unit) || 0) * (Number(row.qty) || 0);
+    return { base: 0, pay, cost: pay * mult, noRule: false };
+  }
+  const cash = settings.pay_base_includes_bonuses ? row.price : row.revenue;
+  const start = (Number(cash) || 0) + (Number(row.abonement_applied) || 0);
   const base = line.base === 'net_of_materials' ? start - (Number(row.materials_used) || 0) : start;
-  const pay = Math.max(0, base) * (Number(line.percent) || 0) / 100 + (Number(line.fixed_per_visit) || 0);
+  const legacyFixed = line.pay_type === 'percent' ? 0 : Number(line.fixed_per_visit) || 0;
+  const pay = Math.max(0, base) * (Number(line.percent) || 0) / 100 + legacyFixed;
   return { base, pay, cost: pay * mult, noRule: false };
 }
 
-/** Конфликты линий схемы: [{kind:'service'|'category'|'fallback', id, lines:[i, j]}]. Пусто — схема корректна.
+/** Конфликты линий схемы: [{kind, id, lines:[i, j]}]. Пусто — схема корректна.
  *  Повтор id внутри одной линии конфликтом не считается (парсер дедупит). */
 function schemeLineConflicts(lines) {
-  const out = []; const seen = { service: new Map(), category: new Map() }; const fallbacks = [];
+  const out = [];
+  const seen = { service: new Map(), category: new Map(), good: new Map(), goods_category: new Map() };
+  const fallbacks = { service: [], goods: [] };
   (Array.isArray(lines) ? lines : []).forEach((l, i) => {
     if (!l) return;
-    for (const [kind, key] of [['service', 'services'], ['category', 'categories']]) {
+    const itemType = lineItemType(l);
+    for (const [kind, key] of TARGETS[itemType]) {
       for (const id of (Array.isArray(l[key]) ? l[key] : [])) {
         const k = String(id);
         const first = seen[kind].get(k);
@@ -82,16 +102,20 @@ function schemeLineConflicts(lines) {
         else if (first !== i && !out.some(c => c.kind === kind && String(c.id) === k)) out.push({ kind, id: Number(id), lines: [first, i] });
       }
     }
-    if (isFallbackLine(l)) fallbacks.push(i);
+    if (isFallbackLine(l)) fallbacks[itemType].push(i);
   });
-  if (fallbacks.length > 1) out.push({ kind: 'fallback', id: null, lines: fallbacks.slice(0, 2) });
+  if (fallbacks.service.length > 1) out.push({ kind: 'fallback', id: null, lines: fallbacks.service.slice(0, 2) });
+  if (fallbacks.goods.length > 1) out.push({ kind: 'goods_fallback', id: null, lines: fallbacks.goods.slice(0, 2) });
   return out;
 }
 
 function conflictText(c) {
   const [a, b] = c.lines.map(i => i + 1);
   if (c.kind === 'fallback') return `Линия «остальные услуги» может быть только одна (линии ${a} и ${b})`;
-  return `${c.kind === 'service' ? 'Услуга' : 'Категория'} #${c.id} стоит в линиях ${a} и ${b} — оставьте её в одной`;
+  if (c.kind === 'goods_fallback') return `Линия «остальные товары» может быть только одна (линии ${a} и ${b})`;
+  if (c.kind === 'good') return `Товар #${c.id} стоит в линиях ${a} и ${b} — оставьте его в одной`;
+  const label = { service: 'Услуга', category: 'Категория', goods_category: 'Категория товаров' }[c.kind];
+  return `${label} #${c.id} стоит в линиях ${a} и ${b} — оставьте её в одной`;
 }
 
 /** Назначения того же сотрудника, чей период пересекается с кандидатом (NULL — бесконечность); cand.id исключается. */

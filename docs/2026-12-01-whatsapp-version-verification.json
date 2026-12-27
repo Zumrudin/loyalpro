@@ -1,0 +1,80 @@
+{
+  "date": "2026-12-01",
+  "status": "prepared_and_verified_not_deployed",
+  "runtime_file": "gateway/lib/whatsapp-client.js",
+  "test_file": "gateway/test/whatsapp-version.test.js",
+  "production_base_sha256": "af0e1ce57647103ee45a066bbbe95834e625f19e90a038d5f41348987b5318ac",
+  "candidate_sha256": "1791614a0882e8f2ee3da1155950cfc6e7c23be162e10702e3e78f8656851a5b",
+  "patch": "/tmp/whatsapp-web-version-20261201.patch",
+  "change": "Prefer validated live WhatsApp Web revision; bounded 5000ms lookup per source; fall back to existing Baileys source and then library default. Log source/version only.",
+  "regression_before": {
+    "passed": 2,
+    "failed": 12,
+    "total": 14
+  },
+  "checks": [
+    {
+      "check": "New version-selection tests",
+      "passed": 14
+    },
+    {
+      "check": "Complete gateway suite with synthetic configuration, Node 20.20.2",
+      "passed": 292,
+      "failed": 0
+    },
+    {
+      "check": "Anonymous handshake using production source and installed production Baileys, memory-only credentials",
+      "version": [
+        2,
+        3000,
+        1043857760
+      ],
+      "result": "closed_405"
+    },
+    {
+      "check": "Anonymous handshake using candidate source and installed production Baileys, memory-only credentials",
+      "version": [
+        2,
+        3000,
+        1056653580
+      ],
+      "result": "pairing_qr_received"
+    },
+    {
+      "check": "Diff against deployed file",
+      "result": "only socket protocol version selection changed"
+    },
+    {
+      "check": "Security review",
+      "result": "No auth/tenant/query changes; no new dependencies; validated numeric tuple; fixed upstream URLs in installed library; upstream errors not logged; no production credentials used by handshake probes"
+    }
+  ],
+  "initial_test_setup_issue": "First combined run lacked synthetic gateway env: 64 existing client tests failed configuration loading. Complete rerun with synthetic env passed all 292.",
+  "not_run": [
+    "Authenticated reconnect of clinic account",
+    "Message send/receive or delivery confirmation",
+    "Browser and mobile checks (no UI/mobile changes)"
+  ],
+  "production_changes": false,
+  "deployment_plan": [
+    "Require explicit approval before deploying or restarting the production gateway",
+    "Verify deployed base SHA-256 still matches; back up only the runtime file",
+    "Install candidate lib/whatsapp-client.js; preserve sessions, configuration and dependencies",
+    "Restart only loyalpro-gateway-prod after approval; this also briefly reconnects other gateway channels",
+    "Check WhatsApp runtime connectionState=connected, version log, absence of repeated 405 and health of other channels; authState=ready alone is insufficient"
+  ],
+  "rollback": "Restore backed-up lib/whatsapp-client.js and restart only loyalpro-gateway-prod with approval. Preserve session directories. Restoring old version selection may restore the 405 failure.",
+  "limitations": [
+    "QR handshake confirms protocol acceptance, not authenticated production recovery or delivery",
+    "If both remote version sources fail, backward-compatible fallback can still be stale",
+    "Version lookups can take up to two configured 5-second HTTP timeouts before socket creation"
+  ],
+  "main_integration": {
+    "base": "b516505",
+    "node": "20.20.2",
+    "tests_passed": 282,
+    "tests_failed": 0,
+    "scope": "Full gateway suite on clean main-based worktree. Different test count than development tree because unrelated uncommitted changes were excluded.",
+    "setup": "Shared installed dependencies; NODE_PATH for backend parser dependencies; synthetic gateway configuration. First attempt lacked winston, corrected dependency resolution and reran all tests."
+  }
+}

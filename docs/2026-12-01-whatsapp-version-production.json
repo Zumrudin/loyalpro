@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-01",
+  "status": "deployed_verified",
+  "runtime_file": "gateway/lib/whatsapp-client.js",
+  "backup_dir": "/srv/loyalpro-updates/whatsapp-web-version-20261201-054910",
+  "sha256": "1791614a0882e8f2ee3da1155950cfc6e7c23be162e10702e3e78f8656851a5b",
+  "service": "loyalpro-gateway-prod",
+  "restart_count_before": 0,
+  "restart_count_after": 1,
+  "whatsapp_connected_at_utc": "2026-12-01T05:49:23.554Z",
+  "whatsapp_connected_at_moscow": "2026-12-01T08:49:23.554+03:00",
+  "relink_required": false,
+  "protocol_version": [
+    2,
+    3000,
+    1056653580
+  ],
+  "initial_health": {
+    "whatsapp": "connected",
+    "telegram": "connected",
+    "max": "connected"
+  },
+  "post_restart_error_count": 0,
+  "post_restart_405_count": 0,
+  "checks": "Verified approved base and tested candidate SHA-256; syntax check; atomic single-file install; one service restart; scoped runtime health for all three channels. Previous candidate suite: 292 passed.",
+  "not_run": [
+    "Real test message sending and delivery confirmation",
+    "Browser/mobile checks: no UI change"
+  ],
+  "rollback": "Restore backup whatsapp-client.js.before to gateway lib/whatsapp-client.js and restart only loyalpro-gateway-prod after approval. Old code may reproduce 405. Session directories/configuration/dependencies preserved.",
+  "final_health": {
+    "13": {
+      "runtimePresent": true,
+      "authState": "ready",
+      "connectionState": "connected",
+      "checkedAt": "2026-12-01T05:50:36.988Z",
+      "connectionChangedAt": "2026-12-01T05:49:22.117Z",
+      "lastTransportAckAt": null,
+      "reasonCode": null,
+      "source": "runtime"
+    },
+    "14": {
+      "runtimePresent": true,
+      "authState": "ready",
+      "connectionState": "connected",
+      "checkedAt": "2026-12-01T05:50:36.999Z",
+      "connectionChangedAt": "2026-12-01T05:49:23.554Z",
+      "lastTransportAckAt": null,
+      "reasonCode": null,
+      "source": "runtime"
+    },
+    "15": {
+      "runtimePresent": true,
+      "authState": "ready",
+      "connectionState": "connected",
+      "checkedAt": "2026-12-01T05:50:37.003Z",
+      "connectionChangedAt": "2026-12-01T05:49:22.827Z",
+      "lastTransportAckAt": "2026-12-01T05:50:22.497Z",
+      "reasonCode": null,
+      "source": "runtime"
+    }
+  }
+}

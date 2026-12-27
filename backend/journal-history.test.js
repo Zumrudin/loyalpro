@@ -103,6 +103,7 @@ describe('mergeHistory', () => {
 describe('load', () => {
   test('salon-scoped queries; webhooks by record id as text; packages of the record and of its create', async () => {
     db.any.mockImplementation(async sql => {
+      if (/FROM stock_movements/.test(sql)) return [];
       if (/FROM webhook_logs/.test(sql)) return [{ created_at: new Date('2026-11-12T07:00:00Z'), status: 'create', data: base }];
       if (/FROM journal_outbox/.test(sql)) return [{ id: 5, user_id: 4, status: 'done', steps: [{ kind: 'create', state: 'done' }], created_at: new Date('2026-11-12T06:59:00Z') }];
       if (/FROM users/.test(sql)) return [{ id: 4, name: 'Мария' }];
@@ -145,4 +146,15 @@ describe('load', () => {
     db.oneOrNone.mockResolvedValue(null);
     await expect(h.load(3, -6)).rejects.toMatchObject({ status: 404 });
   });
+});
+
+test('appointment history shows actual posted material write-off and return with their units', () => {
+  const rows = [
+    { occurred_at: '2026-11-12T10:00:00Z', qty_base: -2, unit: 'мл', title: 'Материал', origin: 'yclients' },
+    { occurred_at: '2026-11-12T11:00:00Z', qty_base: 0.5, unit: 'мл', title: 'Материал', origin: 'loyalpro' },
+  ];
+  expect(h.mergeHistory([], [], new Map(), [], [], [], rows)).toMatchObject([
+    { title: 'Расходник возвращён на склад', changes: [{label: 'Материал', from: '0,5 мл'}] },
+    { title: 'Расходник списан', changes: [{label: 'Материал', to: '2 мл'}] },
+  ]);
 });

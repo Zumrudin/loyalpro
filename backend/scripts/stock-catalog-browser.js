@@ -35,7 +35,7 @@ async function main() {
     <link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/stock.css"><link rel="stylesheet" href="/css/ivory-brass.css">
     <style>#page-stock{display:block}body{padding:20px}*{animation:none!important;transition:none!important}</style>
     </head><body>${pageStock}${dialogs}<script>window.ME={role:'owner'};window.TOKEN='synthetic';window.notify=()=>{};</script>
-    <script>window.ecoLoadTechCards=()=>{};</script><script src="/js/pages/stock.js"></script><script src="/js/pages/stock-balances.js"></script><script src="/js/pages/stock-docs.js"></script><script src="/js/pages/stock-sale.js"></script><script src="/js/pages/stock-inventory.js"></script><script src="/js/pages/stock-refs.js"></script>
+    <script>window.ecoLoadTechCards=()=>{};</script><script src="/js/core/static-events.js"></script><script src="/js/core/ui-events.js"></script><script src="/js/core/dynamic-events.js"></script><script src="/js/pages/stock.js"></script><script src="/js/pages/stock-balances.js"></script><script src="/js/pages/stock-docs.js"></script><script src="/js/pages/stock-sale.js"></script><script src="/js/pages/stock-inventory.js"></script><script src="/js/pages/stock-refs.js"></script>
     </body></html>`));
   app.get('/api/stock/dictionaries', (_, res) => res.json({ storages: [], units: [], suppliers: [], staff: [], categories: [[{ id: 1, title: 'Уход' }], [{ id: 2, title: 'Расходники' }]] }));
   app.get('/api/stock/goods', (req, res) => res.json({ goods: filtered(req.query) }));
@@ -117,6 +117,9 @@ async function main() {
     assert.equal(await page.$eval('#stockActive', (el) => el.value), '0');
     await page.click('[data-stock-show-active]');
     await page.waitForFunction(() => document.querySelector('#stockCatalogContent').textContent.includes('Найдено: 51'));
+    await page.evaluate(() => { ME.role = 'admin'; return loadStock(); });
+    await page.evaluate(() => stockSwitchTab('settings', false));
+    assert.equal(await page.$eval('#stockTab-settings', el => el.textContent), 'Настройки доступны владельцу', 'admin settings deep link stays guarded');
     assert.deepEqual(errors, []);
     console.log('PASS synthetic stock catalog: default goods, title/article/barcode search, pagination selection reset, card, partial archive, 4 viewports/themes, no overflow.');
   } finally {

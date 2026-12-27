@@ -734,7 +734,7 @@ function jrStockConsumablesDraft(data) {
 }
 function jrStockConsumablesHtml(draft) {
   const { data, services, catalog } = draft;
-  const editable = data.recordId > 0 && data.editable !== false;
+  const editable = data.editable ?? (data.recordId > 0);
   const sections = [...services.values()].map(service => {
     const rows = [...service.lines.values()].map(row => {
       const id = Number(row.goodRowId);
@@ -749,7 +749,7 @@ function jrStockConsumablesHtml(draft) {
     return `<section class="jr-cons-service" data-service-id="${Number(service.id)}">
       <h3>${stockEsc(service.title)} <small>Добавлено: ${service.count}</small></h3>
       ${service.applied && service.appliedCount !== service.count ? `<p class="jr-hint">Ранее списано за ${Number(service.appliedCount)} усл. После сохранения склад учтёт новое количество.</p>` : ""}
-      <div class="jr-cons-card"><span>Технологическая карта</span><strong>${stockEsc(service.techCard?.title || "Не выбрана")}</strong></div>
+      <div class="jr-cons-card"><span>Технологическая карта</span><strong>${stockEsc(service.techCard?.title || (service.cardForOtherStaffOnly ? "Для этого специалиста карта не привязана" : "Не выбрана"))}</strong></div>
       <div class="jr-cons-head" aria-hidden="true"><span>Расходник</span><span>Склад</span><span>Количество</span><span>Стоимость</span></div>
       ${rows}
       ${[...service.pending].map(([key,row]) => `<div class="jr-cons-row" data-pending-row="${key}">

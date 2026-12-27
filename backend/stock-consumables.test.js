@@ -10,6 +10,8 @@ const { transaction } = require('./services/stock/documents');
 const goods = [{ id: 1, yclients_good_id: 10, title: 'Synthetic', unit_equals: 10, unit_actual_cost: 2 }];
 beforeEach(() => {
   jest.clearAllMocks();
+  store.consumableRecordIdentity.mockImplementation(async (_salonId, recordId) => ({recordId, recordIds: [recordId]}));
+  store.consumableMirrorKeys.mockResolvedValue([]);
   store.consumablesContext.mockResolvedValue({
     services: [{ id: 20, amount: 2 }],
     staffId: 30,
@@ -84,9 +86,10 @@ test.each(
     expect(store.insertMovement).toHaveBeenCalledWith(expect.any(Function), 1, expect.objectContaining({ qtyBase: 3 }));
   } else await expect(c.update(1, 7, 80, 20, { lines })).rejects.toMatchObject({ status: 400 });
 });
-test('unknown service and local-only record cannot be changed', async () => {
+test('unknown service cannot be changed and a committed local visit is editable', async () => {
   await expect(c.update(1, 7, 80, 99, { lines: [] })).rejects.toMatchObject({ status: 404 });
-  await expect(c.update(1, 7, -80, 20, { lines: [] })).rejects.toMatchObject({ status: 409 });
+  await expect(c.update(1, 7, -80, 20, { lines: [] })).resolves.toMatchObject({ documentId: 9 });
+  expect(store.insertMovement).toHaveBeenCalledWith(expect.any(Function), 1, expect.objectContaining({recordId: -80}));
 });
 test('norm uses a newer local receipt through the shared pricing rule', async () => {
   store.consumablesContext.mockResolvedValue({

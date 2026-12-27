@@ -70,6 +70,11 @@ async function withEnvironment(fn) {
     }
     await q('SET LOCAL search_path TO pg_temp');
     await q(require('../migrations').STOCK_CONSUMABLE_STATE_DDL.replace('CREATE TABLE', 'CREATE TEMP TABLE'));
+    // Keep both the alias trigger function and its supporting table transaction-local.
+    await q(require('../migrations').STOCK_CONSUMABLE_MIRROR_DDL
+      .replace('CREATE TABLE IF NOT EXISTS stock_consumable_mirror_keys', 'CREATE TEMP TABLE IF NOT EXISTS stock_consumable_mirror_keys')
+      .replaceAll('stock_reconcile_visit_materials(', 'pg_temp.stock_reconcile_visit_materials(')
+      .replaceAll('FUNCTION stock_bind_consumable_alias()', 'FUNCTION pg_temp.stock_bind_consumable_alias()'));
     // New sale fields are exercised only in isolated TEMP tables, never public schema.
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_id UUID');
     await q('ALTER TABLE pg_temp.stock_documents ADD COLUMN IF NOT EXISTS request_hash TEXT');

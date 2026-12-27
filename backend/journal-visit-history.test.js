@@ -116,3 +116,11 @@ test('local consumable adjustment remains separate from mirrored usage', () => {
     { title: 'Material', quantity: '1 мл', cost: 1.5, adjustment: true },
   ]);
 });
+
+test('purchase title join accepts nested webhook and flat reconciliation sold_item_id, retaining tenant/deleted guards', () => {
+  expect(vh.OPS_SQL).toContain("COALESCE(r.raw_payload->'data'->>'sold_item_id', r.raw_payload->>'sold_item_id')");
+  expect(vh.OPS_SQL).toMatch(/CASE WHEN COALESCE[\s\S]*~ '\^\[0-9\]\{1,18\}\$'[\s\S]*::bigint END/);
+  expect(vh.OPS_SQL).toContain('g.salon_id = f.salon_id');
+  expect(vh.OPS_SQL).toContain('r.salon_id = f.salon_id');
+  expect(vh.OPS_SQL).toContain('g.deleted_at IS NULL');
+});

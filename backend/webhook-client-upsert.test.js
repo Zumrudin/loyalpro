@@ -14,10 +14,12 @@ jest.mock('./services/notifications', () => ({ handleRecordEvent: jest.fn() }));
 jest.mock('./services/care/enroll', () => ({ handleRecordEvent: jest.fn() }));
 jest.mock('./services/reminders/enroll', () => ({ handleRecordEvent: jest.fn(), handleAttribution: jest.fn() }));
 jest.mock('./services/client-upsert', () => ({ upsertClientFromYc: jest.fn() }));
+jest.mock('./services/yclients', () => ({ ycGet: jest.fn() }));
 
 const { db } = require('./db');
 const { getLoyaltySettings } = require('./services/loyalty');
 const { upsertClientFromYc } = require('./services/client-upsert');
+const { ycGet } = require('./services/yclients');
 const router = require('./routes/webhook');
 
 const WEBHOOK_SECRET = 's'.repeat(32);
@@ -44,6 +46,7 @@ beforeEach(() => {
   db.query.mockResolvedValue({ rows: [] });
   getLoyaltySettings.mockResolvedValue(SETTINGS);
   upsertClientFromYc.mockResolvedValue({ id: 3777 });
+  ycGet.mockResolvedValue(CLIENT);
 });
 
 test('client-вебхук → upsertClientFromYc(salon.id, data, settings) — не свой INSERT', async () => {
@@ -66,4 +69,23 @@ test('сбой upsert не теряется: пишется error_message в web
   const errUpd = db.query.mock.calls.find(c => /SET error_message/.test(c[0]));
   expect(errUpd).toBeTruthy();
   expect(errUpd[1][0]).toBe('error');
+});
+
+test('incomplete client event uses the current split name instead of erasing surname', async () => {
+  const live = { id: CLIENT.id, name: 'Given', surname: 'Family', patronymic: 'Middle' };
+  ycGet.mockResolvedValue(live);
+  await post({ resource: 'client', status: 'update', data: { id: CLIENT.id, name: 'Given', surname: '', patronymic: '' } });
+  expect(ycGet).toHaveBeenCalledWith(SALON, `/client/${SALON.yclients_company_id}/${CLIENT.id}`);
+  expect(upsertClientFromYc).toHaveBeenCalledWith(SALON.id, live, SETTINGS);
+});
+test('failed current-card read does not save the stale event and marks the webhook failed', async () => {
+  ycGet.mockRejectedValueOnce(new Error('synthetic upstream unavailable'));
+  await post({ resource: 'client', status: 'update', data: CLIENT });
+  expect(upsertClientFromYc).not.toHaveBeenCalled();
+  expect(db.query.mock.calls.some(([sql]) => sql.includes('SET error_message'))).toBe(true);
+});
+test('delete does not fetch or recreate a client', async () => {
+  await post({ resource: 'client', status: 'delete', data: CLIENT });
+  expect(ycGet).not.toHaveBeenCalled();
+  expect(upsertClientFromYc).not.toHaveBeenCalled();
 });

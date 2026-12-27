@@ -45,3 +45,15 @@ test('runNightlyAll: по активным салонам с токенами, �
   expect(report.invalidate).toHaveBeenCalledWith(1);
   expect(mockLog.warn).toHaveBeenCalledWith(expect.stringMatching(/синк не проходит 3 ночи/));
 });
+
+test('short receipt delete refreshes the stored good; stale or missing tombstone does not refresh', async () => {
+  const payload = { resource: 'goods_operations_receipt', status: 'delete', data: { id: 5 } };
+  store.upsertGoodsTransaction.mockResolvedValueOnce({ deleted: true, row: { type_id: 3, good_id: 9 } });
+  await expect(handleGoodsEvent({ id: 2 }, payload)).resolves.toEqual({ handled: true, status: 'delete' });
+  expect(store.upsertGoodsTransaction).toHaveBeenCalledWith(2, { yclients_txn_id: 5, last_change_date: null }, { status: 'delete', source: 'webhook' });
+  expect(store.refreshLastReceipt).toHaveBeenCalledWith(2, 9);
+  store.refreshLastReceipt.mockClear();
+  store.upsertGoodsTransaction.mockResolvedValueOnce({ deleted: false, row: null });
+  await handleGoodsEvent({ id: 2 }, payload);
+  expect(store.refreshLastReceipt).not.toHaveBeenCalled();
+});

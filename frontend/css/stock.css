@@ -1087,3 +1087,38 @@ html:not([data-skin="ivory"]) #mainNav .stock-nav-group.open > .nav-grp-b {
 }
 .stock-subnav a[aria-current="page"] { background: var(--bg); font-weight: 700; }
 .stock-subnav a:focus-visible { outline: 2px solid var(--a); outline-offset: 2px; }
+#stockTab-labels > label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 12px 10px 0; }
+#stockTab-labels input:not([type="checkbox"]) {
+  max-width: 100%; padding: 8px; border: 1px solid var(--bd); border-radius: 6px;
+  background: var(--card); color: var(--t1); font: inherit;
+}
+#stockTab-labels input[type="number"] { width: 80px; }
+#stockTab-labels > button { margin: 4px; }
+.stock-labels-list { max-height: 400px; overflow-y: auto; margin: 12px 0; border-block: 1px solid var(--bd); }
+.stock-labels-row { display: flex; align-items: center; gap: 10px; padding: 12px 4px; border-bottom: 1px solid var(--bd); }
+.stock-labels-row input[type="checkbox"] { width: 18px; min-width: 18px; height: 18px; flex: 0 0 18px; margin: 0; }
+.stock-labels-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.stock-labels-row strong { text-align: right; white-space: nowrap; }
+.stock-labels-preview { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.stock-price-label {
+  box-sizing: border-box; width: 58mm; height: 40mm; padding: 3mm;
+  display: flex; flex-direction: column; justify-content: space-between;
+  border: 1px solid #ccc; background: white; color: black;
+  font-family: Arial, sans-serif; line-height: 1.25; overflow: hidden;
+}
+.stock-price-label-title { font-size: 11pt; overflow-wrap: anywhere; max-height: 21mm; overflow: hidden; }
+.stock-price-label-price { font-size: 18pt; flex-shrink: 0; }
+.stock-price-label-article { font-size: 8pt; overflow-wrap: anywhere; flex-shrink: 0; }
+#stockPrintArea { display: none; }
+@page stock-price-label { size: 58mm 40mm; margin: 0; }
+@media print {
+  body.stock-printing { margin: 0 !important; padding: 0 !important; }
+  body.stock-printing > :not(#stockPrintArea) { display: none !important; }
+  html[data-skin] body.stock-printing #app,
+  html body.stock-printing #app { display: none !important; }
+  body.stock-printing > #stockPrintArea { display: block !important; }
+  body.stock-printing .stock-price-label {
+    page: stock-price-label; border: 0; margin: 0; break-after: page; break-inside: avoid;
+  }
+  body.stock-printing .stock-price-label:last-child { break-after: auto; }
+}

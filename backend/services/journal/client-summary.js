@@ -1,16 +1,9 @@
 'use strict';
-// Client panel of the journal card (spec 2026-11-12 §4.4). Local data only,
-// except abonements (live YClients, cached 60 s per salon+phone; a failure is
-// null and is not cached). The router lets only owner/admin read it.
+// Client panel reads only the salon's local records and client profile.
+const { buildClientsQuery } = require('../../clients-query');
 const { db } = require('../../db');
 const bonusLedger = require('../bonus-ledger');
 const m = require('./model');
-const { ycGetClientAbonements } = require('../yclients');
-
-const TTL_MS = 60000;
-const CACHE_MAX = 500;
-const cache = new Map();
-
 function canonPhone(v) {
   let d = String(v ?? '').replace(/\D/g, '');
   if (d.length === 11 && d[0] === '8') d = '7' + d.slice(1);
@@ -32,19 +25,7 @@ function abonementsView(list, nowMs = Date.now()) {
   }).filter(x => x.balance === 'безлимит' || x.balance > 0)
     .filter(x => { const t = Date.parse(x.expires || ''); return !x.expires || !Number.isFinite(t) || t >= nowMs; });
 }
-async function abonements(salon, phone, now = Date.now()) {
-  const key = salon.id + ':' + phone;
-  const hit = cache.get(key);
-  if (hit && now - hit.at < TTL_MS) return hit.value;
-  let value = null;
-  try { value = abonementsView(await ycGetClientAbonements(salon, phone)); } catch (_) { value = null; }
-  if (value !== null) {
-    cache.set(key, { at: now, value });
-    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-  }
-  return value;
-}
-const CLIENT_COLS = `id, name, phone, yclients_client_id, bonus_balance, yclients_card_balance, loyalty_level, total_spent,
+const CLIENT_COLS = `id, name, phone, yclients_client_id, yclients_data->'abonements' AS abonements, bonus_balance, yclients_card_balance, loyalty_level, total_spent,
   to_char(birthday, 'YYYY-MM-DD') AS birthday, NULLIF(btrim(yclients_data->>'comment'), '') AS note,
   NULLIF(btrim(yclients_data->'custom_fields'->>'nomer-dogovra'), '') AS contract_no,
   EXISTS (SELECT 1 FROM finance_operations o WHERE o.salon_id=clients.salon_id AND o.client_id=clients.id AND o.kind='bonus_opening') AS ledger_open`;
@@ -94,7 +75,7 @@ function lastArrivedDate(rows) {
   return m.moscowParts(at)?.date || null;
 }
 async function summary(salonId, query = {}) {
-  const { salon, client, yc, ph } = await resolveClient(salonId, query);
+  const { client, yc, ph } = await resolveClient(salonId, query);
   const rows = yc ? await db.any(VISITS_BY_ID_SQL, [salonId, yc])
     : ph ? await db.any(VISITS_BY_PHONE_SQL, [salonId, ph]) : [];
   const fresh = yc ? (await db.oneOrNone(FRESH_CLIENT_SQL, [salonId, yc]))?.client : rows[0]?.raw_payload?.client;
@@ -107,6 +88,7 @@ async function summary(salonId, query = {}) {
   const bonusBalance = !client ? null : ledger ? Number(client.bonus_balance) || 0
     : client.yclients_card_balance != null ? Number(client.yclients_card_balance) : Number(client.bonus_balance) || 0;
   return {
+    profile: client ? {id:client.id, name:client.name, phone:client.phone} : null,
     clientId: client?.id ?? null,
     name: client?.name || rows[0]?.raw_payload?.client?.name || null,
     phone: ph,
@@ -124,8 +106,76 @@ async function summary(salonId, query = {}) {
         services: (Array.isArray(p.services) ? p.services : []).map(s => String(s?.title || '')).filter(Boolean),
         attendance: Number(p.attendance) || 0 };
     }),
-    abonements: ph && salon.yclients_company_id ? await abonements(salon, ph) : null,
+    abonements: Array.isArray(client?.abonements) ? abonementsView(client.abonements) : null,
     bonusesSource: ledger ? 'ledger' : 'card',
   };
 }
-module.exports = { summary, resolveClient, canonPhone, abonementsView, _cache: cache, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };
+// Combine local saves, incoming record events and visit payments before ranking clients.
+async function previous(salonId) {
+  const clients = await db.any(`WITH today AS (
+    SELECT (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') AT TIME ZONE 'Europe/Moscow') AS starts_at
+  ), activity AS (
+    SELECT o.*, COALESCE(o.create_outbox_id, o.id) AS parent_id
+    FROM journal_outbox o
+    WHERE o.salon_id=$1 AND o.status IN ('queued','running','done')
+      AND o.created_at >= (SELECT starts_at FROM today)
+      AND o.created_at <= now()
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.steps) step
+        WHERE step->>'kind' IN ('create','edit','move','confirm','cancel','pay'))
+  ), identities AS (
+    SELECT a.id, a.created_at, COALESCE(change.client, r.raw_payload->'client') AS client
+    FROM activity a
+    LEFT JOIN records r ON r.salon_id=a.salon_id AND r.yclients_record_id=a.yclients_record_id
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(h.overlay#>'{patch,client}', h.overlay->'client') AS client
+      FROM journal_outbox h WHERE h.salon_id=a.salon_id AND h.id<=a.id
+        AND (h.id=a.parent_id OR h.create_outbox_id=a.parent_id OR h.yclients_record_id=a.yclients_record_id)
+        AND h.status IN ('queued','running','done')
+        AND (h.overlay#>'{patch,client}' IS NOT NULL OR h.overlay->'client' IS NOT NULL)
+      ORDER BY h.id DESC LIMIT 1
+    ) change ON true
+    UNION ALL
+    SELECT w.id, w.created_at, COALESCE(NULLIF(w.payload#>'{data,client}', 'null'::jsonb), r.raw_payload->'client')
+    FROM webhook_logs w LEFT JOIN records r
+      ON r.salon_id=w.salon_id AND r.yclients_record_id=CASE WHEN w.resource_id ~ '^[0-9]{1,18}$' THEN w.resource_id::bigint END
+    WHERE w.salon_id=$1 AND w.event_type='record' AND w.payload->>'status' IN ('create','update')
+      AND w.created_at BETWEEN (SELECT starts_at FROM today) AND now()
+    UNION ALL
+    SELECT f.id, f.occurred_at, COALESCE(r.raw_payload->'client','{}'::jsonb) ||
+      jsonb_strip_nulls(jsonb_build_object('localId',f.client_id,'id',f.yclients_client_id))
+    FROM finance_operations f LEFT JOIN records r
+      ON r.salon_id=f.salon_id AND r.yclients_record_id=f.yclients_record_id
+    WHERE f.salon_id=$1 AND f.kind IN ('visit_payment','bonus_redemption')
+      AND f.status IN ('queued','sending','confirmed')
+      AND f.op_date=(now() AT TIME ZONE 'Europe/Moscow')::date
+      AND f.occurred_at BETWEEN (SELECT starts_at FROM today) AND now()
+  ), resolved AS (
+    SELECT i.created_at, i.id AS event_id, c.id, c.yclients_client_id, c.email,
+      COALESCE(c.name,i.client->>'name') AS name, COALESCE(c.phone,i.client->>'phone') AS phone
+    FROM identities i LEFT JOIN LATERAL (
+      SELECT c.* FROM clients c WHERE c.salon_id=$1 AND
+        (c.id::text=i.client->>'localId' OR
+         (i.client->>'localId' IS NULL AND c.yclients_client_id::text=i.client->>'id'))
+      ORDER BY c.id LIMIT 1
+    ) c ON true
+  ), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY id, CASE WHEN id IS NULL THEN name END,
+      CASE WHEN id IS NULL THEN regexp_replace(phone,'[^0-9]','','g') END
+      ORDER BY created_at DESC,event_id DESC) AS position
+    FROM resolved WHERE id IS NOT NULL OR (name<>'' AND phone<>'')
+  )
+  SELECT id,yclients_client_id,email,name,phone FROM ranked WHERE position=1
+  ORDER BY created_at DESC,event_id DESC LIMIT 5`, [salonId]);
+  return { clients };
+}
+
+async function search(salonId, query = '') {
+  if (typeof query !== 'string' || query.length > 255) m.fail('Некорректный запрос поиска клиента.');
+  const { whereSql, params } = buildClientsQuery({ search: query.trim() }, salonId);
+  const clients = await db.any(
+    `SELECT id, yclients_client_id, name, phone, email, visits_count, bonus_balance FROM clients c WHERE ${whereSql}
+     ORDER BY last_visit_at DESC NULLS LAST, id DESC LIMIT 6`, params);
+  return { clients };
+}
+
+module.exports = { previous, search, summary, resolveClient, canonPhone, abonementsView, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };

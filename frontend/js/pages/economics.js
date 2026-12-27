@@ -3,7 +3,11 @@
 // пресеты + произвольный диапазон, как на дашборде. Зависимости: api(), esc(),
 // notify(), ecoMoney()/ecoPct()/ecoSort()/ecoTotals() из economics-table.js.
 const ECO_TABS = ['services', 'goods', 'tech-cards', 'pay', 'fixed', 'equipment', 'settings'];
-let _eco = { tab: 'services', from: null, to: null, preset: 'month', report: null, sortKey: 'revenue', sortDir: 'desc', dicts: null, goods: null, cards: null };
+const ECO_MAX_STAFF_IDS = 100;
+let _eco = { tab: 'services', from: null, to: null, preset: 'month', report: null, reportQs: null, sortKey: 'revenue', sortDir: 'desc', dicts: null, goods: null, cards: null,
+  staffIds: [], staffOptions: [], staffDraft: null };
+let _ecoServicesSeq = 0;
+let _ecoDetailSeq = 0;
 
 function ecoEnsurePeriod() { if (!_eco.from) { const p = ecoPeriodPreset('month', ecoTodayMsk()); _eco.from = p.from; _eco.to = p.to; } }
 function loadEconomics() {
@@ -14,6 +18,11 @@ function loadEconomics() {
 }
 function ecoSwitchTab(tab) {
   _eco.tab = tab;
+  if (tab !== 'services') {
+    _ecoServicesSeq++;
+    ecoCloseService();
+    ecoCloseStaffFilter();
+  }
   for (const t of ECO_TABS) {
     const pane = document.getElementById(`ecoTab-${t}`); const btn = document.getElementById(`ecoTabBtn-${t}`);
     if (pane) pane.style.display = t === tab ? '' : 'none';
@@ -41,6 +50,10 @@ function ecoApplyRange() {
   _eco.from = f <= t ? f : t; _eco.to = f <= t ? t : f; _eco.report = null; ecoRenderPeriod(); ecoSwitchTab(_eco.tab);
 }
 function ecoQs() { return `from=${_eco.from}&to=${_eco.to}`; }
+function ecoServicesQs() {
+  const staff = _eco.staffIds.join(',');
+  return staff ? `${ecoQs()}&staff_ids=${staff}` : ecoQs();
+}
 // Общий справочник из настроек; исторические строки сохранены для отчётов.
 async function ecoDicts() {
   if (_eco.dicts) return _eco.dicts;
@@ -52,33 +65,172 @@ async function ecoDicts() {
 function ecoDictLabel(i) { return (i.name || i.title || String(i.id)) + (i.is_active === false ? ' (не работает)' : '') + (i.in_catalog === false ? ' (нет в каталоге)' : ''); }
 function ecoDictName(list, id) { const x = (list || []).find(i => String(i.id) === String(id)); return x ? x.name || x.title : String(id); }
 
+function ecoBindStaffFilter() {
+  const filter = document.getElementById('ecoStaffFilter');
+  if (!filter || filter.dataset.bound) return;
+  filter.dataset.bound = '1';
+  const button = document.getElementById('ecoStaffFilterButton');
+  const panel = document.getElementById('ecoStaffFilterPanel');
+  const search = document.getElementById('ecoStaffSearch');
+  button.addEventListener('click', () => {
+    if (!panel.hidden) return ecoCloseStaffFilter();
+    _eco.staffDraft = new Set(_eco.staffIds);
+    search.value = '';
+    document.getElementById('ecoStaffFilterStatus').textContent = '';
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    ecoRenderStaffOptions();
+    search.focus();
+  });
+  search.addEventListener('input', ecoRenderStaffOptions);
+  document.getElementById('ecoStaffOptions').addEventListener('change', event => {
+    const option = event.target;
+    if (!_eco.staffDraft || !option.matches('input[type="checkbox"]')) return;
+    const status = document.getElementById('ecoStaffFilterStatus');
+    if (option.checked && _eco.staffDraft.size >= ECO_MAX_STAFF_IDS) {
+      option.checked = false;
+      status.textContent = `Можно выбрать до ${ECO_MAX_STAFF_IDS} сотрудников`;
+      return;
+    }
+    const id = Number(option.value);
+    if (option.checked) _eco.staffDraft.add(id);
+    else _eco.staffDraft.delete(id);
+    status.textContent = '';
+    document.getElementById('ecoStaffApply').disabled = !_eco.staffDraft.size;
+  });
+  document.getElementById('ecoStaffApply').addEventListener('click', () => {
+    if (_eco.staffDraft?.size) ecoApplyStaffFilter(_eco.staffDraft);
+  });
+  document.getElementById('ecoStaffReset').addEventListener('click', () => ecoApplyStaffFilter([]));
+  filter.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || panel.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    ecoCloseStaffFilter();
+    button.focus();
+  });
+  document.addEventListener('click', event => {
+    if (!panel.hidden && !filter.contains(event.target)) ecoCloseStaffFilter();
+  });
+}
+
+function ecoCloseStaffFilter() {
+  _eco.staffDraft = null;
+  const panel = document.getElementById('ecoStaffFilterPanel');
+  if (!panel) return;
+  panel.hidden = true;
+  document.getElementById('ecoStaffFilterButton').setAttribute('aria-expanded', 'false');
+}
+
+function ecoApplyStaffFilter(ids) {
+  const next = [...ids].sort((a, b) => a - b);
+  ecoCloseStaffFilter();
+  document.getElementById('ecoStaffFilterButton')?.focus();
+  if (next.join(',') === _eco.staffIds.join(',')) return;
+  _eco.staffIds = next;
+  _eco.report = null;
+  const breakdown = document.getElementById('ecoStaffBreakdown');
+  if (breakdown) breakdown.open = next.length > 0;
+  return ecoLoadServices();
+}
+
+function ecoRenderStaffFilter() {
+  const button = document.getElementById('ecoStaffFilterButton');
+  if (!button) return;
+  const ids = _eco.staffIds;
+  const selected = _eco.staffOptions.find(s => s.id === ids[0]);
+  button.disabled = !_eco.staffOptions.length;
+  button.textContent = ids.length === 0 ? 'Все сотрудники'
+    : ids.length === 1 ? selected?.name || `Сотрудник #${ids[0]}` : `Выбрано: ${ids.length}`;
+  if (_eco.staffDraft) ecoRenderStaffOptions();
+}
+
+function ecoRenderStaffOptions() {
+  if (!_eco.staffDraft) return;
+  const q = document.getElementById('ecoStaffSearch').value.trim().toLocaleLowerCase('ru');
+  const options = _eco.staffOptions.filter(s => s.name.toLocaleLowerCase('ru').includes(q));
+  document.getElementById('ecoStaffOptions').innerHTML = options.map(s => `
+    <label class="eco-staff-option"><input type="checkbox" value="${s.id}" ${_eco.staffDraft.has(s.id) ? 'checked' : ''}>
+      <span>${esc(ecoDictLabel(s))}</span></label>`).join('') || '<div class="eco-kpi-sub">Сотрудники не найдены</div>';
+  document.getElementById('ecoStaffApply').disabled = !_eco.staffDraft.size;
+}
+
+function ecoUpdateStaffOptions(options = []) {
+  const next = new Map();
+  for (const option of options) {
+    const id = Number(option.id);
+    if (Number.isSafeInteger(id) && id > 0) {
+      next.set(id, { id, name: String(option.name || `Сотрудник #${id}`), is_active: option.is_active });
+    }
+  }
+  // Исторический сотрудник из выбранного периода может отсутствовать в новом.
+  for (const id of [..._eco.staffIds, ...(_eco.staffDraft || [])]) {
+    if (!next.has(id)) {
+      const previous = _eco.staffOptions.find(s => s.id === id);
+      next.set(id, previous || { id, name: `Сотрудник #${id}`, is_active: false });
+    }
+  }
+  _eco.staffOptions = [...next.values()];
+  ecoRenderStaffFilter();
+}
+
 // Загрузчики вкладок — задачи 16–18, 20–21. Заглушки, чтобы каркас работал.
 async function ecoLoadServices() {
-  const box = document.getElementById('ecoServices'); const sum = document.getElementById('ecoSummary');
-  document.getElementById('ecoDetail').innerHTML = '';
-  const qs = ecoQs();
+  const box = document.getElementById('ecoServices');
+  const sum = document.getElementById('ecoSummary');
+  const warnings = document.getElementById('ecoWarnings');
+  const qs = ecoServicesQs();
+  const seq = ++_ecoServicesSeq;
+  const isCurrent = () => seq === _ecoServicesSeq && qs === ecoServicesQs() && _eco.tab === 'services';
+  ecoCloseService();
+  ecoBindStaffFilter();
+  ecoRenderStaffFilter();
   try {
-    if (!_eco.report) {
+    if (!_eco.report || _eco.reportQs !== qs) {
       box.className = ''; box.innerHTML = '<div class="empty">Загрузка…</div>'; sum.innerHTML = '';
-      ecoRenderWarnings([], document.getElementById('ecoWarnings'));
+      ecoRenderWarnings([], warnings);
+      ecoRenderSalonContext(null);
+      ecoRenderStaffBreakdown(null);
       const r = await api('GET', `/api/economics/services?${qs}`);
-      if (qs !== ecoQs()) return; // период сменили, пока шёл запрос — ответ устарел
+      if (!isCurrent()) return;
       _eco.report = r;
+      _eco.reportQs = qs;
+      ecoUpdateStaffOptions(r.staffOptions);
     }
     box.className = '';
-    ecoRenderSummary(_eco.report.summary || {}, sum);
-    ecoRenderWarnings((_eco.report.summary || {}).warnings, document.getElementById('ecoWarnings'));
-    ecoRenderServices(_eco.report.services || [], box);
+    const { summary = {}, services = [], byStaff, salonContext } = _eco.report;
+    ecoRenderSummary(summary, sum);
+    ecoRenderSalonContext(_eco.staffIds.length ? salonContext : null);
+    ecoRenderWarnings(summary.warnings, warnings);
+    ecoRenderStaffBreakdown(byStaff);
+    ecoRenderServices(services, box);
   } catch (e) {
-    if (qs !== ecoQs()) return;
-    box.innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; sum.innerHTML = '';
-    ecoRenderWarnings([], document.getElementById('ecoWarnings'));
+    if (!isCurrent()) return;
+    _eco.report = null;
+    box.innerHTML = `<div class="empty" role="alert">Ошибка: ${esc(e.message)} <button type="button" class="btn btn-sm" data-eco-retry-services>Повторить</button></div>`;
+    box.querySelector('[data-eco-retry-services]').addEventListener('click', ecoLoadServices);
+    sum.innerHTML = '';
+    ecoRenderWarnings([], warnings);
+    ecoRenderSalonContext(null);
+    ecoRenderStaffBreakdown(null);
   }
 }
 
 function ecoRenderSummary(s, el) {
-  el.innerHTML = ecoSummaryTiles(s).map(t =>
+  el.innerHTML = ecoTilesHtml(ecoSummaryTiles(s, { includeSalonRates: !_eco.staffIds.length }));
+}
+
+function ecoTilesHtml(tiles) {
+  return tiles.map(t =>
     `<div class="sc"><div class="eco-kpi">${esc(t.kpi)}</div><div>${esc(t.title)}</div>${t.sub ? `<div class="eco-kpi-sub">${esc(t.sub)}</div>` : ''}</div>`).join('');
+}
+
+function ecoRenderSalonContext(context) {
+  const el = document.getElementById('ecoSalonContext');
+  if (!el) return;
+  el.hidden = !context;
+  el.innerHTML = context ? `<h3>По всему салону</h3><div class="eco-summary">${ecoTilesHtml(ecoSalonContextTiles(context))}</div><div data-eco-salon-warnings></div>` : '';
+  if (context?.warnings?.length) ecoRenderWarnings(context.warnings, el.querySelector('[data-eco-salon-warnings]'));
 }
 
 const ECO_WARN_MAX = 30;
@@ -94,19 +246,16 @@ function ecoRenderWarnings(list, el) {
 }
 
 function ecoRenderServices(groups, el) {
-  if (!groups.length) { el.innerHTML = '<div class="empty">Состоявшихся визитов в периоде нет</div>'; return; }
+  if (!groups.length) {
+    const message = _eco.staffIds.length ? 'У выбранных сотрудников нет состоявшихся визитов за период' : 'Состоявшихся визитов в периоде нет';
+    el.innerHTML = `<div class="empty">${message}</div>`;
+    return;
+  }
   const rows = ecoSort(groups, _eco.sortKey, _eco.sortDir);
   const t = ecoTotals(groups);
   const numCls = (c) => (c.fmt === 'text' ? '' : 'num');
   const th = ECO_SERVICE_COLS.map(c => `<th class="${numCls(c)}${_eco.sortKey===c.key?' sorted '+_eco.sortDir:''}" ${UIEvents.attrs("click","economics-1",[String(c.key)])}>${esc(c.title)}</th>`).join('');
-  const cell = (g, c) => {
-    const v = g[c.key]; const neg = c.fmt === 'money' && typeof v === 'number' && v < 0;
-    const txt = c.fmt === 'text'
-      ? `${esc(v)}<div class="eco-flags">${ecoFlags(g).map(f => `<span class="badge ${f.cls}" title="${escAttr(f.title)}">${esc(f.text)}</span>`).join('')}</div>`
-      : esc(ecoFmt(v, c.fmt));
-    return `<td class="${numCls(c)}${neg ? ' eco-neg' : ''}${c.strong ? ' eco-strong' : ''}">${txt}</td>`;
-  };
-  const body = rows.map(g => `<tr class="eco-row" ${UIEvents.attrs("click","economics-2",[UIEvents.value(Number(g.key))])}>${ECO_SERVICE_COLS.map(c=>cell(g,c)).join('')}</tr>`).join('');
+  const body = rows.map(g => `<tr class="eco-row" ${UIEvents.attrs("click","economics-2",[UIEvents.value(Number(g.key))])}>${ECO_SERVICE_COLS.map(c => ecoReportCell(g, c)).join('')}</tr>`).join('');
   const total = `<tr class="eco-total">${ECO_SERVICE_COLS.map(c => {
     const v = t[c.key]; const neg = c.fmt === 'money' && typeof v === 'number' && v < 0;
     return `<td class="${numCls(c)}${neg ? ' eco-neg' : ''}">${c.key === 'label' ? 'Итого' : esc(ecoFmt(v, c.fmt))}</td>`;
@@ -116,32 +265,66 @@ function ecoRenderServices(groups, el) {
 }
 function ecoSortBy(key) {
   const n = ecoSortNext(_eco, key); _eco.sortKey = n.sortKey; _eco.sortDir = n.sortDir;
-  if (_eco.report) ecoRenderServices(_eco.report.services || [], document.getElementById('ecoServices'));
+  if (_eco.report && _eco.reportQs === ecoServicesQs()) ecoRenderServices(_eco.report.services || [], document.getElementById('ecoServices'));
+}
+
+function ecoReportCell(group, column) {
+  const v = group[column.key];
+  const neg = column.fmt === 'money' && typeof v === 'number' && v < 0;
+  if (column.fmt === 'text') {
+    const flags = ecoFlags(group).map(f => `<span class="badge ${f.cls}" title="${escAttr(f.title)}">${esc(f.text)}</span>`).join('');
+    return `<td>${esc(v || '—')}${flags ? `<div class="eco-flags">${flags}</div>` : ''}</td>`;
+  }
+  return `<td class="num${neg ? ' eco-neg' : ''}${column.strong ? ' eco-strong' : ''}">${esc(ecoFmt(v, column.fmt))}</td>`;
+}
+
+function ecoStaffTable(groups, detail = false) {
+  if (!groups.length) return '<div class="empty">Нет данных по сотрудникам</div>';
+  const head = ECO_STAFF_COLS.map(c => `<th scope="col"${c.fmt === 'text' ? '' : ' class="num"'}>${esc(c.title)}</th>`).join('');
+  const body = groups.map(g => `<tr>${ECO_STAFF_COLS.map(c => ecoReportCell(g, c)).join('')}</tr>`).join('');
+  return `<div class="tw"><table class="eco-tbl"${detail ? ' data-eco-detail-staff' : ''}><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function ecoRenderStaffBreakdown(groups) {
+  const el = document.getElementById('ecoStaffBreakdown');
+  if (!el) return;
+  el.hidden = !groups?.length;
+  document.getElementById('ecoByStaff').innerHTML = groups?.length ? ecoStaffTable(groups) : '';
+}
+
+function ecoCloseService() {
+  _ecoDetailSeq++;
+  const el = document.getElementById('ecoDetail');
+  if (el) el.innerHTML = '';
 }
 
 async function ecoOpenService(serviceId) {
   const el = document.getElementById('ecoDetail');
-  const qs = ecoQs();
+  const qs = ecoServicesQs();
+  const seq = ++_ecoDetailSeq;
+  const isCurrent = () => seq === _ecoDetailSeq && qs === ecoServicesQs() && _eco.tab === 'services';
   el.innerHTML = '<div class="empty">Загрузка…</div>';
   try {
     const d = await api('GET', `/api/economics/services/${Number(serviceId)}?${qs}`);
-    if (qs !== ecoQs()) return;
+    if (!isCurrent()) return;
     const s = d.service || {};
     const items = ecoDetailLines(s, d.settings).map(l =>
       `<tr class="${l.total ? 'eco-total' : ''}"><td>${esc(l.label)}</td><td class="num">${esc(l.value)}</td><td class="eco-kpi-sub">${esc(l.note)}</td></tr>`).join('');
     const neg = (v) => (typeof v === 'number' && v < 0 ? ' eco-neg' : '');
-    const staff = (d.byStaff || []).map(g => `<tr><td>${esc(g.label || '—')}</td><td class="num">${ecoNum(g.visits)}</td><td class="num">${ecoMoney(g.revenue)}</td><td class="num">${ecoMoney(g.materials_used)}</td><td class="num">${ecoMoney(g.doctor_cost)}</td><td class="num${neg(g.contribution)}">${ecoMoney(g.contribution)}</td><td class="num">${ecoPct(g.contribution_pct)}</td></tr>`).join('');
     const visits = (d.visits || []).map(v => `<tr><td>${esc(v.visit_date)}</td><td>${esc(v.staff_name || '—')}</td><td class="num">${ecoMoney(v.first_cost)}</td><td class="num">${ecoMoney(v.discount)}</td><td class="num">${ecoMoney(v.bonus_applied)}</td><td class="num">${ecoMoney(v.revenue)}</td><td class="num">${ecoMoney(v.materials_used)}</td><td class="num">${ecoMoney(v.doctor_cost)}</td><td class="num">${ecoMoney(v.acquiring_cost)}</td><td class="num${neg(v.contribution)}">${ecoMoney(v.contribution)}</td><td class="num">${ecoNum(v.minutes)}</td><td class="eco-kpi-sub">${esc(ecoVisitFlags(v).join(' · '))}</td></tr>`).join('');
     el.innerHTML = `<div class="card eco-detail">
-      <div class="bc-head"><div><div class="bc-head-title">${esc(s.label)}</div><div class="bc-head-sub">${ecoNum(s.visits)} визитов · ${ecoNum(s.hours,1)} ч</div></div><button class="btn btn-sm" ${UIEvents.attrs("click","economics-3",[])}>✕ Закрыть</button></div>
+      <div class="bc-head"><div><div class="bc-head-title">${esc(s.label)}</div><div class="bc-head-sub">${ecoNum(s.visits)} визитов · ${ecoNum(s.hours,1)} ч</div></div><button type="button" class="btn btn-sm" data-eco-close-service>✕ Закрыть</button></div>
       <div class="tw"><table class="eco-tbl eco-pl"><tbody>${items}</tbody></table></div>
       <h4 class="eco-h4">По сотрудникам</h4>
-      <div class="tw"><table class="eco-tbl"><thead><tr><th>Сотрудник</th><th class="num">Визитов</th><th class="num">Выручка</th><th class="num">Материалы</th><th class="num">Врач</th><th class="num">Марж. прибыль</th><th class="num">%</th></tr></thead><tbody>${staff}</tbody></table></div>
+      ${ecoStaffTable(d.byStaff || [], true)}
       <h4 class="eco-h4">Визиты</h4>
       <div class="tw"><table class="eco-tbl"><thead><tr><th>Дата</th><th>Сотрудник</th><th class="num">Прайс</th><th class="num">Скидка</th><th class="num">Бонусами</th><th class="num">Выручка</th><th class="num">Материалы</th><th class="num">Врач</th><th class="num">Экв.</th><th class="num">Марж.</th><th class="num">Мин</th><th>Флаги</th></tr></thead><tbody>${visits}</tbody></table></div>
     </div>`;
-    if (el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  } catch (e) { if (qs === ecoQs()) el.innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
+    el.querySelector('[data-eco-close-service]').addEventListener('click', ecoCloseService);
+    if (document.getElementById('page-economics')?.classList.contains('active')) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) {
+    if (isCurrent()) el.innerHTML = `<div class="empty" role="alert">Ошибка: ${esc(e.message)}</div>`;
+  }
 }
 
 // ── Материалы ──
@@ -207,20 +390,27 @@ async function ecoLoadTechCards(containerId = 'ecoTechCards') {
   const el = document.getElementById(containerId);
   const qs = ecoQs(); const seq = ++_ecoCardsSeq;
   try {
-    const [cov, cards] = await Promise.all([api('GET', `/api/economics/coverage?${qs}`), api('GET', '/api/economics/tech-cards')]);
+    const [cov, cards] = await Promise.all([api('GET', `/api/economics/coverage?${qs}`), api('GET', '/api/economics/tech-cards?catalog=1')]);
     if (seq !== _ecoCardsSeq || qs !== ecoQs()) return;
     el.className = '';
     _eco.cards = cards.cards || [];
     const cardOpts = (sel) => `<option value="">— выбрать техкарту —</option>` + _eco.cards.map(c => `<option value="${Number(c.id)}" ${sel === c.id ? 'selected' : ''}>${esc(c.title)}${c.source === 'manual' ? ' (норма LoyalPro)' : ''}</option>`).join('');
-    const rows = (cov.services || []).map(s => {
+    const services = [...(cov.services || [])];
+    const periodIds = new Set(services.map(service => Number(service.service_yc_id)));
+    for (const service of cards.bindingServices || []) {
+      if (periodIds.has(Number(service.service_yc_id))) continue;
+      const card = _eco.cards.find(c => Number(c.id) === Number(service.tech_card_id));
+      services.push({ ...service, catalogOnly: true, tech_card: card ? { ...card, source: service.link_source } : null });
+    }
+    const rows = services.map(s => {
       const tc = s.tech_card; const sid = Number(s.service_yc_id);
       const sugg = (s.suggestions || []).map(x => `<button class="btn btn-sm" ${UIEvents.attrs("click","economics-8",[UIEvents.value(sid),UIEvents.value(Number(x.tech_card_id))])}>Похоже: ${esc(x.title)}</button>`).join(' ');
       return `<tr>
-        <td>${esc(s.title)}<div class="eco-kpi-sub">${esc(ecoCoverageHint(s))}</div></td>
+        <td>${esc(s.title)}<div class="eco-kpi-sub">${s.catalogOnly ? 'Каталог услуг' : esc(ecoCoverageHint(s))}</div></td>
         <td>${tc?`<b>${esc(tc.title)}</b> <span class="badge eco-badge-muted">${esc(tc.source)}${tc.staff_yc_id?' · сотрудник '+esc(String(tc.staff_yc_id)):''}</span><div class="eco-kpi-sub">${esc(ecoCardItemsText(tc.items))}</div>`:`<span class="badge eco-badge-warn">нет техкарты</span> ${sugg}`}</td>
         <td><div class="eco-actions">
           <select ${UIEvents.attrs("change","economics-9",[UIEvents.value(sid)])}>${cardOpts(tc?tc.id:null)}</select>
-          <button class="btn btn-sm" data-staff="${escAttr((s.staff_yc_ids||[]).join(','))}" ${UIEvents.attrs("click","economics-10",[UIEvents.value(sid)])} title="default_for_staff_and_service по каждому исполнителю (≤4 вызова)">Найти в YClients</button>
+          ${!s.catalogOnly ? `<button class="btn btn-sm" data-staff="${escAttr((s.staff_yc_ids||[]).join(','))}" ${UIEvents.attrs("click","economics-10",[UIEvents.value(sid)])} title="default_for_staff_and_service по каждому исполнителю (≤4 вызова)">Найти в YClients</button>` : ''}
           ${tc&&tc.source==='manual'?`<button class="btn btn-sm" ${UIEvents.attrs("click","economics-11",[UIEvents.value(sid),UIEvents.value(tc.staff_yc_id!=null?Number(tc.staff_yc_id):null)])}>Отвязать</button>`:''}
         </div></td></tr>`;
     }).join('');
@@ -228,9 +418,9 @@ async function ecoLoadTechCards(containerId = 'ecoTechCards') {
     const open = document.getElementById('ecoManualForm');
     const keepForm = open && open.firstChild ? open : null; // открытую форму переносим узлом — набранные значения сохраняются
     if (keepForm) keepForm.remove();
-    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">📋 Техкарты и покрытие</div><div class="bc-head-sub">Услуги периода: есть ли норма и доля визитов со списаниями — рабочий список «что заполнить в YClients»</div></div>
+    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">📋 Техкарты и покрытие</div><div class="bc-head-sub">Техкарта задаёт расходники и количество на одну услугу.</div></div>
         <div class="eco-toolbar"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-13",[])}>⟳ Импорт из YClients</button><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-14",[])}>+ Завести норму</button></div></div>
-      <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Услуга</th><th>Техкарта</th><th>Привязка</th></tr></thead><tbody>${rows||'<tr><td colspan="3" class="empty">Визитов в периоде нет</td></tr>'}</tbody></table></div></div>
+      <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Услуга</th><th>Техкарта</th><th>Привязка</th></tr></thead><tbody>${rows||'<tr><td colspan="3" class="empty">Услуги не найдены</td></tr>'}</tbody></table></div></div>
       <div id="ecoManualForm"></div>
       <h4 class="eco-h4">Нормы LoyalPro (ручные)</h4>
       <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Название</th><th>Состав</th><th class="num">Привязок</th><th></th></tr></thead><tbody>${manual||'<tr><td colspan="4" class="empty">Ручных норм нет</td></tr>'}</tbody></table></div></div>
@@ -276,13 +466,13 @@ async function ecoNewManual() {
     <div id="ecoManItems"></div>
     <button class="btn btn-sm" ${UIEvents.attrs("click","economics-15",[])}>+ Позиция</button>
     <div class="eco-actions" style="margin-top:10px"><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-16",[])}>Сохранить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-17",[])}>Отмена</button></div></div>`;
-  if (!_eco.consGoods) { try { _eco.consGoods = (await api('GET', '/api/economics/goods?only_consumables=1')).goods || []; } catch { _eco.consGoods = []; } }
+  if (!_eco.consGoods) { try { _eco.consGoods = (await api('GET', '/api/economics/goods')).goods || []; } catch { _eco.consGoods = []; } }
   ecoManAddItem();
 }
 function ecoManAddItem() {
   const box = document.getElementById('ecoManItems'); if (!box) return;
   const goods = _eco.consGoods || [];
-  const opts = '<option value="">— товар —</option>' + goods.map(g => `<option value="${Number(g.good_id)}" data-unit="${escAttr(ecoGoodsUnit(g).main)}">${esc(g.title)}</option>`).join('');
+  const opts = '<option value="">— товар —</option>' + goods.map(g => `<option value="${g.good_id == null ? `local:${Number(g.good_row_id)}` : Number(g.good_id)}" data-unit="${escAttr(ecoGoodsUnit(g).main)}">${esc(g.title)}</option>`).join('');
   box.insertAdjacentHTML('beforeend', `<div class="eco-form eco-man-item">
     <div class="fg"><label class="fl">Товар</label>${goods.length ? `<select class="eco-man-good" ${UIEvents.attrs("change","economics-18",[])}>${opts}</select>` : '<input class="eco-man-good" inputmode="numeric" placeholder="id товара YClients">'}</div>
     <div class="fg"><label class="fl">Количество</label><input class="eco-man-amount" inputmode="decimal"></div>
@@ -308,7 +498,7 @@ async function ecoDeleteManual(id) {
 let _ecoPaySeq = 0;
 function ecoSchemeById(id) { return (_eco.schemes || []).find(s => Number(s.id) === Number(id)) || null; }
 function ecoPayNames(d) {
-  return { staff: new Map((d.staff || []).map(s => [String(s.id), s.name])), services: new Map((d.services || []).map(s => [String(s.id), s.title])), categories: new Map((d.categories || []).map(c => [String(c.id), c.title])) };
+  return { staff: new Map((d.staff || []).map(s => [String(s.id), s.name])), services: new Map((d.services || []).map(s => [String(s.id), s.title])), categories: new Map((d.categories || []).map(c => [String(c.id), c.title])), goods: new Map((d.goods || []).map(g => [String(g.id), g.title])), goodsCategories: new Map((d.goodsCategories || []).map(c => [String(c.id), c.title])) };
 }
 async function ecoLoadPay() {
   const el = document.getElementById('ecoPay'); const seq = ++_ecoPaySeq;
@@ -323,37 +513,75 @@ async function ecoLoadPay() {
     const cards = _eco.schemes.map(s => `<div class="card eco-scheme"><div class="eco-scheme-head"><div><div class="eco-strong">${esc(s.title)}</div><div class="eco-kpi-sub">${s.assigned.length?'назначена: '+esc(s.assigned.map(staffName).join(', ')):'никому не назначена'}${s.note?' · '+esc(s.note):''}</div></div><div class="eco-actions"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-19",[UIEvents.value(Number(s.id))])}>Изменить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-20",[UIEvents.value(Number(s.id))])}>Удалить</button></div></div><ul class="eco-lines">${(s.lines||[]).map(l=>`<li>${esc(ecoLineText(l))}</li>`).join('')}</ul></div>`).join('');
     const aRows = _eco.assignments.map(a => `<tr><td>${esc(staffName(a.staff_yc_id))}</td><td>${esc((ecoSchemeById(a.scheme_id)||{}).title||`схема #${a.scheme_id}`)}</td><td>${esc(a.valid_from||'…')} — ${esc(a.valid_to||'…')}</td><td>${esc(a.note||'')}</td><td><div class="eco-actions"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-21",[UIEvents.value(Number(a.id))])}>Изменить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-22",[UIEvents.value(Number(a.id))])}>Удалить</button></div></td></tr>`).join('');
     const without = ecoStaffWithoutScheme(d.staff, _eco.assignments, ecoTodayMsk());
-    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">👩‍⚕️ Схемы оплаты</div><div class="bc-head-sub">Схема — линии «категории/услуги → процент». Услуга, названная прямо, важнее категории; категория важнее линии «остальные услуги»</div></div><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-23",[])}>+ Схема</button></div>
+    el.innerHTML = `<div class="bc-head"><div><div class="bc-head-title">👩‍⚕️ Схемы оплаты</div><div class="bc-head-sub">Линия задаёт процент или фикс за единицу услуги / косметики. Конкретный объект важнее категории; категория важнее линии «остальные»</div></div><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-23",[])}>+ Схема</button></div>
       <div id="ecoSchemeForm"></div>
       ${cards||'<div class="card"><div class="empty">Схем нет — создайте схему и назначьте её специалистам, иначе оплата врача в отчёте равна 0</div></div>'}
       <div class="bc-head" style="margin-top:18px"><div><div class="bc-head-title">Назначение специалистам</div><div class="bc-head-sub">Одна схема — любому числу специалистов; периоды одного специалиста не пересекаются</div></div><button class="btn btn-sm btn-pri" ${UIEvents.attrs("click","economics-24",[])}>+ Назначить</button></div>
       <div id="ecoAssignForm"></div>
       <div class="card eco-card-flush"><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Сотрудник</th><th>Схема</th><th>Период</th><th>Заметка</th><th></th></tr></thead><tbody>${aRows||'<tr><td colspan="5" class="empty">Назначений нет</td></tr>'}</tbody></table></div></div>
       ${without.length?`<div class="eco-kpi-sub" style="margin-top:6px">Без схемы на сегодня: ${esc(without.map(s=>s.name).join(', '))} — в отчёте у них «нет правила оплаты»</div>`:''}
-      <div class="card" style="margin-top:14px"><div class="bc-head"><div class="bc-head-title">Сверка с YClients</div><div><input type="month" id="ecoPcMonth" value="${escAttr(ecoTodayMsk().slice(0,7))}"> <button class="btn btn-sm" ${UIEvents.attrs("click","economics-25",[])}>Сверить</button></div></div><div id="ecoPcBody" class="eco-kpi-sub">Наш расчёт оплаты по процедурам против итога «Расчёт зарплат» YClients за месяц. Ничего не пересчитывает; по одному запросу в YClients на сотрудника.</div></div>`;
+      <div class="card" style="margin-top:14px"><div class="bc-head"><div class="bc-head-title">Сверка с YClients</div><div><input type="month" id="ecoPcMonth" value="${escAttr(ecoTodayMsk().slice(0,7))}"> <button class="btn btn-sm" ${UIEvents.attrs("click","economics-25",[])}>Сверить</button> <button class="btn btn-sm" id="ecoPcSync" ${UIEvents.attrs("click","economics.payroll-sync",[])}>Обновить данные абонементов</button></div></div><div id="ecoPcSyncStatus" role="status"></div><div id="ecoPcBody" class="eco-kpi-sub">Наш расчёт оплаты услуг и косметики против итога «Расчёт зарплат» YClients за месяц. Ничего не пересчитывает; по одному запросу в YClients на сотрудника.</div></div>`;
   } catch (e) { if (seq === _ecoPaySeq) el.innerHTML = `<div class="empty">Ошибка: ${esc(e.message)}</div>`; }
 }
 let _ecoPcSeq = 0;
 async function ecoPayrollCheck() {
   const el = document.getElementById('ecoPcBody'); const seq = ++_ecoPcSeq;
   const month = document.getElementById('ecoPcMonth').value;
-  if (!/^\d{4}-\d{2}$/.test(month)) { el.textContent = 'Выберите месяц'; return; }
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) { el.textContent = 'Выберите месяц'; return; }
   el.textContent = 'Считаем… (по запросу на каждого сотрудника)';
   try {
     const r = await api('GET', `/api/economics/payroll-check?month=${encodeURIComponent(month)}`);
-    if (seq !== _ecoPcSeq) return;
+    if (seq !== _ecoPcSeq || month !== document.getElementById('ecoPcMonth').value) return;
     const nodata = (t) => `<span class="eco-kpi-sub" title="${escAttr(t || 'YClients не отдал значение')}">нет данных</span>`;
-    const body = (r.rows || []).map(x => `<tr><td>${esc(x.staff_name)}${x.no_pay_rule_rows ? `<div class="eco-kpi-sub">без правила оплаты: ${ecoNum(x.no_pay_rule_rows)} стр.</div>` : ''}</td><td class="num">${ecoNum(x.visits)}</td><td class="num">${ecoMoney(x.our_pay)}</td><td class="num">${x.yc_salary === null || x.yc_salary === undefined ? nodata(x.error) : ecoMoney(x.yc_salary)}</td><td class="num ${x.diff < 0 ? 'eco-neg' : ''}">${x.diff === null || x.diff === undefined ? '—' : ecoMoney(x.diff)}</td></tr>`).join('');
-    el.innerHTML = `<div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Сотрудник</th><th class="num">Визитов</th><th class="num">Наш расчёт</th><th class="num">YClients</th><th class="num">Разница</th></tr></thead><tbody>${body || '<tr><td colspan="5" class="empty">За месяц нет визитов</td></tr>'}</tbody></table></div>${r.truncated ? '<div class="eco-kpi-sub">Показаны не все сотрудники (кап запросов)</div>' : ''}`;
+    const rows = r.rows || [];
+    const body = rows.map(x => `<tr><td>${esc(x.staff_name)}${x.no_pay_rule_rows ? `<div class="eco-kpi-sub">без правила оплаты: ${ecoNum(x.no_pay_rule_rows)} стр.</div>` : ''}${x.payroll_incomplete ? '<div class="badge eco-badge-warn">Расчёт неполный</div>' : ''}</td><td class="num">${ecoNum(x.visits)}</td><td class="num">${ecoMoney(x.services_pay === undefined ? x.our_pay : x.services_pay)}</td><td class="num">${ecoMoney(x.goods_pay === undefined ? 0 : x.goods_pay)}</td><td class="num eco-strong">${ecoMoney(x.our_pay)}</td><td class="num">${x.yc_salary === null || x.yc_salary === undefined ? nodata(x.error) : ecoMoney(x.yc_salary)}</td><td class="num ${x.diff < 0 ? 'eco-neg' : ''}">${x.diff === null || x.diff === undefined ? '—' : ecoMoney(x.diff)}</td></tr>
+      <tr><td colspan="7">${ecoPayrollDetailsHtml(x.details || [])}</td></tr>`).join('');
+    const incomplete = r.payroll_incomplete || rows.some(x => x.payroll_incomplete);
+    const unassigned = Number(r.unassigned_goods) || 0;
+    const pendingGoods = Number(r.pending_goods_sales) || 0, unresolvedRefunds = Number(r.unresolved_goods_refunds) || 0;
+    el.innerHTML = `${incomplete ? '<div class="eco-warnings" role="status">⚠️ Итог предварительный: для данных абонементов или отдельных начислений требуется проверка. Обновите данные абонементов и проверьте начисления.</div>' : ''}${unassigned ? `<div class="eco-warnings" role="status">Продажи без указанного продавца: ${ecoNum(unassigned)}. Начисления по ним не распределены между сотрудниками.</div>` : ''}${pendingGoods ? `<div class="eco-warnings" role="status">Продажи товаров, требующие проверки: ${ecoNum(pendingGoods)}.</div>` : ''}${unresolvedRefunds ? `<div class="eco-warnings" role="status">Возвраты товаров, требующие проверки: ${ecoNum(unresolvedRefunds)}.</div>` : ''}<div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Сотрудник</th><th class="num">Визитов</th><th class="num">Услуги</th><th class="num">Косметика</th><th class="num">Общая зарплата</th><th class="num">YClients</th><th class="num">Разница</th></tr></thead><tbody>${body || '<tr><td colspan="7" class="empty">За месяц нет визитов и продаж</td></tr>'}</tbody></table></div>${r.truncated ? '<div class="eco-kpi-sub">Показаны не все сотрудники (кап запросов)</div>' : ''}`;
   } catch (e) { if (seq === _ecoPcSeq) el.textContent = 'Ошибка: ' + e.message; }
 }
-// Редактор схемы — черновик в _eco.schemeDraft; поля пишут в него по oninput, перерисовка
-// целиком только на добавление/удаление линии (иначе теряется фокус), выбор целей
-// перерисовывает один пикер.
-function ecoNewLine() { return { percent: '30', base: 'gross', mult: '', fixed: '', categories: [], services: [] }; }
+function ecoPayrollDetailsHtml(rows) {
+  if (!rows.length) return '<span class="eco-kpi-sub">Детализации нет</span>';
+  const body = rows.map(x => {
+    const legacyRate = [];
+    if (x.percent !== null && x.percent !== undefined) legacyRate.push(`${ecoNum(x.percent, 2)} %`);
+    if (Number(x.fixed_per_visit) > 0) legacyRate.push(`${ecoMoney(x.fixed_per_visit)} за визит (доля)`);
+    const rate = x.no_pay_rule ? '—' : x.pay_type === 'fixed' ? `${ecoMoney(x.fixed_per_unit)} / ед.` : x.pay_type === 'percent' ? `${ecoNum(x.percent, 2)} %` : legacyRate.join(' + ') || 'Прежняя линия';
+    const line = x.scheme_id === null || x.scheme_id === undefined ? 'Нет правила' : `Схема #${x.scheme_id}, линия ${Number(x.line_idx) + 1}`;
+    return `<tr><td>${esc(x.item_type === 'goods' ? 'Косметика' : 'Услуга')}: ${esc(x.title)}${x.incomplete ? '<div class="badge eco-badge-warn">Неполные данные</div>' : ''}</td><td>${esc(x.date || '—')}</td><td class="num">${ecoNum(x.quantity, 2)}</td><td class="num">${x.pay_type === 'fixed' ? '—' : ecoMoney(x.base)}${x.abonement_applied ? `<div class="eco-kpi-sub">${x.pay_type === 'fixed' ? 'Оплата абонементом' : 'в т. ч. абонемент'}${typeof x.abonement_applied === 'number' ? ': ' + ecoMoney(x.abonement_applied) : ''}</div>` : ''}</td><td>${esc(rate)}</td><td class="num">${ecoMoney(x.pay)}</td><td>${esc(line)}</td></tr>`;
+  }).join('');
+  return `<details><summary>Детализация начислений (${rows.length})</summary><div class="tw"><table class="mtbl eco-tbl"><thead><tr><th>Объект</th><th>Дата</th><th>Количество</th><th>База</th><th>Ставка</th><th>Начислено</th><th>Правило</th></tr></thead><tbody>${body}</tbody></table></div></details>`;
+}
+async function ecoPayrollSync() {
+  if (_eco.payrollSyncing) return;
+  const month = document.getElementById('ecoPcMonth').value, el = document.getElementById('ecoPcSyncStatus');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) { el.textContent = 'Выберите месяц'; return; }
+  const btn = document.getElementById('ecoPcSync'); _eco.payrollSyncing = true;
+  if (btn) btn.disabled = true;
+  el.textContent = 'Обновляем данные абонементов…';
+  const refreshes = _eco.payrollRefreshBefore || (_eco.payrollRefreshBefore = {});
+  const body = { month };
+  if (refreshes[month]) body.refreshBefore = refreshes[month];
+  try {
+    const r = await api('POST', '/api/economics/payroll-sync', body);
+    if (r.complete) delete refreshes[month];
+    else if (!refreshes[month] && typeof r.refreshBefore === 'string') refreshes[month] = r.refreshBefore;
+    el.textContent = `За ${month}: обработано ${Number(r.processed) || 0}, осталось ${Number(r.pending) || 0}, ошибок ${Number(r.failed) || 0}. ${r.complete ? 'Обновление завершено.' : 'Обновление не завершено — повторите обновление, чтобы продолжить.'}`;
+    _eco.report = null; await ecoPayrollCheck();
+  } catch (e) { el.textContent = 'Ошибка обновления: ' + e.message; }
+  finally { _eco.payrollSyncing = false; if (btn) btn.disabled = false; }
+}
+// Черновик сохраняет выбранные значения при перерисовке переключателей и пикеров.
+function ecoNewLine() { return { itemType: 'service', payType: 'percent', percent: '30', base: 'gross', mult: '', fixed: '', categories: [], services: [], goods: [], goodsCategories: [] }; }
 function ecoLineFromApi(l) {
-  return { percent: String(Number(l.percent)), base: l.base, mult: l.payroll_multiplier === null || l.payroll_multiplier === undefined ? '' : String(Number(l.payroll_multiplier)),
-    fixed: Number(l.fixed_per_visit) ? String(Number(l.fixed_per_visit)) : '', categories: (l.categories || []).map(Number), services: (l.services || []).map(Number) };
+  const legacyFixed = !l.pay_type && Number(l.fixed_per_visit) > 0;
+  return { itemType: ecoLineItemType(l), payType: legacyFixed ? '' : l.pay_type || 'percent', legacyFixed,
+    legacyPercent: Number(l.percent) || 0, legacyPerVisit: Number(l.fixed_per_visit) || 0,
+    percent: String(Number(l.percent) || 0), base: l.base || 'gross', mult: l.payroll_multiplier === null || l.payroll_multiplier === undefined ? '' : String(Number(l.payroll_multiplier)),
+    fixed: l.pay_type === 'fixed' ? String(Number(l.fixed_per_unit) || 0) : '', categories: (l.categories || []).map(Number), services: (l.services || []).map(Number),
+    goods: (l.goods || []).map(Number), goodsCategories: (l.goods_categories || l.goodsCategories || []).map(Number) };
 }
 function ecoEditScheme(id) {
   const s = id ? ecoSchemeById(id) : null;
@@ -364,29 +592,32 @@ function ecoEditScheme(id) {
 }
 function ecoRenderSchemeForm() {
   const dr = _eco.schemeDraft; const box = document.getElementById('ecoSchemeForm'); if (!dr || !box) return;
-  const lines = dr.lines.map((l, i) => `<div class="card eco-line"><div class="eco-line-head"><div class="eco-strong">Линия ${i+1} <span class="eco-kpi-sub" id="ecoLineKind-${i}">${ecoLineIsFallback(l)?'· остальные услуги':''}</span></div><button class="btn btn-sm" ${UIEvents.attrs("click","economics-26",[UIEvents.value(i)])}>Убрать</button></div>
+  const lines = dr.lines.map((l, i) => `<div class="card eco-line"><div class="eco-line-head"><div class="eco-strong">Линия ${i+1} <span class="eco-kpi-sub" id="ecoLineKind-${i}">${ecoLineIsFallback(l)?'· остальные '+(l.itemType === 'goods' ? 'товары' : 'услуги'):''}</span></div><button class="btn btn-sm" ${UIEvents.attrs("click","economics-26",[UIEvents.value(i)])}>Убрать</button></div>
+    ${l.legacyFixed && !l.payType ? `<div class="eco-warnings" role="status">Прежняя линия: ${ecoNum(l.legacyPercent)} % + фикс ${ecoMoney(l.legacyPerVisit)} за визит. Выберите новый режим явно. Новый фикс начисляется за каждую выполненную единицу; прежняя сумма автоматически не переносится.</div>` : ''}
     <div class="eco-form">
-      <div class="fg"><label class="fl">Процент</label><input type="text" inputmode="decimal" value="${escAttr(l.percent)}" ${UIEvents.attrs("input","economics-27",[UIEvents.value(i)])}></div>
-      <div class="fg"><label class="fl">База</label><select ${UIEvents.attrs("change","economics-28",[UIEvents.value(i)])}><option value="gross" ${l.base!=='net_of_materials'?'selected':''}>от выручки</option><option value="net_of_materials" ${l.base==='net_of_materials'?'selected':''}>выручка − материалы</option></select></div>
-      <div class="fg"><label class="fl">Коэффициент ФОТ</label><input type="text" inputmode="decimal" placeholder="из настроек: ${escAttr(String(_eco.salonMult))}" value="${escAttr(l.mult)}" ${UIEvents.attrs("input","economics-29",[UIEvents.value(i)])}></div>
-      <div class="fg"><label class="fl">Фикс за визит, ₽</label><input type="text" inputmode="decimal" value="${escAttr(l.fixed)}" ${UIEvents.attrs("input","economics-30",[UIEvents.value(i)])}></div>
+      <div class="fg"><label class="fl">Объект начисления</label><select data-eco-item-type="${i}" ${UIEvents.attrs("change","economics.line-item-type",[i])}><option value="service" ${l.itemType !== 'goods' ? 'selected' : ''}>Услуги</option><option value="goods" ${l.itemType === 'goods' ? 'selected' : ''}>Косметика</option></select></div>
+      <div class="fg"><label class="fl">Тип оплаты</label><select data-eco-pay-type="${i}" ${UIEvents.attrs("change","economics.line-pay-type",[i])}>${!l.payType ? '<option value="" selected>— выберите новый режим —</option>' : ''}<option value="percent" ${l.payType === 'percent' ? 'selected' : ''}>Процент</option><option value="fixed" ${l.payType === 'fixed' ? 'selected' : ''}>Фикс за единицу</option></select></div>
+      ${l.payType === 'percent' ? `<div class="fg"><label class="fl">Процент</label><input data-eco-percent="${i}" type="text" inputmode="decimal" value="${escAttr(l.percent)}" ${UIEvents.attrs("input","economics-27",[i])}></div>
+      <div class="fg"><label class="fl">База процента</label><select ${UIEvents.attrs("change","economics-28",[i])}><option value="gross" ${l.base!=='net_of_materials'?'selected':''}>от выручки</option>${l.itemType === 'goods' ? '' : `<option value="net_of_materials" ${l.base==='net_of_materials'?'selected':''}>выручка − материалы</option>`}</select></div>` : ''}
+      ${l.payType === 'fixed' ? `<div class="fg"><label class="fl">Фикс за ${l.itemType === 'goods' ? 'проданную единицу' : 'выполненную единицу услуги'}, ₽</label><input data-eco-fixed="${i}" type="text" inputmode="decimal" value="${escAttr(l.fixed)}" ${UIEvents.attrs("input","economics-30",[i])}></div>` : ''}
+      <div class="fg"><label class="fl">Коэффициент ФОТ</label><input type="text" inputmode="decimal" placeholder="из настроек: ${escAttr(String(_eco.salonMult))}" value="${escAttr(l.mult)}" ${UIEvents.attrs("input","economics-29",[i])}></div>
     </div>
-    ${ecoPickerHtml(i,'categories','Категории')}${ecoPickerHtml(i,'services','Услуги')}</div>`).join('');
+    ${l.itemType === 'goods' ? ecoPickerHtml(i,'goodsCategories','Категории товаров') + ecoPickerHtml(i,'goods','Товары') : ecoPickerHtml(i,'categories','Категории') + ecoPickerHtml(i,'services','Услуги')}</div>`).join('');
   box.innerHTML = `<div class="card eco-detail"><div class="eco-form">
     <div class="fg"><label class="fl">Название схемы</label><input id="ecoSchTitle" maxlength="120" value="${escAttr(dr.title)}" ${UIEvents.attrs("input","economics-31",[])}></div>
     <div class="fg"><label class="fl">Заметка</label><input maxlength="500" value="${escAttr(dr.note)}" ${UIEvents.attrs("input","economics-32",[])}></div></div>
     ${lines}
-    <div class="eco-kpi-sub" style="margin-top:8px">Приоритет: услуга, названная в линии прямо, важнее категории; категория важнее линии «остальные услуги» (линия без выбранных категорий и услуг — не больше одной). Одна услуга или категория не может стоять в двух линиях. Пустой коэффициент ФОТ — множитель из настроек.</div>
+    <div class="eco-kpi-sub" style="margin-top:8px">Приоритет: конкретная услуга или товар → категория → остальные. Для услуг и косметики независимые линии «остальные» и проверки пересечений. Фикс начисляется за каждую выполненную или проданную единицу. Пустой коэффициент ФОТ — множитель из настроек.</div>
     <div class="eco-actions" style="margin-top:10px"><button class="btn btn-sm" ${UIEvents.attrs("click","economics-33",[])}>+ Линия</button><button class="btn btn-sm btn-pri" id="ecoSchSave" ${UIEvents.attrs("click","economics-34",[])}>Сохранить</button><button class="btn btn-sm" ${UIEvents.attrs("click","economics-35",[])}>Отмена</button></div></div>`;
 }
 function ecoCancelScheme() { _eco.schemeDraft = null; const b = document.getElementById('ecoSchemeForm'); if (b) b.innerHTML = ''; }
 function ecoLineField(i, key, value) { const l = _eco.schemeDraft && _eco.schemeDraft.lines[i]; if (l) l[key] = value; }
 function ecoAddLine() { if (!_eco.schemeDraft) return; _eco.schemeDraft.lines.push(ecoNewLine()); ecoRenderSchemeForm(); }
 function ecoRemoveLine(i) { if (!_eco.schemeDraft) return; _eco.schemeDraft.lines.splice(i, 1); ecoRenderSchemeForm(); }
-function ecoPickerList(kind) { const d = _eco.payDicts || {}; return (kind === 'services' ? d.services : d.categories) || []; }
+function ecoPickerList(kind) { return ((_eco.payDicts || {})[kind]) || []; }
 function ecoPickerCatTitle(kind, x) {
-  if (kind !== 'services' || x.category_id === null || x.category_id === undefined) return '';
-  const c = ((_eco.payDicts || {}).categories || []).find(y => Number(y.id) === Number(x.category_id));
+  if (!['services', 'goods'].includes(kind) || x.category_id === null || x.category_id === undefined) return '';
+  const c = ((_eco.payDicts || {})[kind === 'goods' ? 'goodsCategories' : 'categories'] || []).find(y => Number(y.id) === Number(x.category_id));
   return c ? ` <span class="eco-kpi-sub">(${esc(c.title)})</span>` : '';
 }
 function ecoChipsHtml(i, kind) {
@@ -409,7 +640,7 @@ function ecoPickerToggle(i, kind, id) {
   l[kind] = l[kind].includes(n) ? l[kind].filter(x => x !== n) : [...l[kind], n];
   const q = document.getElementById(`ecoPkQ-${i}-${kind}`); ecoPickerFilter(i, kind, q ? q.value : '');
   const chips = document.getElementById(`ecoChips-${i}-${kind}`); if (chips) chips.innerHTML = ecoChipsHtml(i, kind);
-  const kindEl = document.getElementById(`ecoLineKind-${i}`); if (kindEl) kindEl.textContent = ecoLineIsFallback(l) ? '· остальные услуги' : '';
+  const kindEl = document.getElementById(`ecoLineKind-${i}`); if (kindEl) kindEl.textContent = ecoLineIsFallback(l) ? '· остальные ' + (l.itemType === 'goods' ? 'товары' : 'услуги') : '';
 }
 async function ecoSaveScheme() {
   const dr = _eco.schemeDraft; if (!dr) return;

@@ -4,20 +4,22 @@ const vm = require('vm');
 const path = require('path');
 // All journal files share ONE global scope in the browser (classic <script>s,
 // index.html order). The harness runs them the same way, one script each.
-const JR_FILES = ['journal.js', 'journal-toolbar.js', 'journal-grid.js', 'journal-staff-menu.js', 'journal-card.js', 'journal-forms.js', 'journal-payment.js', 'journal-dispatch.js', 'journal-stock.js', 'journal-visits.js', 'journal-loyalty.js', 'journal-chat.js'];
+const JR_FILES = ['journal.js', 'journal-toolbar.js', 'journal-grid.js', 'journal-staff-menu.js', 'journal-card.js', 'journal-prescriptions.js', 'journal-forms.js', 'journal-payment.js', 'journal-dispatch.js', 'journal-stock.js', 'journal-visits.js', 'journal-loyalty.js', 'journal-chat.js'];
 const readJr = file => fs.readFileSync(path.join(__dirname, '../frontend/js/pages', file), 'utf8');
 const JR_SOURCES = JR_FILES.map(file => ({ file, code: readJr(file) }));
 const JR_ALL = JR_SOURCES.map(s => s.code).join('\n');
-function harness() {
+const phoneBundle = fs.readFileSync(path.join(__dirname, '../frontend/vendor/libphonenumber-1.13.19.js'), 'utf8');
+function harness(documentOverrides = {}) {
   const nodes = new Map();
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, { value: '', textContent: '', innerHTML: '', hidden: false, disabled: false, open: false,
       get options() { return Array.from({ length: (this.innerHTML.match(/<option/g) || []).length }); }, selectedOptions: [],
-      addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
+      before: jest.fn(), setCustomValidity(message) { this.validationMessage = message; }, addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
     return nodes.get(id);
   };
   let uuid = 0;
-  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
+  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get, createElement: () => ({}), ...documentOverrides }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
+  vm.runInContext(phoneBundle, context);
   for (const s of JR_SOURCES) vm.runInContext(s.code, context, { filename: s.file });
   // Financial request races are covered separately; these tests isolate grid/card APIs.
   context.jrSummaryLoad = jest.fn();
@@ -154,6 +156,24 @@ test('old date response cannot overwrite newer date', async () => {
   h.get('jrDate').value = '2030-04-02'; await h.context.loadJournal();
   resolveFirst({ date: '2030-04-01', fetchedAt: '2030-04-01T06:00:00Z', staff: [], records: [] }); await first;
   expect(h.run('journal.data.date')).toBe('2030-04-02');
+});
+test('repeated Escape uses the draft guard before native dialog dismissal', () => {
+  const h = harness();
+  h.run("journal.session = { sessionId: 'draft', edit: { comment: 'unsaved' } }");
+  h.get('jrModal').open = true;
+  const listener = h.get('jrModal').addEventListener.mock.calls.find(([name]) => name === 'keydown')[1];
+  for (let i = 0; i < 3; i++) {
+    const event = { key: 'Escape', preventDefault: jest.fn(), stopPropagation: jest.fn() };
+    listener(event);
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(event.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(h.get('jrModal').open).toBe(true);
+    expect(h.run('journal.session.edit.comment')).toBe('unsaved');
+  }
+  expect(h.run('journal.closeAsk')).toBe(true);
+  const ignored = { key: 'Escape', defaultPrevented: true, preventDefault: jest.fn() };
+  listener(ignored);
+  expect(ignored.preventDefault).not.toHaveBeenCalled();
 });
 test('old card response cannot reopen closed modal', async () => {
   const h = harness(); let resolve;
@@ -305,7 +325,7 @@ test('selected existing client keeps exact full name and phone on booking submis
 test('new client name fields compose full name without blank components', () => {
   const h=harness();
   h.run(`journal.data={staff:[],services:[]};jrForm(null)`);
-  h.get('jrSurname').value=' Synthetic '; h.get('jrName').value=' Test '; h.get('jrPhone').value='70000000000';
+  h.get('jrSurname').value=' Synthetic '; h.get('jrName').value=' Test '; h.get('jrCountry').value='US'; h.get('jrPhone').value='2025550100';
   h.context.jrSave=jest.fn();h.get('jrForm').onsubmit({preventDefault(){}});
   expect(h.context.jrSave.mock.calls[0][0].create.clientName).toBe('Synthetic Test');
 });
@@ -320,6 +340,19 @@ test('late client search response cannot overwrite newer search or a closed moda
   const closed=h.context.jrLoadClients();h.context.jrClose();h.get('jrClientResults').innerHTML='CLOSED';
   resolve({ok:true,json:async()=>({clients:[{name:'STALE'}]})});await closed;
   expect(h.get('jrClientResults').innerHTML).toBe('CLOSED');
+});
+test('create form offers five previous clients independently of search and handles load failure', async () => {
+  const h = harness();
+  expect(h.context.jrCreateClientPanel()).toContain('Предыдущие клиенты');
+  const clients = Array.from({length: 6}, (_, i) => ({name: 'Fixture ' + i}));
+  h.context.fetch.mockResolvedValueOnce({ok: true, json: async () => ({clients})});
+  await h.context.jrLoadPreviousClients();
+  const panel = h.get('jrPreviousClients');
+  expect(panel.innerHTML).toContain('Fixture 4');
+  expect(panel.innerHTML).not.toContain('Fixture 5');
+  h.context.fetch.mockResolvedValueOnce({ok: false});
+  await h.context.jrLoadPreviousClients();
+  expect(panel.textContent).toContain('Не удалось загрузить');
 });
 test('client search escapes untrusted data and handles API failure without patient output', async () => {
   const h=harness();
@@ -415,7 +448,7 @@ function createForm(h) {
  h.run(`journal.data={serviceSource:'internal',staff:[{id:1,name:'Synthetic'}],services:[{id:70,title:'Synthetic',staffIds:[1],priceMin:100,duration:30}]};jrForm(null,{staffId:1,date:'2030-04-01'})`);
  h.get('jrServices').selectedOptions=[{value:'70'}];h.context.jrRenderServiceChoices();
  h.get('jrTime').value='09:15';h.run(`journal.slots=['09:15']`);
- h.get('jrName').value='Synthetic';h.get('jrPhone').value='70000000000';
+ h.get('jrName').value='Synthetic';h.get('jrCountry').value='US'; h.get('jrPhone').value='2025550100';
  h.context.loadJournal=jest.fn();
 }
 function createOptions(extra={}) {
@@ -432,7 +465,7 @@ test('create without payment sends exactly one session and closes the form at on
  const [url,body]=h.context.jrApi.mock.calls[0];
  expect(url).toBe('sessions');
  expect(body.sessionId).toEqual(expect.any(String));
- expect(body.create).toMatchObject({date:'2030-04-01',time:'09:15',staffId:1,clientName:'Synthetic',clientPhone:'70000000000',serviceIds:[70]});
+ expect(body.create).toMatchObject({date:'2030-04-01',time:'09:15',staffId:1,clientName:'Synthetic',clientPhone:'+12025550100',serviceIds:[70]});
  expect(body).not.toHaveProperty('payments');expect(body).not.toHaveProperty('recordId');
  expect(h.get('jrModal').open).toBe(false);
  expect(h.context.loadJournal).toHaveBeenCalledWith({silent:true});
@@ -715,10 +748,32 @@ test('confirm and move are sent as one session each',async()=>{
  h.context.jrApi=jest.fn().mockResolvedValue({outboxId:1,recordId:8,status:'queued'});
  h.context.jrConfirmAction(record,'cancel');await h.get('jrApply').onclick();
  expect(h.context.jrApi.mock.calls[0]).toEqual(['sessions',{sessionId:expect.any(String),recordId:8,status:'cancel'}]);
+ h.context.jrApi.mockResolvedValueOnce({slots:['10:00'],duration:60});
  h.run(`journal.data={staff:[{id:1,name:'Test'}],services:[]}`);h.context.jrForm(record);
  h.get('jrTime').value='10:00';h.get('jrFormDate').value='2030-04-02';
  await h.get('jrForm').onsubmit({preventDefault(){}});
- expect(h.context.jrApi.mock.calls[1]).toEqual(['sessions',{sessionId:expect.any(String),recordId:8,move:{date:'2030-04-02',time:'10:00',staffId:1}}]);
+ expect(h.context.jrApi).toHaveBeenLastCalledWith('sessions',{sessionId:expect.any(String),recordId:8,move:{date:'2030-04-02',time:'10:00',staffId:1}});
+});
+test.each([false, true])('cashier move shows and submits the same service selection (pending edit: %s)', async pending => {
+  const h = harness();
+  h.context.ME.role = 'admin_cashier';
+  h.context.loadJournal = jest.fn();
+  h.context.jrApi = jest.fn().mockResolvedValue({slots:['10:00'], duration:60});
+  h.run("journal.data = {staff:[{id:1,name:'Test'}],services:[{yclientsId:2,title:'Added service'}]}");
+  const record = {id:8, staffId:1, date:'2030-04-01', time:'09:15', duration:60,
+    services:[{id:1,title:'Saved service',quantity:1,unitPrice:50,cost:50}]};
+  const line = id => ({serviceId:id, quantity:1, unitPrice:50, discount:0, mode:'discount'});
+  const edit = {lines:[line(1),line(2)]};
+  h.context.jrForm(record, pending ? {carry:{edit}} : {});
+  const html = h.get('jrModalBody').innerHTML;
+  expect(html).toContain('Saved service');
+  expect(html.includes('Added service')).toBe(pending);
+  h.get('jrTime').value = '10:00';
+  await h.get('jrForm').onsubmit({preventDefault(){}});
+  expect(h.context.jrApi).toHaveBeenLastCalledWith('sessions', {
+    sessionId:expect.any(String), recordId:8, move:{staffId:1,date:'2030-04-01',time:'10:00'},
+    ...(pending ? {edit} : {}),
+  });
 });
 test('polling is scheduled only while a package is queued or running, on the journal page',async()=>{
  const h=harness();h.context.document.body={dataset:{page:'journal'}};
@@ -732,6 +787,77 @@ test('polling is scheduled only while a package is queued or running, on the jou
  expect(h.run('journal.pollTimer')).toBe(null);
  h.context.jrApi.mockResolvedValue(day('running'));h.context.document.body.dataset.page='clients';
  await h.context.loadJournal({silent:true});expect(h.run('journal.pollTimer')).toBe(null);
+});
+function journalPollHarness() {
+  const document = { body: { dataset: { page: 'journal' } }, hidden: false, addEventListener: jest.fn() };
+  const h = harness(document);
+  const timers = [];
+  h.context.setTimeout = jest.fn((callback, delay) => {
+    timers.push({ callback, delay });
+    return timers.length;
+  });
+  h.context.clearTimeout = jest.fn();
+  const setVisibility = hidden => {
+    h.context.document.hidden = hidden;
+    for (const [type, handler] of document.addEventListener.mock.calls) {
+      if (type === 'visibilitychange') handler();
+    }
+  };
+  const day = sync => ({ date: '2030-04-01', staff: [], records: [{ id: -3, staffId: 1, time: '09:00', services: [], sync }] });
+  h.context.jrApi = jest.fn().mockResolvedValue(day({ status: 'queued', released: true }));
+  h.get('jrDate').value = '2030-04-01';
+  return { ...h, timers, setVisibility, day };
+}
+test('polling resumes once after its timer expires in a hidden tab', async () => {
+  const h = journalPollHarness();
+  await h.context.loadJournal();
+  h.setVisibility(true);
+  await h.timers[0].callback();
+  expect(h.context.jrApi).toHaveBeenCalledTimes(1);
+  expect(h.run('journal.pollTimer')).toBe(null);
+
+  h.setVisibility(false);
+  h.setVisibility(false);
+  expect(h.timers.map(timer => timer.delay)).toEqual([5000, 5000]);
+  h.context.jrApi.mockResolvedValue(h.day({ status: 'done' }));
+  await h.timers[1].callback();
+  expect(h.context.jrApi).toHaveBeenCalledTimes(2);
+  expect(h.run('journal.pollTimer')).toBe(null);
+});
+test.each([
+  ['another page', 'clients', { status: 'running' }],
+  ['an unreleased package', 'journal', { status: 'queued', released: false }],
+  ['a completed package', 'journal', { status: 'done' }],
+])('visibility does not resume journal polling for %s', async (_label, page, sync) => {
+  const h = journalPollHarness();
+  h.setVisibility(true);
+  h.context.jrApi.mockResolvedValue(h.day(sync));
+  await h.context.loadJournal();
+  h.context.document.body.dataset.page = page;
+  h.setVisibility(false);
+  expect(h.timers).toHaveLength(0);
+  expect(h.context.jrApi).toHaveBeenCalledTimes(1);
+});
+test('visibility keeps a scheduled poll and waits for an in-flight journal reload', async () => {
+  const h = journalPollHarness();
+  await h.context.loadJournal();
+  h.setVisibility(true);
+  h.setVisibility(false);
+  expect(h.timers).toHaveLength(1);
+
+  let resolve;
+  h.context.jrApi.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const reload = h.context.loadJournal({ silent: true });
+  h.setVisibility(true);
+  h.setVisibility(false);
+  expect(h.timers).toHaveLength(1);
+  const completion = h.day({ status: 'running' });
+  resolve(completion);
+  await reload;
+  expect(h.timers).toHaveLength(2);
+  await h.timers[0].callback(); // An obsolete timer cannot overwrite the new timer.
+  expect(h.run('journal.pollTimer')).toBe(2);
+  expect(h.context.jrApi).toHaveBeenCalledTimes(2);
 });
 test('silent reload keeps the grid; freshness does not mention YClients',async()=>{
  const h=harness();h.get('jrDate').value='2030-04-01';h.get('jrGrid').innerHTML='OLD GRID';h.get('jrState').textContent='Обновлено 09:00';
@@ -964,6 +1090,47 @@ test('week: staff filter is sent; arrows move by 7 days', async () => {
   h.context.loadJournal = jest.fn();
   h.context.jrShift(1);
   expect(h.get('jrDate').value).toBe('2030-04-10');
+});
+test.each([true, false])('week staff switch clears stale actions and ignores late replies (latest fails: %s)', async latestFails => {
+  const h = harness();
+  h.run("journal.view = 'week'");
+  h.get('jrDate').value = DAY.date;
+  const staff = [1, 2, 3].map(id => ({ id, name: 'Master ' + id }));
+  const weekFor = id => ({ ...WEEK, staff: staff[id - 1], allStaff: staff });
+  h.context.jrUpdateDispatchButton = jest.fn();
+  h.context.jrApi = jest.fn(async path => path.startsWith('day?') ? DAY : weekFor(1));
+  await h.context.loadJournal();
+  expect(h.get('jrGrid').innerHTML).toContain('Master 1');
+  const pending = new Map();
+  h.context.jrApi = jest.fn(path => path.startsWith('day?') ? Promise.resolve(DAY) :
+    new Promise((resolve, reject) => pending.set(new URLSearchParams(path.split('?')[1]).get('staffId'), { resolve, reject })));
+  const filter = h.get('jrStaffFilter');
+  filter.value = '2';
+  const earlier = h.context.jrStaffChanged();
+  expect(h.get('jrGrid').innerHTML).toBe('');
+  expect(h.get('jrNew').disabled).toBe(true);
+  expect(h.get('jrState').textContent).toContain('Загружаем');
+  filter.value = '3';
+  const latest = h.context.jrStaffChanged();
+  if (latestFails) {
+    pending.get('3').reject(new Error('Ошибка загрузки'));
+    await latest;
+    pending.get('2').resolve(weekFor(2));
+    await earlier;
+    expect(h.get('jrState').textContent).toBe('Ошибка загрузки');
+    expect(filter.value).toBe('1');
+    expect(h.get('jrGrid').innerHTML).toBe('');
+    expect(h.run('journal.week')).toBeNull();
+    expect(h.get('jrNew').disabled).toBe(true);
+  } else {
+    pending.get('3').resolve(weekFor(3));
+    await latest;
+    pending.get('2').reject(new Error('Поздняя ошибка'));
+    await earlier;
+    expect(filter.value).toBe('3');
+    expect(h.get('jrGrid').innerHTML).toContain('Master 3');
+    expect(h.get('jrState').textContent).toContain('Обновлено');
+  }
 });
 test('week: a free cell of another day opens the form on that day', () => {
   const h = harness();
@@ -1345,8 +1512,11 @@ test('card shows phone, editable comment, duration, break, palette, labels and t
   expect(html).toMatch(/<textarea id="jrCommentEdit" rows="4" maxlength="1000" placeholder="Комментарий не указан">/);
   expect(html).toMatch(/id="jrDurationEdit" type="number" min="5" max="720" step="5" value="60">/);
   expect(html).toContain('<option value="10" selected>10 мин</option>');
-  expect((html.match(/data-color="/g) || []).length).toBe(9);
-  expect(html).toContain('class="jr-color is-current" data-color="#f4a0a0"');
+  expect((html.match(/data-color="/g) || []).length).toBe(8);
+  for (const title of ['По умолчанию', 'Красный', 'Оранжевый', 'Жёлтый', 'Зелёный', 'Голубой', 'Синий', 'Фиолетовый']) {
+    expect(html).toContain(title);
+  }
+  expect(html).toContain('class="jr-extra-color-choice is-current" data-color="#f4a0a0"');
   expect(html).toContain('data-label="3" checked');
   expect(html).toContain('&lt;i&gt;VIP&lt;/i&gt;');
   expect(html).toContain('id="jrNoNotify" checked');
@@ -1479,7 +1649,7 @@ test('change client: invalid phone or name is rejected before the session', () =
 test('colour outside the palette, off-grid break and unknown labels are kept visible', () => {
   const h = cardHarness();
   const html = h.context.jrAppointmentCard({ ...CARD, customColor: '#123456', technicalBreak: 420, labels: [{ id: 99, title: '', color: '' }] });
-  expect(html).toContain('class="jr-color is-current" data-color="#123456"');
+  expect(html).toContain('class="jr-extra-color-choice is-current" data-color="#123456"');
   expect(html).toContain('<option value="7" selected>7 мин</option>');
   expect(html).not.toContain('<option value="0" selected>');
   expect(html).toContain('data-label="99" checked disabled');
@@ -1508,32 +1678,47 @@ test('unsaved card edit with new fields: kind is edit and closing asks', () => {
 // ---- History and client panel (12.11.2026) ----
 const SUMMARY = { name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 650, loyaltyLevel: 'Золото', totalSpent: 42000,
   lastVisits: [{ date: '2026-11-01', staffName: '<b>Юлия</b>', services: ['Чистка'], attendance: 1 }], abonements: null, bonusesSource: 'card' };
-test('card has a live history button and the client panel box', () => {
+test('card opens history from the record tools into the center column', () => {
   const h = cardHarness();
   const html = h.context.jrAppointmentCard(CARD);
-  expect(html).toContain('class="jr-tool-live jr-placeholder" id="jrHistoryOpen"');
-  expect(html).toContain('<div id="jrHistory" class="jr-history-box" hidden></div>');
+  expect(html).toContain('class="jr-tool-live jr-placeholder" id="jrHistoryOpen" aria-controls="jrHistoryPanel" aria-expanded="false"');
+  expect(html).toMatch(/<section class="jr-booking-main jr-booking-panel">[\s\S]*id="jrExtraPanel"[\s\S]*<section id="jrHistoryPanel"[^>]*hidden>[\s\S]*id="jrHistoryClose"/);
   expect(html).toContain('<div id="jrClientSummaryBox">');
   expect(h.context.jrClientPanel(CARD)).not.toContain('jrClientSummaryBox');
 });
-test('history: lazy load, escaped changes, package errors, empty state', async () => {
+test('history loads on demand and shows escaped author, action, Moscow timestamp and changes', async () => {
   const h = cardHarness();
+  h.context.jrRenderRecord(CARD);
   h.context.jrApi = jest.fn().mockResolvedValue({ recordId: 8, events: [
-    { at: '2026-11-12T07:10:00Z', source: 'yclients', author: 'Синхронизация', title: 'Запись изменена', changes: [{ field: 'comment', label: 'Комментарий', from: null, to: '<script>x</script>' }] },
-    { at: '2026-11-12T07:07:00Z', source: 'journal', author: 'LoyalPro: Мария', title: 'перенос — ошибка', changes: [], error: 'Время занято', errorCode: 'slot_taken' },
+    { at: '2026-11-11T22:10:37Z', source: 'yclients', author: '<Сотрудник А>', title: 'Запись изменена', changes: [{ field: 'comment', label: 'Комментарий', from: null, to: '<script>x</script>' }] },
+    { at: '2026-11-11T22:07:00Z', source: 'journal', author: 'LoyalPro: Сотрудник Б', title: 'перенос — ошибка', changes: [], error: 'Время занято', errorCode: 'slot_taken' },
   ] });
-  await h.context.jrLoadHistory(8);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
+  expect(h.context.jrApi).not.toHaveBeenCalled();
+  await h.get('jrHistoryOpen').onclick();
   expect(h.context.jrApi).toHaveBeenCalledWith('records/8/history');
   const html = h.get('jrHistory').innerHTML;
-  expect(h.get('jrHistory').hidden).toBe(false);
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
   expect(html).toContain('Комментарий: — → &lt;script&gt;x&lt;/script&gt;');
-  expect(html).toContain('LoyalPro: Мария');
+  expect(html).toContain('LoyalPro: Сотрудник Б');
   expect(html).toContain('Время занято (slot_taken)');
-  expect(html).toContain('12.11, 10:10:00');
+  expect(html).toContain('<strong>&lt;Сотрудник А&gt;</strong> <span>— Запись изменена —</span> <time datetime="2026-11-11T22:10:37.000Z">Чт, 12 ноября 2026, 01:10:37</time>');
   expect(h.context.jrHistoryHtml([])).toContain('Изменений не зафиксировано');
-  h.context.jrApi = jest.fn().mockRejectedValue(new Error('Нет связи'));
-  await h.context.jrLoadHistory(8);
-  expect(h.get('jrHistory').innerHTML).toContain('Нет связи');
+});
+test.each([{ action: 'create', title: 'Создание' }, { title: 'Запись создана' }, { title: 'создание — сохранено' }])('history shows initial values and only resolves available specialist IDs for %j', event => {
+  const h = cardHarness();
+  h.run(`journal.data.staff = [{ id: 1, name: '<Тестовый специалист>' }];`);
+  const html = h.context.jrHistoryHtml([{ ...event, author: '#1', changes: [
+    { field: 'staff', label: 'Специалист', from: null, to: '#1' },
+    { field: 'staff', label: 'Специалист', from: null, to: '#2' },
+    { field: 'comment', label: 'Комментарий', from: null, to: '#1' },
+  ] }]);
+  expect(html).toContain('<strong>#1</strong>');
+  expect(html).toContain('Специалист: &lt;Тестовый специалист&gt;');
+  expect(html).toContain('Специалист: #2');
+  expect(html).toContain('Комментарий: #1');
+  expect(html).toContain('d="M5 12l4 4L19 6"');
+  expect(html).not.toContain('→');
 });
 test('client panel: visits, no-shows, bonuses, abonements, last visits escaped', () => {
   const h = harness();
@@ -1585,23 +1770,29 @@ test('history survives a re-render of the same card', async () => {
   const h = cardHarness();
   h.context.jrApi = jest.fn().mockResolvedValue({ events: [{ at: '2026-11-12T07:10:37Z', source: 'yclients', author: 'Синхронизация', title: 'Запись изменена', changes: [] }] });
   h.context.jrRenderRecord(CARD);
-  await h.context.jrLoadHistory(8);
+  await h.get('jrHistoryOpen').onclick();
   h.get('jrHistory').innerHTML = '';
-  h.get('jrHistory').hidden = true;
+  h.get('jrHistoryPanel').hidden = true;
   h.context.jrRenderRecord(CARD);
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(h.get('jrHistory').hidden).toBe(false);
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
+  expect(h.get('jrExtraMain').hidden).toBe(true);
   expect(h.get('jrHistory').innerHTML).toContain('Запись изменена');
   expect(h.get('jrHistory').innerHTML).toContain('10:10:37');
 });
-test('history error is visible even if the box was hidden by a re-render', async () => {
+test('history keeps one pending request through a re-render and displays its error', async () => {
   const h = cardHarness();
-  h.context.jrApi = jest.fn().mockRejectedValue(new Error('Нет связи'));
-  h.get('jrHistory').hidden = true;
-  const p = h.context.jrLoadHistory(8);
-  h.get('jrHistory').hidden = true;
-  await p;
-  expect(h.get('jrHistory').hidden).toBe(false);
+  h.context.jrRenderRecord(CARD);
+  let reject;
+  h.context.jrApi = jest.fn(() => new Promise((resolve, onError) => { reject = onError; }));
+  const pending = h.get('jrHistoryOpen').onclick();
+  h.context.jrRenderRecord(CARD);
+  expect(h.get('jrHistory').innerHTML).toContain('Загрузка истории…');
+  expect(h.context.jrApi.mock.calls.filter(([path]) => path.endsWith('/history'))).toHaveLength(1);
+  reject(new Error('Нет связи'));
+  await pending;
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
+  expect(h.get('jrHistory').innerHTML).toContain('Нет связи');
 });
 test('history button toggles closed and a late response cannot reopen it', async () => {
   const h = cardHarness(); let resolve;
@@ -1609,13 +1800,68 @@ test('history button toggles closed and a late response cannot reopen it', async
   h.context.jrApi = jest.fn(() => new Promise(r => { resolve = r; }));
   const button = h.get('jrHistoryOpen');
   const pending = button.onclick();
-  expect(h.get('jrHistory').hidden).toBe(false);
+  expect(h.get('jrHistoryPanel').hidden).toBe(false);
   button.onclick();
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
   resolve({ events: [{ at: '2026-11-12T07:10:00Z', author: 'Мария', title: 'Изменено', changes: [] }] });
   await pending;
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
   expect(h.get('jrHistory').innerHTML).toContain('Изменено');
+});
+test('closing history by button or Escape restores the card and retains its draft', async () => {
+  const h = cardHarness();
+  h.get('jrExtraPanel').hidden = true;
+  h.context.jrRenderRecord(CARD);
+  h.context.jrApi = jest.fn().mockResolvedValue({ events: [] });
+  h.context.jrCardEdit('comment', 'Черновик');
+  const panel = h.get('jrHistoryPanel'), toggle = h.get('jrHistoryOpen'), close = h.get('jrHistoryClose');
+  const column = panel.parentElement = { scrollTop: 70 };
+  toggle.setAttribute = jest.fn();
+  toggle.focus = jest.fn();
+  close.focus = jest.fn();
+  const body = h.get('jrModalBody');
+  body.scrollTop = 90;
+  await toggle.onclick();
+  expect(toggle.setAttribute).toHaveBeenLastCalledWith('aria-expanded', 'true');
+  expect(h.get('jrExtraMain').hidden).toBe(true);
+  expect(close.focus).toHaveBeenCalled();
+  expect(column.scrollTop).toBe(0);
+  close.onclick();
+  expect(panel.hidden).toBe(true);
+  expect(h.get('jrExtraMain').hidden).toBe(false);
+  expect(toggle.focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(column.scrollTop).toBe(70);
+  expect(body.scrollTop).toBe(90);
+
+  await toggle.onclick();
+  const escape = { key: 'Escape', preventDefault: jest.fn(), stopPropagation: jest.fn() };
+  panel.addEventListener.mock.calls.find(([event]) => event === 'keydown')[1](escape);
+  expect(escape.stopPropagation).toHaveBeenCalled();
+  expect(panel.hidden).toBe(true);
+  expect(toggle.setAttribute).toHaveBeenLastCalledWith('aria-expanded', 'false');
+  expect(h.run('journal.session.edit.comment')).toBe('Черновик');
+});
+test('extended fields and history switch in place while a history read is pending', async () => {
+  const h = cardHarness();
+  const extra = h.get('jrExtraPanel'), history = h.get('jrHistoryPanel');
+  extra.hidden = true;
+  h.context.jrRenderRecord(CARD);
+  let resolve;
+  h.context.jrApi = jest.fn(() => new Promise(r => { resolve = r; }));
+  h.get('jrExtraOpen').onclick();
+  expect(extra.hidden).toBe(false);
+
+  const pending = h.get('jrHistoryOpen').onclick();
+  expect(extra.hidden).toBe(true);
+  expect(history.hidden).toBe(false);
+  h.get('jrExtraOpen').onclick();
+  resolve({ events: [] });
+  await pending;
+  expect(extra.hidden).toBe(false);
+  expect(history.hidden).toBe(true);
+  expect(h.get('jrExtraMain').hidden).toBe(true);
+  h.get('jrExtraClose').onclick();
+  expect(h.get('jrExtraMain').hidden).toBe(false);
 });
 test('history response from a previous card is ignored after opening another card', async () => {
   const h = cardHarness(); let resolve;
@@ -1637,9 +1883,9 @@ test('history re-render preserves an intentionally closed panel', async () => {
   h.context.jrApi = jest.fn().mockResolvedValue({ events: [{ at: '2026-11-12T07:10:00Z', author: 'Мария', title: 'Изменено', changes: [] }] });
   await h.get('jrHistoryOpen').onclick();
   h.get('jrHistoryOpen').onclick();
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
   h.context.jrRenderRecord(CARD);
-  expect(h.get('jrHistory').hidden).toBe(true);
+  expect(h.get('jrHistoryPanel').hidden).toBe(true);
 });
 test('open history refreshes when a queued local package becomes done', async () => {
   const h = cardHarness();
@@ -2069,10 +2315,254 @@ test('card add-service picker excludes unassigned and other-specialist services'
  expect(h.get('jrCardAll').innerHTML).not.toContain('No assignment');
 });
 
+test('card picker preserves separate local and external record-service IDs', () => {
+  const h = cardHarness();
+  h.run(`journal.data.services.push({id:900,recordServiceId:-900,yclientsId:0,title:'Local service',staffIds:[1]});
+    journal.session={recordId:8};`);
+  h.context.jrBindRecordEdit(CARD);
+  const html = h.get('jrCardQuick').innerHTML;
+  expect(html).toContain('data-add-service="-900"');
+  expect(html).toContain('data-add-service="900"');
+});
+
+function prescriptionsHarness() {
+  const h = harness();
+  const node = key => {
+    const el = h.get(key), classes = new Set();
+    return Object.assign(el, {
+      style: { setProperty: jest.fn() }, dataset: {}, focus: jest.fn(),
+      classList: {
+        add: value => classes.add(value), remove: value => classes.delete(value),
+        contains: value => classes.has(value), toggle: jest.fn(),
+      },
+      setAttribute: jest.fn(), querySelector: () => null,
+      appendChild(child) { child.parentNode = this; return child; },
+      remove() { this.parentNode = null; },
+    });
+  };
+  const nodes = new Map();
+  const getNode = key => {
+    if (!nodes.has(key)) nodes.set(key, node(key));
+    return nodes.get(key);
+  };
+  const host = getNode('jrModal'), body = getNode('jrModalBody'), standalone = getNode('standalone');
+  const page = getNode('test-page');
+  const rows = getNode('tbody'), pager = getNode('.jr-prescription-pager');
+  page.querySelector = selector => getNode(selector);
+  const form = getNode('hcFormOv');
+  standalone.appendChild(form);
+  form.replaceWith = placeholder => {
+    placeholder.parentNode = form.parentNode;
+    form.parentNode = null;
+  };
+  const document = h.context.document;
+  document.getElementById = getNode;
+  document.addEventListener = jest.fn();
+  document.createElement = tag => node('new:' + tag);
+  document.createComment = () => ({ replaceWith(child) { child.parentNode = this.parentNode; } });
+  document.activeElement = Object.assign(getNode('origin'), { isConnected: true });
+  document.querySelectorAll = selector => selector.endsWith('.hc-day.active') ? [getNode('hcNotes')] : [];
+  h.context.esc = h.run('jrEscape');
+  vm.runInContext(readJr('home-care.js'), h.context, { filename: 'home-care.js' });
+  h.context.testSection = { request: 1, page, body };
+  h.context.jrSectionOpen = jest.fn(() => h.run('journal.sectionRequest=1; journal.section=testSection;'));
+  const linked = { id: 13, record_id: '44', created_at: '2030-04-02', adherence_pct: 75, notes: '<Linked>' };
+  const older = { id: 14, record_id: 45, created_at: '2030-04-01', notes: 'Older' };
+  h.context.api = jest.fn(async (method, url) => {
+    if (url === '/api/template-settings') return {};
+    if (url === '/api/home-care/journal-context?record_id=923') return { client_id: 8, client_name: '<Synthetic>', record_id: 44 };
+    if (url === '/api/home-care?client_id=8&current_record_id=44&page=1&limit=20') return { rows: [linked, older], total: 21 };
+    if (url === '/api/home-care?client_id=8&current_record_id=44&page=2&limit=20') return { rows: [older], total: 21 };
+    if (url === '/api/home-care/14' && method === 'GET') return { ...older, client_id: 8, client_name: '<Synthetic>' };
+    if (url === '/api/home-care' && method === 'POST') return { id: 15 };
+    if (url === '/api/home-care/14' && ['DELETE', 'PUT'].includes(method)) return {};
+    throw new Error('Unexpected synthetic API call');
+  });
+  return { ...h, getNode, body, host, page, rows, pager, form, standalone };
+}
+
+test('journal prescription editor is embedded and restores the list on return', async () => {
+  const h = prescriptionsHarness();
+  const content = h.getNode('section-content');
+  const footer = h.getNode('section-footer');
+  const back = h.getNode('editor-back');
+  h.context.testSection.content = content;
+  h.context.testSection.footer = footer;
+  h.form.id = 'hcFormOv';
+  h.form.querySelector = () => back;
+  await h.context.jrOpenPrescriptions({ id: 923 });
+  content.scrollTop = 120;
+  h.getNode('jrPrescriptionNew').onclick();
+  expect(h.form.parentNode).toBe(content);
+  expect(h.form.classList.contains('jr-prescription-editor')).toBe(true);
+  expect(h.page.hidden).toBe(true);
+  expect(h.page.inert).toBe(true);
+  expect(footer.inert).toBe(true);
+  expect(content.scrollTop).toBe(0);
+  h.context.hcCloseForm(true);
+  expect(h.form.parentNode).toBe(h.standalone);
+  expect(h.page.hidden).toBe(false);
+  expect(h.page.inert).toBe(false);
+  expect(footer.inert).toBe(false);
+  expect(content.scrollTop).toBe(120);
+  expect(back.textContent).toBe('✕');
+});
+
+test('journal prescriptions map the visit, filter by client, highlight linked rows, and page through the same client', async () => {
+  const h = prescriptionsHarness();
+  expect(await h.context.jrOpenPrescriptions({ id: 923 })).toBe(true);
+  expect(h.page.innerHTML).toContain('&lt;Synthetic&gt;');
+  expect(h.rows.innerHTML).toContain('jr-prescription-current');
+  expect(h.rows.innerHTML).toContain('Текущий визит');
+  expect(h.rows.innerHTML).toContain('&lt;Linked&gt;');
+  for (const action of [3, 4, 5, 6, 7, 8]) expect(h.rows.innerHTML).toContain(`data-ui-click="home-care-${action}"`);
+  expect(h.pager.innerHTML).toContain('Страница 1 из 2');
+  await h.context.hcChangePage(1);
+  expect(h.pager.innerHTML).toContain('Страница 2 из 2');
+  expect(h.rows.innerHTML).toContain('Older');
+  expect(h.rows.innerHTML).not.toContain('Текущий визит');
+  h.context.testSection.cleanup();
+});
+
+test('journal editor locks the patient, restores the form and preserves existing visit associations', async () => {
+  const h = prescriptionsHarness();
+  h.run("journal.session = { edit: { comment: 'Draft' } };");
+  await h.context.jrOpenPrescriptions({ id: 923 });
+  h.host.scrollTop = 81;
+  h.getNode('jrPrescriptionNew').onclick();
+  expect(h.form.parentNode).toBe(h.host);
+  expect(h.host.scrollTop).toBe(0);
+  expect(h.body.inert).toBe(true);
+  expect(h.getNode('hcClientSearch').readOnly).toBe(true);
+  expect(h.getNode('hcClientId').value).toBe(8);
+  h.getNode('hcClientId').value = 99;
+  h.getNode('hcNotes').value = 'Unsaved';
+  expect(h.context.testSection.closeOverlay()).toBe(true);
+  expect(h.context.confirm).toHaveBeenCalled();
+  expect(h.form.parentNode).toBe(h.host);
+  expect(await h.context.hcSave()).toBe(true);
+  expect(h.context.api).toHaveBeenCalledWith('POST', '/api/home-care', expect.objectContaining({ client_id: 8, record_id: 44 }));
+  expect(h.context.testSection.closeOverlay()).toBe(true);
+  expect(h.form.parentNode).toBe(h.standalone);
+  expect(h.host.scrollTop).toBe(81);
+  expect(h.body.inert).toBe(false);
+  expect(h.getNode('hcClientSearch').readOnly).toBe(false);
+
+  await h.context.hcOpenEdit(14);
+  expect(await h.context.hcSave()).toBe(true);
+  const update = h.context.api.mock.calls.find(([method]) => method === 'PUT');
+  expect(update[1]).toBe('/api/home-care/14');
+  expect(update[2].client_id).toBe(8);
+  expect(update[2]).not.toHaveProperty('record_id');
+  h.context.testSection.cleanup();
+  expect(h.form.parentNode).toBe(h.standalone);
+  expect(h.run('journal.session.edit.comment')).toBe('Draft');
+});
+
+test('journal prescriptions do not load for a pending patient edit or reopen a stale editor after closing', async () => {
+  const h = prescriptionsHarness();
+  h.run("journal.session = { edit: { client: { name: 'Pending' } } };");
+  expect(await h.context.jrOpenPrescriptions({ id: 923 })).toBe(false);
+  expect(h.context.api).not.toHaveBeenCalled();
+  expect(h.context.jrSectionOpen).not.toHaveBeenCalled();
+  h.run('journal.session = null;');
+  await h.context.jrOpenPrescriptions({ id: 923 });
+
+  let resolve;
+  h.context.api.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const editing = h.context.hcOpenEdit(14);
+  h.context.testSection.cleanup();
+  resolve({ id: 14, client_id: 8, record_id: 45 });
+  await editing;
+  expect(h.form.parentNode).toBe(h.standalone);
+  expect(h.form.classList.contains('open')).toBe(false);
+});
+
+test('journal prescription save cannot be duplicated or closed while the request is pending', async () => {
+  const h = prescriptionsHarness();
+  await h.context.jrOpenPrescriptions({ id: 923 });
+  h.getNode('jrPrescriptionNew').onclick();
+  let resolveSave;
+  h.context.api.mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }));
+  const saving = h.context.hcSave();
+  expect(await h.context.hcSave()).toBe(false);
+  expect(h.context.api.mock.calls.filter(([method]) => method === 'POST')).toHaveLength(1);
+  h.context.testSection.closeOverlay();
+  expect(h.form.parentNode).toBe(h.host);
+  resolveSave({ id: 15 });
+  expect(await saving).toBe(true);
+  h.context.testSection.closeOverlay();
+  expect(h.form.parentNode).toBe(h.standalone);
+  h.context.testSection.cleanup();
+});
+
+
+test('service card groups saved rows and computes the displayed discount from the snapshot', () => {
+  const h = harness();
+  const html = h.context.jrServiceCards({ staffName: '<Synthetic>', duration: 90, services: [
+    { title: '<Base service>', quantity: 1, unitPrice: 1200, cost: 1200 },
+    { title: '<Additional service>', quantity: 4, unitPrice: 250, cost: 735 },
+  ] }, true);
+  expect((html.match(/class="jr-service-card"/g) || [])).toHaveLength(1);
+  expect((html.match(/class="jr-service-staff"/g) || [])).toHaveLength(1);
+  expect(html).toContain('&lt;Synthetic&gt;');
+  expect(html).toContain('1 ч 30 мин');
+  expect(html).toContain('&lt;Additional service&gt;');
+  expect(html).toContain('class="jr-service-quantity">×4');
+  expect(html).toContain('class="jr-service-discount">-26,5%');
+  expect(html).toContain('<strong>735 ₽</strong>');
+  expect(html).toContain('<del>' + (1000).toLocaleString('ru-RU') + ' ₽</del>');
+  expect((html.match(/data-service-line/g) || [])).toHaveLength(2);
+});
+
+test.each([
+  { title: 'Missing unit price', quantity: 3, cost: 50 },
+  { title: 'Missing quantity', unitPrice: 100, cost: 50 },
+  { title: 'Equal price', quantity: 2, unitPrice: 25, cost: 50 },
+  { title: 'Higher saved cost', quantity: 2, unitPrice: 20, cost: 50 },
+  { title: 'Invalid price', quantity: 2, unitPrice: 'invalid', cost: 50 },
+  { title: 'Invalid quantity', quantity: Infinity, unitPrice: 100, cost: 50 },
+  { title: 'Missing cost', quantity: 2, unitPrice: 100 },
+])('service snapshot $title does not fabricate a discount or an original price', service => {
+  const h = harness();
+  h.run(`journal.data = { services: [{ title: 'Catalog price', priceMin: 9999 }] };`);
+  const html = h.context.jrServiceCards({ staffName: 'Synthetic', duration: 30, services: [service] });
+  expect(html).not.toContain('jr-service-discount');
+  expect(html).not.toContain('<del>');
+  expect(html).not.toContain('data-service-line');
+});
+
 test('desktop appointment card caps its size and type on wide screens', () => {
   const css = fs.readFileSync(path.join(__dirname, '../frontend/css/journal.css'), 'utf8');
-  const rule = css.match(/@media \(min-width:1200px\)\s*\{\s*#jrModal\.jr-dialog-card:not\(\.jr-dialog-section\)\s*\{([^}]+)\}/)[1];
+  const rule = css.match(/@media \(min-width:1200px\)\s*\{\s*#jrModal\.jr-dialog-card\s*\{([^}]+)\}/)[1];
   expect(rule).toContain('width:min(94vw,1204px)');
   expect(rule).toContain('height:min(96dvh,832px)');
   expect(rule).toContain('font-size:15px');
+});
+
+test('manual phone is checked again after changing the country', async () => {
+  const h = harness();
+  createForm(h);
+  h.context.jrApi = jest.fn().mockResolvedValue({clients:[]});
+  await h.get('jrPhone').oninput();
+  expect(h.get('jrPhone').validationMessage).toBe('');
+  expect(h.context.jrManualPhone()).toBe('+12025550100');
+  h.get('jrCountry').value = 'FR';
+  h.get('jrCountry').onchange();
+  expect(h.get('jrPhone').validationMessage).toBeTruthy();
+  expect(h.context.jrManualPhone()).toBe('');
+});
+test('move form loads times on opening and changing the date without a button', async () => {
+  const h = harness();
+  h.context.jrApi = jest.fn().mockResolvedValue({ duration: 30, slots: ['10:00'] });
+  h.run(`journal.data = {staff:[{id:1,name:'Test'}],services:[]};jrForm({id:-8,staffId:1,date:'2030-04-01',services:[]})`);
+  expect(h.context.jrApi).toHaveBeenCalledWith('slots?date=2030-04-01&staffId=1&recordId=-8');
+  expect(h.get('jrModalBody').innerHTML).not.toContain('id="jrFindSlots"');
+  h.get('jrFormDate').value = '2030-04-02';
+  await h.get('jrFormDate').onchange();
+  expect(h.context.jrApi).toHaveBeenLastCalledWith('slots?date=2030-04-02&staffId=1&recordId=-8');
+  expect(h.get('jrTime').disabled).toBe(false);
+  h.get('jrTime').value = '10:00';
+  h.get('jrTime').onchange();
+  expect(h.get('jrApply').disabled).toBe(false);
 });

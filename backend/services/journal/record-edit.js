@@ -1,6 +1,7 @@
 'use strict';
 const m = require('./model');
 const pricing = require('./pricing');
+const { shiftDate } = require('./mirror');
 const HEX = /^#[0-9a-f]{6}$/i;
 const MAX_LABELS = 20;
 const EDIT_META = new Set(['version', 'servicesVersion']);
@@ -36,7 +37,7 @@ function parse(input) {
     out.attendance = input.attendance;
   }
   if (input.lines !== undefined) {
-    try { out.lines = pricing.quote(input.lines, input.lines.map(l => Number(l.serviceId))).lines; }
+    try { out.lines = pricing.quote(input.lines, input.lines.map(l => Number(l.serviceId)), { allowLocal: true }).lines; }
     catch (_) { m.fail('Проверьте услуги, количество, цену и скидку.'); }
   }
   if (input.comment !== undefined) {
@@ -45,11 +46,7 @@ function parse(input) {
     if (comment.length > 1000) m.fail('Комментарий слишком длинный.');
     out.comment = comment;
   }
-  if (input.seanceLength !== undefined) {
-    const n = input.seanceLength;
-    if (!Number.isInteger(n) || n < 5 || n > 720 || n % 5 !== 0) m.fail('Длительность — от 5 до 720 минут, кратно 5.');
-    out.seanceLength = n;
-  }
+  if (input.seanceLength !== undefined) out.seanceLength = m.seanceMinutes(input.seanceLength);
   if (input.client !== undefined) {
     const c = input.client;
     if (!c || typeof c !== 'object' || Array.isArray(c)) m.fail('Некорректный клиент.');
@@ -73,11 +70,8 @@ function parse(input) {
       return m.positiveId(v);
     }))];
   }
-  if (input.technicalBreak !== undefined) {
-    const n = input.technicalBreak;
-    if (!Number.isInteger(n) || n < 0 || n > 3600 || n % 300 !== 0) m.fail('Технический перерыв — от 0 до 60 минут, кратно 5.');
-    out.technicalBreak = n;
-  }
+  if (input.technicalBreak !== undefined) out.technicalBreak = m.breakSeconds(input.technicalBreak);
+  if (input.resourceInstanceIds !== undefined) out.resourceInstanceIds = m.parseResourceInstanceIds(input.resourceInstanceIds);
   if (input.notifyClient !== undefined) {
     if (typeof input.notifyClient !== 'boolean') m.fail('Некорректный флаг уведомления.');
     out.notifyClient = input.notifyClient;
@@ -85,7 +79,21 @@ function parse(input) {
   if (!Object.keys(out).some(k => k !== 'servicesVersion')) m.fail('Нет изменений для сохранения.');
   return out;
 }
-async function patch(salon, record, input, src, availability, paid = false) {
+async function appearance(edit, src) {
+  const out = {};
+  if (edit.customColor !== undefined) out.custom_color = edit.customColor ? edit.customColor.slice(1) : '';
+  if (edit.labelIds !== undefined) {
+    if (edit.labelIds.length) {
+      const known = typeof src.labels === 'function' ? await src.labels() : null;
+      if (!Array.isArray(known) || !known.length) m.fail('Справочник меток ещё не загружен. Повторите позже.', 503, 'cache_cold');
+      const ids = new Set(m.normalizeLabels(known).map(l => l.id));
+      if (edit.labelIds.some(id => !ids.has(id))) m.fail('Метка не найдена. Обновите журнал.', 409);
+    }
+    out.record_labels = edit.labelIds;
+  }
+  return out;
+}
+async function patch(salon, record, input, src, availability, paid = false, appointmentAccess) {
   const edit = parse(input);
   const shortening = isDurationOnlyShortening(record, edit);
   if (edit.lines && edit.servicesVersion && edit.servicesVersion !== m.servicesRevision(record)) m.fail('Услуги визита изменились. Откройте карточку заново.', 409, 'edit_conflict');
@@ -103,36 +111,41 @@ async function patch(salon, record, input, src, availability, paid = false) {
   // YClients re-links the visit to the card found by this phone.
   if (edit.client) out.client = { phone: edit.client.phone, name: edit.client.name };
   // YClients stores the colour without «#» (ffeb3b); inside LoyalPro it is #rrggbb.
-  if (edit.customColor !== undefined) out.custom_color = edit.customColor ? edit.customColor.slice(1) : '';
-  if (edit.labelIds !== undefined) {
-    if (edit.labelIds.length) {
-      const known = typeof src.labels === 'function' ? await src.labels() : null;
-      if (!Array.isArray(known) || !known.length) m.fail('Справочник меток ещё не загружен. Повторите позже.', 503, 'cache_cold');
-      const ids = new Set(m.normalizeLabels(known).map(l => l.id));
-      if (edit.labelIds.some(id => !ids.has(id))) m.fail('Метка не найдена. Обновите журнал.', 409);
-    }
-    out.record_labels = edit.labelIds;
-  }
+  Object.assign(out, await appearance(edit, src));
   if (edit.technicalBreak !== undefined) out.technical_break_duration = edit.technicalBreak;
+  if (edit.resourceInstanceIds !== undefined) out.resource_instance_ids = edit.resourceInstanceIds;
   if (edit.seanceLength !== undefined) out.seance_length = edit.seanceLength * 60;
   let compositionChanged = false;
   if (edit.lines) {
     const existing = record.services || [];
     const all = await src.services();
+    const includeLocal = src.kind === 'local';
+    if (!includeLocal && edit.lines.some(line => line.serviceId < 0)) m.fail('Локальные услуги доступны только в журнале LoyalPro.', 409);
     const policy = require('../service-catalog-policy');
     const managed = await policy.load(salon.id);
     const addedIds = edit.lines.filter(l => !existing.some(s => Number(s.id) === l.serviceId)).map(l => l.serviceId);
-    await require('./service-assignments').requireAssigned(salon.id, addedIds, record.staff_id);
+    const added = await require('./service-assignments').requireAssigned(salon.id, addedIds, record.staff_id, { includeLocal });
+    require('./line-permissions').checkEdit(edit.lines, existing, appointmentAccess, id => {
+      const service = added.find(s => Number(s.recordServiceId ?? s.yclientsId) === id);
+      return service?.staffDetails?.find(s => Number(s.id) === Number(record.staff_id))?.priceMin ?? service?.priceMin;
+    });
     out.services = edit.lines.map(l => {
       const old = existing.find(s => Number(s.id) === l.serviceId);
-      const service = all.find(s => Number(s.id) === l.serviceId);
-      if (!old) policy.pair(managed, l.serviceId, record.staff_id);
-      if (!old && (!service || service.deleted || service.archive || service.is_deleted || !service.staff?.some(s => Number(s.id || s) === Number(record.staff_id)))) m.fail('Услуга недоступна у сотрудника.', 409);
+      const isLocal = l.serviceId < 0;
+      const service = isLocal ? added.find(s => s.recordServiceId === l.serviceId) : all.find(s => Number(s.id) === l.serviceId);
+      if (!old && !isLocal) {
+        policy.pair(managed, l.serviceId, record.staff_id);
+        if (!service || service.deleted || service.archive || service.is_deleted || !service.staff?.some(s => Number(s.id || s) === Number(record.staff_id))) m.fail('Услуга недоступна у сотрудника.', 409);
+      }
       // cost_to_pay/manual_cost describe the OLD price; carried over they would
       // contradict the new cost (YClients recalculates them from cost).
       const { cost_to_pay, manual_cost, ...kept } = old || {};
-      return { ...kept, id: l.serviceId, title: String(old?.title || service?.title || ''), amount: l.quantity,
-        cost_per_unit: l.unitPrice, first_cost: l.gross, discount: l.discount, cost: l.total };
+      return { ...kept, ...(!old ? { stockServiceId: l.serviceId } : {}),
+        ...(isLocal ? { catalogServiceId: -l.serviceId } : {}), id: l.serviceId,
+        title: String(old?.title || service?.title || ''), amount: l.quantity,
+        cost_per_unit: l.unitPrice, first_cost: l.gross,
+        discount: appointmentAccess?.editDiscount === false && old?.discount != null ? Number(old.discount) : l.discount,
+        cost: l.total };
     });
     // Quantity/price changes cannot collide; only a different SET of services
     // (equipment) can.
@@ -144,14 +157,29 @@ async function patch(salon, record, input, src, availability, paid = false) {
   // A visit that has already started occupies its time regardless — free-time
   // search excludes the past and would refuse every after-visit correction.
   const at = m.moscowParts(record.datetime);
+  const updated = { ...record, ...out };
+  const assigned = m.recordResourceIds(updated);
+  const reactivate = Number(record.attendance) === -1 && edit.attendance !== undefined && edit.attendance !== -1;
+  const checkSlots = (compositionChanged || lengthChanged) && !shortening && !(at && at.ms <= Date.now());
+  if (!checkSlots && assigned.length && (edit.resourceInstanceIds !== undefined || reactivate || (lengthChanged && !shortening))) {
+    const groups = await src.resources();
+    if (Number(updated.attendance) === -1) {
+      const known = new Set(m.normalizeResources(groups).map(r => r.id));
+      if (assigned.some(id => !known.has(id))) m.fail('Аппарат не найден. Обновите журнал.', 409);
+    } else {
+      if (!at) m.fail('Некорректное время записи.', 409);
+      const [records, services] = await Promise.all([src.records(shiftDate(at.date, -1), shiftDate(at.date, 1)), src.services()]);
+      m.checkAssignedResources(updated, m.withResourceGroups(records, services), groups);
+    }
+  }
   // Shrinking the existing interval cannot collide with another visit and must
   // remain possible after the old shift/date has fallen out of the cache.
-  if ((compositionChanged || lengthChanged) && !shortening && !(at && at.ms <= Date.now())) {
+  if (checkSlots) {
     if (!at) m.fail('Некорректное время записи.', 409);
     const draft = { staffId: Number(record.staff_id), date: at.date, time: at.time,
       ...(edit.seanceLength !== undefined ? { durationOverride: edit.seanceLength } : {}),
       ...(edit.technicalBreak !== undefined ? { technicalBreak: edit.technicalBreak } : {}) };
-    const available = await availability(salon, draft, { ...record, ...(out.services ? { services: out.services } : {}) }, src);
+    const available = await availability(salon, draft, updated, src);
     if (!available.slots.includes(at.time)) {
       m.fail(compositionChanged ? 'Новый состав услуг недоступен в этом времени. Перенесите запись.' : 'Новая длительность не помещается: время занято.', 409, 'slot_taken');
     }
@@ -168,4 +196,4 @@ function hasActivePayments(rows) {
     (!Array.isArray(r.external_ids) || !r.external_ids.length ||
       r.external_ids.some(id => !removed.has(r.method + ':' + String(id)))));
 }
-module.exports = { parse, patch, hasActivePayments, isDurationOnlyEdit, isDurationOnlyShortening };
+module.exports = { parse, patch, appearance, hasActivePayments, isDurationOnlyEdit, isDurationOnlyShortening };

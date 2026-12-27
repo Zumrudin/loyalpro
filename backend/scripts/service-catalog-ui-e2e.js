@@ -26,6 +26,18 @@ async function main(){
  });
  await page.addScriptTag({content:fs.readFileSync(path.join(root,'js/pages/service-catalog.js'),'utf8')});
  await page.evaluate(()=>{document.querySelector('[data-static-onclick="s52"]').onclick=svcClose;return loadServiceCatalog();});
+ await page.evaluate(()=>{svcState.data.categories=[{id:10,title:'Направление'},{id:20,title:'Раздел',parent_id:10},{id:30,title:'Подраздел',parent_id:20}];svcRender();});
+ assert.equal(await page.$('[data-category="20"]'),null);
+ await page.click('[data-category="10"]');
+ assert.equal(await page.$eval('[data-category="10"]',e=>e.getAttribute('aria-expanded')),'true');
+ assert.equal(await page.$('[data-category="30"]'),null);
+ await page.click('[data-category="20"]');
+ assert(await page.$('[data-category="30"]'));
+ await page.click('[data-category="10"]');
+ assert.equal(await page.$('[data-category="20"]'),null);
+ await page.click('[data-category="10"]');
+ assert.equal(await page.$('[data-category="30"]'),null);
+ await page.click('#svcAll');
  await page.click('[data-edit-service="1"]');
  assert.equal(await page.$eval('[data-staff-price-min="0"]',e=>e.value),'0');
  assert(await page.$eval('[data-staff-duration-inherit="0"]',e=>e.checked));

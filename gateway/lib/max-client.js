@@ -33,6 +33,7 @@ const fs = require('fs');
 const path = require('path');
 const mapper = require('./max-mapper');
 const { normalizePhone } = require('./mapper');
+const contactDiagnostics = require('./max-contact-diagnostics');
 const { MAX_MEDIA_BYTES, publicFileName } = require('./media');
 const { sniffImageMime } = require('./max/media');
 const { FILE: SESSION_FILE } = require('./max/session');
@@ -84,6 +85,10 @@ function defaultDeps() {
 
 function httpError(message, status) { return Object.assign(new Error(message), { status }); }
 
+function transportAckMaxAge(transport) {
+  return (transport.pingIntervalMs || 30000) + (transport.requestTimeoutMs || 20000) + 5000;
+}
+
 class MaxClient {
   constructor(account, deps = {}) {
     this.d = { ...defaultDeps(), ...deps };
@@ -100,6 +105,9 @@ class MaxClient {
     this.passwordHint = null;
     this.transport = null;
     this.connected = false;
+    this.connectionState = 'unknown';
+    this.connectionChangedAt = null;
+    this.lastLoginAckAt = null;
     this.closed = false;
     this.reconnects = 0;
     this.reconnecting = false;
@@ -110,6 +118,8 @@ class MaxClient {
     this.sms = null;                 // {token, phone} после AUTH_REQUEST
     this.passwordTrackId = null;     // trackId вызова пароля 2FA
     this.chats = new Map();          // chatId → снимок чата (type, title, participants)
+    this.contactLookups = new Map();
+    this.contactInflight = new Map();
     this.contacts = new Map();       // userId → {id, phone, name}
     this.ownSends = new Map();       // message.id → {deliveryId, ts}
     this.chatQueues = new Map();
@@ -165,18 +175,30 @@ class MaxClient {
   // ── Соединение ───────────────────────────────────────────────
   async connect() {
     if (this.closed) return;
-    const t = new this.d.Transport({ url: this.d.config.MAX_WS_URL || DEFAULT_WS_URL, requestTimeoutMs: this.d.config.MAX_REQUEST_TIMEOUT_MS });
+    const t = new this.d.Transport({ url: this.d.config.MAX_WS_URL || DEFAULT_WS_URL, requestTimeoutMs: this.d.config.MAX_REQUEST_TIMEOUT_MS, now: this.d.now });
     const old = this.transport;
     this.transport = t;
+    this.lastLoginAckAt = null;
+    this.setConnectionState('connecting');
     MaxClient.retire(old);
     t.on('push', (f) => { if (this.transport === t) this.onPush(f).catch(e => this.log.error(`push op ${f && f.opcode}: ${e.message}`)); });
     t.on('close', (code, reason) => { if (this.transport === t) this.onClose(code, reason).catch(e => this.log.error(`close: ${e.message}`)); });
+    t.on('pingAck', (at, previous) => {
+      if (this.transport !== t || !this.connected) return;
+      const lastAck = Math.max(previous ?? -Infinity, this.lastLoginAckAt ?? -Infinity);
+      if (at - lastAck > transportAckMaxAge(t)) this.connectionChangedAt = at;
+    });
     t.on('error', (e) => this.log.warn(`транспорт: ${e.message}`));
-    await t.connect();
-    if (this.closed) { t.close(); return; }
-    await this.hello(t);
-    if (this.sess.loginToken) await this.login();
-    else await this.beginQr();
+    try {
+      await t.connect();
+      if (this.closed) { t.close(); return; }
+      await this.hello(t);
+      if (this.sess.loginToken) await this.login();
+      else await this.beginQr();
+    } catch (e) {
+      if (this.transport === t) this.setConnectionState('disconnected');
+      throw e;
+    }
   }
 
   async hello(t) {
@@ -190,6 +212,7 @@ class MaxClient {
   async onClose(code, reason) {
     const wasConnected = this.connected;
     this.connected = false;
+    this.setConnectionState('disconnected');
     if (this.closed) return;
     // Всё, что придёт до следующего входа, подберёт догон; граница — сейчас (запас
     // назад на позднее обнаружение обрыва — CATCHUP_MARGIN_MS). Уже открытый разрыв
@@ -260,6 +283,7 @@ class MaxClient {
     this.log.error(message);
     if (stop) {
       this.closed = true; this.qr = null; this.qrTrack = null;
+      this.setConnectionState('disconnected');
       this.releaseWaiters(false);
       if (this.transport) { try { this.transport.close(); } catch (_) { /* уже закрыт */ } }
       await this.setState('error', { error: message });
@@ -306,7 +330,11 @@ class MaxClient {
 
   cacheContact(id, info) {
     const max = this.d.contactsCacheMax || CONTACTS_CACHE_MAX;
-    if (!this.contacts.has(id)) while (this.contacts.size >= max) this.contacts.delete(this.contacts.keys().next().value);
+    if (!this.contacts.has(id)) while (this.contacts.size >= max) {
+      const oldest = this.contacts.keys().next().value;
+      this.contacts.delete(oldest);
+      this.contactLookups.delete(oldest);
+    }
     this.contacts.set(id, info);
   }
 
@@ -467,13 +495,19 @@ class MaxClient {
     // Контакты LOGIN — одной пачкой: при первом входе их сотни, запрос на каждый
     // на каждом рестарте шлюза был бы лишней нагрузкой на БД.
     const pairs = [];
+    const contactCounts = { total: 0, withPhone: 0 };
     for (const c of (r && r.contacts) || []) {
+      contactCounts.total++;
+      if (contactDiagnostics.phoneState(c) === 'present') contactCounts.withPhone++;
       const prevPhone = c && c.id !== undefined && c.id !== null ? (this.contacts.get(Number(c.id)) || {}).phone : undefined;
       const info = this.rememberContactInfo(c, { persist: false });
       if (info && info.phone && info.phone !== prevPhone && info.id !== this.ownerId) pairs.push({ phone: info.phone, userId: String(info.id) });
     }
     if (pairs.length) this.repoWrite('rememberContacts', [this.id, pairs]);
+    this.log.info('max_contacts LOGIN ' + JSON.stringify(contactCounts));
     this.connected = true;
+    this.lastLoginAckAt = this.d.now();
+    this.setConnectionState('connected');
     this.qr = null; this.qrTrack = null; this.reconnects = 0; this.qrRounds = 0;
     this.releaseWaiters(true);
     await this.setState('ready', { error: null, phone: this.ownPhone, displayName: this.displayName });
@@ -531,6 +565,7 @@ class MaxClient {
 
   async onLoggedOut(reason) {
     this.closed = true; this.connected = false;
+    this.setConnectionState('disconnected');
     this.releaseWaiters(false);
     if (this.transport) { try { this.transport.close(); } catch (_) { /* уже закрыт */ } }
     this.d.session.remove(this.dirs().max);
@@ -577,7 +612,10 @@ class MaxClient {
       }
       case Op.NOTIF_PROFILE: {
         const c = p.profile && p.profile.contact;
-        if (c) this.rememberContactInfo(c);
+        if (c) {
+          this.rememberContactInfo(c);
+          this.log.info(contactDiagnostics.event(this.id, c.id, 'NOTIF_PROFILE', 'contact_received', c));
+        }
         return;
       }
       default:
@@ -661,6 +699,13 @@ class MaxClient {
       if (peerId === this.ownerId) return;                 // чат с собой
     }
     const peer = peerId !== null ? await this.resolveContact(peerId) : null;
+    if (peerId !== null) {
+      // Correlate a webhook with its lookup using a process-local pseudonym;
+      // this describes resolved metadata, not raw MAX privacy settings.
+      this.log.info(contactDiagnostics.event(this.id, peerId,
+        outgoing ? 'outgoing_resolved' : 'incoming_resolved',
+        peer?.phone ? 'phone_available' : 'phone_unavailable', peer));
+    }
     const content = given || mapper.contentOf(message) || { type: 'unsupported', text: '', media: null };
     let fileUrl = null;
     if (content.media && !group) {
@@ -674,28 +719,43 @@ class MaxClient {
     await this.d.webhook.sendSafe(body);
   }
 
-  // Кэш → CONTACT_INFO (один раз на id) → gateway_contacts (номер, когда MAX его скрыл).
+  // Missing phone is retryable; failures and genuine empty responses have
+  // separate cooldowns. Coalesce concurrent calls for the same account/peer.
   async resolveContact(userId) {
     const id = Number(userId);
-    const hit = this.contacts.get(id);
-    if (hit && hit.phone) return hit;
-    let info = hit || null;
-    if (!info && this.transport && this.connected) {
+    if (this.contactInflight.has(id)) return this.contactInflight.get(id);
+    const pending = this.resolveContactOnce(id);
+    this.contactInflight.set(id, pending);
+    try { return await pending; }
+    finally { this.contactInflight.delete(id); }
+  }
+
+  async resolveContactOnce(id) {
+    let info = this.contacts.get(id) || { id, phone: null, name: null };
+    if (info.phone) return info;
+    // Read the persistent mapping even during a cooldown: an approved recovery
+    // must become visible without restarting the gateway.
+    let storedPhone = null;
+    try { storedPhone = await this.d.repo.phoneByUserId(this.id, String(id)); }
+    catch (_) { this.log.warn('max_contact mapping_read_failed'); }
+    const state = this.contactLookups.get(id);
+    if (this.transport && this.connected && (!state || this.d.now() >= state.nextAt)) {
+      let outcome = 'request_error';
       try {
         const r = await this.transport.request(Op.CONTACT_INFO, { contactIds: [id] });
         const c = r && Array.isArray(r.contacts) ? r.contacts.find(x => x && Number(x.id) === id) : null;
-        if (c) {
-          info = this.rememberContactInfo(c);
-          this.diagOnce('contact-info', `CONTACT_INFO: номер собеседника ${info.phone ? 'виден' : 'скрыт приватностью'} (первый ответ, id ${id})`);
-        }
-      } catch (e) { this.log.warn(`CONTACT_INFO(${id}): ${e.message}`); }
+        outcome = c ? 'contact_received' : Array.isArray(r?.contacts) ? 'contact_missing' : 'response_invalid';
+        if (c) info = this.rememberContactInfo(c) || info;
+        this.log.info(contactDiagnostics.event(this.id, id, 'CONTACT_INFO', outcome, c));
+      } catch (e) {
+        this.log.warn(contactDiagnostics.event(this.id, id, 'CONTACT_INFO', 'request_error', null, e));
+      }
+      this.contactLookups.set(id, { nextAt: this.d.now()
+        + (['request_error', 'response_invalid'].includes(outcome) ? 30000 : 300000) });
     }
-    if (!info) info = { id, phone: null, name: null };
-    if (!info.phone) {
-      try {
-        const p = await this.d.repo.phoneByUserId(this.id, String(id));
-        if (p) info = { ...info, phone: p };
-      } catch (e) { this.log.warn(`phoneByUserId(${id}): ${e.message}`); }
+    if (!info.phone && storedPhone) {
+      info = { ...info, phone: storedPhone };
+      this.log.info(contactDiagnostics.event(this.id, id, 'confirmed_mapping', 'resolved', null));
     }
     this.cacheContact(id, info);
     return info;
@@ -735,6 +795,26 @@ class MaxClient {
       codeLength: this.authState === 'wait_code' ? this.codeLength : null,
       passwordHint: this.authState === 'wait_password' ? this.passwordHint : null,
     };
+  }
+
+  setConnectionState(state) {
+    if (state === this.connectionState) return;
+    this.connectionState = state;
+    this.connectionChangedAt = this.d.now();
+  }
+
+  connectionHealth() {
+    const t = this.transport;
+    const pingAck = t?.lastPingAckAt;
+    const lastTransportAckAt = pingAck != null && pingAck > (this.lastLoginAckAt ?? -Infinity) ? pingAck : this.lastLoginAckAt;
+    const result = { connectionState: this.connectionState, connectionChangedAt: this.connectionChangedAt, lastTransportAckAt };
+    if (this.closed || (this.connected && !t?.isOpen)) return { ...result, connectionState: 'disconnected' };
+    if (!this.connected) return result;
+    const staleAt = lastTransportAckAt + transportAckMaxAge(t);
+    if (lastTransportAckAt === null || this.d.now() > staleAt) {
+      return { ...result, connectionState: 'disconnected', connectionChangedAt: lastTransportAckAt === null ? this.connectionChangedAt : staleAt, reasonCode: 'transport_stale' };
+    }
+    return result;
   }
 
   enqueueChat(chatId, fn) {
@@ -781,8 +861,15 @@ class MaxClient {
         // номер. Номер скрыт приватностью — доверяем id, как это делал Chatpush.
         const c = await this.resolveContact(n);
         if (c && c.phone && c.phone !== p) {
-          this.log.warn(`max_user_id ${n}: номер контакта ${c.phone} не совпадает с номером диалога ${p} — отправляем по номеру`);
+          this.log.warn(contactDiagnostics.event(this.id, n, 'send', 'phone_conflict', null));
           return this.resolveByPhone(p);
+        }
+        if (!c?.phone) {
+          // A supplied phone + peer ID is not proof of identity. Confirm via
+          // phone lookup before teaching the echo/incoming paths this binding.
+          // A private/unavailable lookup must not break an existing ID dialog.
+          try { return await this.resolveByPhone(p); }
+          catch (_) { this.log.warn('max_contact send_binding_unconfirmed'); }
         }
       }
       return { chatId: mapper.xorId(this.ownerId, n), peerId: n, phone: p };
@@ -810,7 +897,13 @@ class MaxClient {
       const c = r && r.contact;
       if (c && c.id !== undefined && c.id !== null) {
         userId = Number(c.id);
-        this.rememberContactInfo({ ...c, phone: c.phone || p });
+        if (!Number.isSafeInteger(userId) || userId <= 0 || userId === this.ownerId
+            || (c.phone && normalizePhone(String(c.phone)) !== p)) {
+          throw httpError('MAX: contact_binding_conflict', 422);
+        }
+        const saved = await this.d.repo.confirmMaxContact(this.account.salon_id, this.id, p, String(userId));
+        if (!saved) throw httpError('MAX: contact_binding_conflict', 422);
+        this.rememberContactInfo({ ...c, phone: p }, { persist: false });
       }
     }
     if (!userId) throw httpError(`номер ${p} не найден в MAX`, 422);
@@ -956,6 +1049,7 @@ class MaxClient {
     this.markAlive(true);
     this.closed = true;
     this.connected = false;
+    this.setConnectionState('disconnected');
     this.qrTrack = null;
     this.releaseWaiters(false);
     const t = this.transport;

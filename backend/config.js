@@ -4,7 +4,7 @@
 require('dotenv').config();
 
 // Route prefixes a `specialist` may reach. `admin_cashier` gets the same set + chat + «Документы» (/api/edocs).
-const SPECIALIST_ALLOWED_PREFIXES = ['/api/home-care', '/api/auth', '/api/template-settings', '/api/patient-portfolio', '/api/analytics/staff-dashboard', '/api/medical-cert', '/api/kb'];
+const SPECIALIST_ALLOWED_PREFIXES = ['/api/home-care', '/api/auth', '/api/template-settings', '/api/patient-portfolio', '/api/analytics/staff-dashboard', '/api/medical-cert', '/api/kb', '/api/journal'];
 
 module.exports = {
   // Server
@@ -113,6 +113,20 @@ module.exports = {
     secret:        process.env.MESSAGING_GATEWAY_SECRET        || '',
     webhookSecret: process.env.GATEWAY_WEBHOOK_SECRET          || '',
   },
+  // Independent opt-ins: observe without sending when deliveryEnabled=false.
+  MESSENGER_HEALTH: {
+    enabled: process.env.MESSENGER_HEALTH_ENABLED === 'true',
+    deliveryEnabled: process.env.MESSENGER_HEALTH_DELIVERY_ENABLED === 'true',
+    heartbeatSecret: process.env.MESSENGER_HEALTH_HEARTBEAT_SECRET || '',
+    heartbeatSalonId: Number(process.env.MESSENGER_HEALTH_HEARTBEAT_SALON_ID || 0),
+  },
+  // Explicitly bound to one salon AND the configured group; never an implicit ops-chat fallback.
+  MESSENGER_HEALTH_FALLBACK: {
+    salonId: Number(process.env.MESSENGER_HEALTH_FALLBACK_SALON_ID || 0),
+    groupId: process.env.MESSENGER_HEALTH_FALLBACK_GROUP_ID || '',
+    topicId: process.env.MESSENGER_HEALTH_FALLBACK_TOPIC_ID || null,
+    token: process.env.MESSENGER_HEALTH_FALLBACK_BOT_TOKEN || '',
+  },
   // Optional private, loopback-only source for gateway media when the gateway
   // runs outside this release filesystem. Keep empty for the local-file path.
   // The exact origin is deliberately fixed: this endpoint must never become an
@@ -148,6 +162,7 @@ module.exports = {
   AGENT_MAX_TOKENS:  process.env.AGENT_MAX_TOKENS ? parseInt(process.env.AGENT_MAX_TOKENS, 10) : 4096,
   // v1 — действующий полный промпт; v2 — компактная сценарная версия.
   // Не принимаем значение из пользовательского ввода: переключение только env.
+  AGENT_CONSULTATIVE_GUIDE: process.env.AGENT_CONSULTATIVE_GUIDE === 'true',
   AGENT_PROMPT_VERSION: process.env.AGENT_PROMPT_VERSION === 'v2' ? 'v2' : 'v1',
   // Окно присутствия живого администратора чата (мск): вне окна фразы эскалации
   // не обещают «с минуты на минуту» (services/agent/admin-hours.js).
@@ -287,7 +302,7 @@ module.exports = {
   SPECIALIST_ALLOWED_PREFIXES,
   // Администратор-кассир: те же права, что у специалиста, плюс доступ к чату
   // и к «Документам» (/api/edocs — оформление на ресепшене; /api/edocs/admin закрыт ему самим роутером).
-  CASHIER_ALLOWED_PREFIXES: [...SPECIALIST_ALLOWED_PREFIXES, '/api/chat', '/api/edocs'],
+  CASHIER_ALLOWED_PREFIXES: [...SPECIALIST_ALLOWED_PREFIXES, '/api/chat', '/api/edocs', '/api/paper-folders'],
 
   // S3 (patient photo cases — Yandex Object Storage / S3-compatible)
   S3_ENDPOINT: process.env.S3_ENDPOINT,

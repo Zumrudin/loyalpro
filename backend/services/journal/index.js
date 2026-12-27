@@ -10,7 +10,7 @@ const mirror = require('./mirror');
 const prefs = require('./record-prefs');
 async function salonFor(salonId) {
   const salon = await db.oneOrNone('SELECT * FROM salons WHERE id=$1', [salonId]);
-  if (!salon?.yclients_company_id) m.fail('Журнал записи не подключён для салона.', 409);
+  if (!salon) m.fail('Салон не найден.', 404);
   return salon;
 }
 const shiftDate = (date, days) => new Date(Date.parse(date + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
@@ -46,19 +46,27 @@ const weekStart = date => {
   const dow = new Date(date + 'T12:00:00Z').getUTCDay();
   return shiftDate(date, -((dow + 6) % 7));
 };
+async function resourceChoices(src) {
+  try { return m.normalizeResources(await src.resources?.()); }
+  catch (e) {
+    if (e.code === 'cache_cold') return [];
+    throw e;
+  }
+}
 async function day(salonId, date, src) {
   const salon = await salonFor(salonId);
   if (!src) src = await sources.forSalon(salon);
-  const [staffSource, local, records, labels] = await Promise.all([src.staff(), localCatalog.forJournal(salonId),
+  const [staffSource, local, records, labels, resources] = await Promise.all([src.staff(),
+    src.kind === 'local' ? localCatalog.forJournal(salonId, { includeLocal: true }) : localCatalog.forJournal(salonId),
     src.records(shiftDate(date, -1), shiftDate(date, 1)),
-    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : []]);
+    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : [], resourceChoices(src)]);
   const data = { staff: staffSource.filter(s => !s.fired && !m.isAdministrator(s)) };
   const staff = await staffForDate(src, data.staff, date);
   return {
     date, fetchedAt: new Date().toISOString(),
     staff,
     services: local.services, categories: local.categories, serviceSource: 'internal',
-    labels: m.normalizeLabels(labels),
+    labels: m.normalizeLabels(labels), resources,
     records: m.recordsForDay(records, date),
     freshness: await mirror.freshness(salonId),
     unsent: await require('./dispatch').summary(salonId).catch(() => null),
@@ -72,8 +80,8 @@ async function week(salonId, date, staffId, src) {
   if (!src) src = await sources.forSalon(salon);
   const from = weekStart(date);
   const dates = Array.from({ length: 7 }, (_, i) => shiftDate(from, i));
-  const [staffSource, records, labels] = await Promise.all([src.staff(), src.records(shiftDate(from, -1), shiftDate(from, 7)),
-    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : []]);
+  const [staffSource, records, labels, resources] = await Promise.all([src.staff(), src.records(shiftDate(from, -1), shiftDate(from, 7)),
+    typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : [], resourceChoices(src)]);
   const list = staffSource.filter(s => !s.fired && !m.isAdministrator(s));
   const allStaff = list.map(s => ({ id: Number(s.id), name: String(s.name || 'Сотрудник') }));
   let chosen = staffId ? list.find(s => Number(s.id) === Number(staffId)) : null;
@@ -93,7 +101,7 @@ async function week(salonId, date, staffId, src) {
     }
   }
   chosen = chosen || list[0] || null;
-  const base = { from, to: dates[6], allStaff, labels: m.normalizeLabels(labels), fetchedAt: new Date().toISOString(),
+  const base = { from, to: dates[6], allStaff, labels: m.normalizeLabels(labels), resources, fetchedAt: new Date().toISOString(),
     freshness: await mirror.freshness(salonId), source: src.kind };
   if (!chosen) return { ...base, staff: null, days: dates.map(d => ({ date: d, working: false, workRanges: [], records: [] })) };
   const id = Number(chosen.id);
@@ -106,31 +114,42 @@ async function week(salonId, date, staffId, src) {
   return { ...base, staff: { id, name: String(chosen.name || 'Сотрудник') }, days };
 }
 async function mirroredRecord(salon, id) {
-  const row = await db.oneOrNone('SELECT raw_payload FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salon.id, id]);
-  return row?.raw_payload ? row.raw_payload : yc.getRecord(salon, id);
+  const row = await db.oneOrNone(`${sources.RECORD_SELECT} AND r.yclients_record_id=$2`, [salon.id, id]);
+  const record = sources.withClientDisplayName(row);
+  if (!record) m.fail('Запись не найдена в журнале.', 404);
+  return record;
+}
+async function queuedRecord(salonId, id) {
+  // Not yet in YClients: a queued create package of this salon.
+  const row = await db.oneOrNone('SELECT * FROM journal_outbox WHERE salon_id=$1 AND id=$2', [salonId, -id]);
+  // Already created in YClients: the card opened under the queue id must
+  // become the REAL record. The synthetic draft carries internal service
+  // ids and its own edit version, so saving an edit from it always failed
+  // with «Запись изменилась» (10.11.2026, record 2132846785).
+  if (row && row.overlay?.kind === 'create' && Number(row.yclients_record_id) > 0) {
+    return { syncedId: Number(row.yclients_record_id) };
+  }
+  if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
+  // Changes saved for the unsent new record (status, services, time, payments).
+  const children = await db.any("SELECT * FROM journal_outbox WHERE salon_id=$1 AND create_outbox_id=$2 AND status IN ('queued','running','failed') ORDER BY id", [salonId, -id]);
+  const r = overlay.applyOverlay([], [row, ...children])[0];
+  if (!r) m.fail('Запись не найдена.', 404);
+  return { row, children, record: r };
 }
 async function detail(salonId, id) {
   if (id < 0) {
-    // Not yet in YClients: a queued create package of this salon.
-    const row = await db.oneOrNone('SELECT * FROM journal_outbox WHERE salon_id=$1 AND id=$2', [salonId, -id]);
-    // Already created in YClients: the card opened under the queue id must
-    // become the REAL record. The synthetic draft carries internal service
-    // ids and its own edit version, so saving an edit from it always failed
-    // with «Запись изменилась» (10.11.2026, record 2132846785).
-    if (row && row.overlay?.kind === 'create' && Number(row.yclients_record_id) > 0) {
-      return detail(salonId, Number(row.yclients_record_id));
-    }
-    if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
-    // Changes saved for the unsent new record (status, services, time, payments).
-    const children = await db.any("SELECT * FROM journal_outbox WHERE salon_id=$1 AND create_outbox_id=$2 AND status IN ('queued','running','failed') ORDER BY id", [salonId, -id]);
-    const r = overlay.applyOverlay([], [row, ...children])[0];
-    if (!r) m.fail('Запись не найдена.', 404);
+    const queued = await queuedRecord(salonId, id);
+    if (queued.syncedId) return detail(salonId, queued.syncedId);
+    const { row, children, record: r } = queued;
     const queuedPay = [row, ...children].some(x => ['queued', 'running'].includes(x.status)
       && (x.steps || []).some(s => s.kind === 'pay' && s.state !== 'done'));
     const createStep = (row.steps || []).find(s => s && s.kind === 'create');
     const notify = r.notify_client ?? createStep?.params?.notifyClient ?? true;
     const out = { ...m.normalizeRecord(r, { withPhone: true }), notifyClient: notify !== false };
-    return { ...out, paid: out.paid || queuedPay, paymentSync: queuedPay && [row, ...children].some(x => x.released_at != null && (x.steps || []).some(s => s.kind === 'pay' && s.state !== 'done')) };
+    const payment = require('./payments-local').localOptions({ recordId: id, record: r,
+      external: await require('./payments-local').externalPayments(salonId, id) });
+    return { ...out, paidFull: out.paidFull || (payment.summary.paidConfirmed > 0 && payment.due === 0),
+      paymentSummary: payment.summary, paymentDetails: payment.paid, paid: out.paid || queuedPay || payment.summary.paidConfirmed > 0, paymentSync: queuedPay && [row, ...children].some(x => x.released_at != null && (x.steps || []).some(s => s.kind === 'pay' && s.state !== 'done')) };
   }
   const salon = await salonFor(salonId);
   const src = await sources.forSalon(salon);
@@ -171,17 +190,25 @@ async function notifyPref(salonId, id) {
 }
 // `src` defaults to live YClients: the write path (prepare) must verify against
 // the source of truth. Only slots() (a UI read) passes the local source.
-async function availability(salon, draft, record, src = sources.live(salon)) {
+async function availability(salon, draft, record, src = sources.live(salon), appointmentAccess) {
   const { staff, services } = await catalog(salon, src);
   if (!staff.some(s => Number(s.id) === draft.staffId)) m.fail('Сотрудник недоступен.', 409);
-  const local = !record && draft.serviceSource === 'internal' ? await localCatalog.resolve(salon, draft.serviceIds) : null;
+  const includeLocal = src.kind === 'local';
+  const local = !record && draft.serviceSource === 'internal'
+    ? await (includeLocal ? localCatalog.resolve(salon, draft.serviceIds, { includeLocal }) : localCatalog.resolve(salon, draft.serviceIds))
+    : null;
+  if (draft.action === 'create') require('./line-permissions').checkCreate(draft, appointmentAccess, local);
   if (local && local.some(s => !localCatalog.journalService(s).staffIds.includes(draft.staffId))) m.fail('Услуга не назначена сотруднику во внутреннем каталоге.',409);
-  const ids = record ? (record.services || []).map(s => Number(s.id)) : local ? local.map(s => Number(s.yclients_id)) : draft.serviceIds;
+  const ids = record ? (record.services || []).map(s => Number(s.id)) : local ? local.map(s => Number(s.yclients_id) || -Number(s.id)) : draft.serviceIds;
   if (!ids?.length) m.fail('В записи нет услуг.', 409);
   if (!local && (!record || Number(record.staff_id) !== draft.staffId)) {
-    await require('./service-assignments').requireAssigned(salon.id, ids, draft.staffId);
+    await require('./service-assignments').requireAssigned(salon.id, ids, draft.staffId, { includeLocal });
   }
-  const selected = ids.map(id => services.find(s => Number(s.id) === id));
+  const localIds = [...new Set(ids.filter(id => id < 0).map(id => -id))];
+  const localOnly = includeLocal && localIds.length
+    ? (local || await localCatalog.resolve(salon, localIds, { includeLocal })).filter(s => s.yclients_id == null)
+    : [];
+  const selected = ids.map(id => id < 0 ? localOnly.find(s => Number(s.id) === -id) : services.find(s => Number(s.id) === id));
   const policy = require('../service-catalog-policy');
   const managed = !local && (!record || Number(record.staff_id) !== draft.staffId) ? await policy.load(salon.id) : new Map();
   const effective = ids.map(id => policy.pair(managed, id, draft.staffId));
@@ -205,24 +232,39 @@ async function availability(salon, draft, record, src = sources.live(salon)) {
     : record ? record.technical_break_duration : 0) / 60;
   if (!(duration > 0 && duration <= 1440)) m.fail('Некорректная длительность записи.', 409);
   const resourceIds = [...new Set(selected.flatMap(s => (s.resources || []).map(String)))];
-  const [schedule, records, resources] = await Promise.all([
+  const assignedIds = draft.resourceInstanceIds ?? m.recordResourceIds(record || {});
+  const [schedule, rawRecords, resources] = await Promise.all([
     src.schedule(draft.staffId, draft.date),
     src.records(shiftDate(draft.date, -1), shiftDate(draft.date, 1)),
-    resourceIds.length ? src.resources() : Promise.resolve([]),
+    resourceIds.length || assignedIds.length ? src.resources() : [],
   ]);
-  for (const r of records) r._journalResourceIds = (r.services || []).flatMap(s => services.find(x => Number(x.id) === Number(s.id))?.resources || []);
-  return { duration, ...(local ? {servicePayload:local.map(s => {const info=localCatalog.journalService(s);const price=info.staffDetails.find(x=>x.id===draft.staffId)?.priceMin ?? info.priceMin;const line=draft.lines?.find(l=>l.serviceId===Number(s.id));return line?{id:Number(s.yclients_id),amount:line.quantity,cost_per_unit:line.unitPrice,first_cost:line.gross,discount:line.discount,cost:line.total}:{id:Number(s.yclients_id),...(price==null?{}:{cost:price})};})}: effective.some(Boolean) ? { servicePayload: ids.map((id, index) => {
+  const records = m.withResourceGroups(rawRecords, services);
+  const slotInput = { ...draft, duration, breakMinutes, schedule, records, resourceIds, resources,
+    resourceInstanceIds: assignedIds, excludeId: record?.id };
+  const extension = draft.action === 'create' && override > computed ? { time: draft.time, serviceDuration: computed } : null;
+  return { duration, ...m.slotAvailability(slotInput, extension), ...(override > 0 && !record ? { serviceDuration: computed } : {}),
+    ...(local ? {servicePayload:local.map((s, index) => {const info=localCatalog.journalService(s);const price=info.staffDetails.find(x=>x.id===draft.staffId)?.priceMin ?? info.priceMin;const line=draft.lines?.find(l=>l.serviceId===Number(s.id));return line?{id:ids[index],amount:line.quantity,cost_per_unit:line.unitPrice,first_cost:line.gross,discount:line.discount,cost:line.total}:{id:ids[index],...(price==null?{}:{cost:price})};})}: effective.some(Boolean) ? { servicePayload: ids.map((id, index) => {
     const line = draft.lines?.find(l => l.serviceId === id);
     if (line) return { id, amount: line.quantity, cost_per_unit: line.unitPrice, first_cost: line.gross, discount: line.discount, cost: line.total };
     const price = effective[index]?.priceMin;
     return { id, ...(price == null ? {} : { cost: price }) };
-  }) } : {}), slots: m.slotsFor({ ...draft, duration, breakMinutes, schedule, records, resourceIds, resources, excludeId: record?.id }) };
+  }) } : {}) };
 }
 async function slots(salonId, draft) {
   const salon = await salonFor(salonId);
   const src = await sources.forSalon(salon);
-  const record = !draft.recordId ? null
-    : src.kind === 'local' ? await mirroredRecord(salon, draft.recordId) : await yc.getRecord(salon, draft.recordId);
+  if (draft.recordId < 0) {
+    const queued = await queuedRecord(salonId, draft.recordId);
+    if (queued.record) return availability(salon, draft, queued.record, src);
+    draft = { ...draft, recordId: queued.syncedId };
+  }
+  let record = null;
+  if (draft.recordId) {
+    if (src.kind === 'local') {
+      const [base, rows] = await Promise.all([mirroredRecord(salon, draft.recordId), sources.openOutbox(salonId)]);
+      record = overlay.applyOverlay([base], rows.filter(row => Number(row.yclients_record_id) === draft.recordId))[0];
+    } else record = await yc.getRecord(salon, draft.recordId);
+  }
   return availability(salon, draft, record, src);
 }
 function editable(r) {
@@ -235,6 +277,9 @@ function verifyClient(record, expectedClientId) {
   }
 }
 async function prepare(salon, draft, opts = {}) {
+  if (draft.edit?.resourceInstanceIds !== undefined) m.fail('Назначение аппаратов сохраняется локально в журнале.', 409);
+  if (draft.action === 'create' && draft.selectedClientId && !opts.outboxId && opts.appointmentAccess &&
+      (!opts.appointmentAccess.viewPhone || !opts.appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
   if (draft.action === 'delete') {
     let rec;
     try { rec = await yc.getRecord(salon, draft.recordId); }
@@ -253,13 +298,17 @@ async function prepare(salon, draft, opts = {}) {
     if (draft.action !== 'edit') editable(record);
   }
   if (draft.action === 'edit') {
-    const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.live(salon), availability, opts.paid === true);
+    const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.live(salon), availability, opts.paid === true, opts.appointmentAccess);
+    if (draft.edit.client) {
+      const { name, phone } = draft.edit.client;
+      patch.client = await require('./booking-client').forDispatch(salon, {clientName:name, clientPhone:phone}, true);
+    }
     return { staff_id: record.staff_id, services: record.services, client: record.client,
       datetime: record.datetime, seance_length: record.seance_length, comment: record.comment || '',
       attendance: record.attendance, ...m.recordExtras(record), ...patch, save_if_busy: false, send_sms: false };
   }
   if (draft.action === 'create' || draft.action === 'move') {
-    const available = await availability(salon, draft, record, sources.live(salon));
+    const available = await availability(salon, draft, record, sources.live(salon), opts.appointmentAccess);
     if (!available.slots.includes(draft.time)) m.fail('Время уже занято или вне графика. Выберите другое.', 409, 'slot_taken');
     return {
       ...(record ? {
@@ -267,7 +316,7 @@ async function prepare(salon, draft, opts = {}) {
         ...m.recordExtras(record),
         ...(draft.technicalBreak !== undefined ? { technical_break_duration: draft.technicalBreak } : {}),
       } : {
-        client: { name: draft.clientName, phone: draft.clientPhone },
+        client: await require('./booking-client').forDispatch(salon, draft, !!opts.outboxId),
         services: available.servicePayload || draft.serviceIds.map(id => ({ id })), comment: draft.comment,
       }),
       staff_id: draft.staffId, datetime: `${draft.date}T${draft.time}:00+03:00`,

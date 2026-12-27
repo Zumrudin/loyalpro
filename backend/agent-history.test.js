@@ -8,6 +8,28 @@ const history = require('./services/agent/history');
 beforeEach(() => jest.clearAllMocks());
 
 describe('loadTranscript', () => {
+  test.each(['image', 'document', 'video', 'audio', 'voice'])('входящее %s без подписи сохраняется в контексте и watermark', async type => {
+    db.any.mockResolvedValue([{ direction: 'incoming', msg_type: type, text: null, msg_ts: 300 }]);
+    const result = await history.loadTranscript(2, 'synthetic-attachment');
+    expect(result.watermark).toBe(300);
+    expect(result.messages).toEqual([{ role: 'user', content: expect.stringContaining('содержимое недоступно') }]);
+    expect(result.messages[0].content).toContain('Без текстовой подписи');
+    const [sql, params] = db.any.mock.calls[0];
+    expect(sql).toContain('salon_id = $1');
+    expect(sql).toContain("direction = 'incoming' AND msg_type = ANY($4::text[])");
+    expect(params[3]).toContain(type);
+  });
+
+  test('подпись изображения и следующий текст остаются одной серией клиента', async () => {
+    db.any.mockResolvedValue([
+      { direction: 'incoming', msg_type: 'text', text: 'Уточните стоимость', msg_ts: 301 },
+      { direction: 'incoming', msg_type: 'image', text: 'Нужен прайс', msg_ts: 300 },
+    ]);
+    const result = await history.loadTranscript(2, 'synthetic-attachment');
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0].content).toContain('Подпись клиента: Нужен прайс\nУточните стоимость');
+    expect(result.watermark).toBe(301);
+  });
   test('контекст интереса сохраняет время, авторство и срезанные ведущие ответы', async () => {
     const nowMs = Date.parse('2026-10-09T20:00:00+03:00');
     const rows = [
@@ -19,7 +41,7 @@ describe('loadTranscript', () => {
     expect(result.conversation).toEqual(rows);
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0].role).toBe('user');
-    expect(db.any.mock.calls[0][1]).toEqual([2, 'synthetic-dialog', 20]);
+    expect(db.any.mock.calls[0][1]).toEqual([2, 'synthetic-dialog', 20, ['image', 'document', 'video', 'audio', 'voice']]);
   });
 
   test('недоставленное эхо из pending учитывается как предыдущее приглашение', async () => {
@@ -54,7 +76,7 @@ describe('loadTranscript', () => {
       { role: 'user', content: 'хочу маникюр\nи педикюр тоже' },
     ]);
     expect(watermark).toBe(300);
-    expect(db.any.mock.calls[0][1]).toEqual([1, '79001112233', 20]);
+    expect(db.any.mock.calls[0][1]).toEqual([1, '79001112233', 20, ['image', 'document', 'video', 'audio', 'voice']]);
   });
 
   // Инцидент 2026-08-04 (79253209302): администратор вёл диалог из приложения
