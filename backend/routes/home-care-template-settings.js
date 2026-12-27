@@ -17,7 +17,7 @@ const upload = multer({
   fileFilter: imageFileFilter,
 });
 
-router.get('/', auth, async (req, res) => {
+async function readSettings(req, res) {
   try {
     res.json(await db.one(
       `SELECT template_logo_url, template_wm_url, template_accent_color, template_bg_color,
@@ -26,9 +26,9 @@ router.get('/', auth, async (req, res) => {
        FROM salons WHERE id=$1`, [req.user.salonId]
     ) || {});
   } catch (e) { res.status(500).json({ error: e.message }); }
-});
+}
 
-router.put('/', auth, async (req, res) => {
+async function writeSettings(req, res) {
   try {
     const { template_accent_color, template_bg_color, template_text_color,
             template_logo_line1, template_logo_line2, template_subtitle,
@@ -43,9 +43,9 @@ router.put('/', auth, async (req, res) => {
     );
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
-});
+}
 
-router.post('/upload/:type', auth, (req, res) => {
+function uploadImage(req, res) {
   upload.single('file')(req, res, async (err) => {
     if (err) return res.status(400).json({ error: err.message });
     if (!req.file) return res.status(400).json({ error: 'Файл не загружен' });
@@ -70,6 +70,14 @@ router.post('/upload/:type', auth, (req, res) => {
       res.status(500).json({ error: e.message });
     }
   });
-});
+}
 
+function registerSettings(target, base, read = [], write = []) {
+  target.get(base || '/', auth, ...read, readSettings);
+  target.put(base || '/', auth, ...write, writeSettings);
+  target.post(base + '/upload/:type', auth, uploadImage);
+}
+
+registerSettings(router, '');
 module.exports = router;
+module.exports.registerSettings = registerSettings;
