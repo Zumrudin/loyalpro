@@ -41,7 +41,7 @@ async function main() {
       if (url.pathname === '/api/journal/month') return send({ days: [] });
       if (url.pathname === '/api/journal/week') return send({ staff: staff[0], allStaff: staff, days: Array.from({ length: 7 }, (_, i) => ({ date: `2030-04-0${i + 1}`, working: true, workRanges: staff[0].workRanges, records: i === 1 ? records : [] })) });
       if (url.pathname === '/favicon.ico') return request.respond({ status: 204 });
-      return send({ date, clientCount: 1, total: 1000, cash: 400, cashless: 600, completedAmount: 1000, bookedAmount: 1000, loyaltyAmount: 0, goodsAmount: 0 });
+      return send({ date, clientCount: 1, total: 1000, cash: 400, cashless: 600, completedAmount: 1000, bookedAmount: 1000, loyaltyAmount: 750, goodsAmount: 0 });
     });
     await page.goto('https://journal.test/', { waitUntil: 'networkidle0' });
     await page.evaluate(async d => { jrEl('jrDate').value = d; await loadJournal(); }, date);
@@ -97,6 +97,12 @@ async function main() {
     await page.evaluate(() => jrClose(true));
     await page.evaluate(async () => { await jrSummaryLoad(jrEl('jrDate').value); });
     await page.click('#jrSummaryBtn');
+    const loyalty = await page.$eval('#jrSummaryPopup', popup => {
+      const row = [...popup.querySelectorAll('div')].find(el=>el.textContent.includes('Лояльность на сумму'));
+      return {amount:row.querySelector('b').textContent, hint:row.querySelector('i').title};
+    });
+    assert.equal(loyalty.amount,'750 ₽');
+    assert.match(loyalty.hint,/абонемент.*дату визита/);
     await page.screenshot({ path: '/tmp/journal-toolbar-summary.png' });
     await page.keyboard.press('Escape');
     await page.setViewport({ width: 390, height: 844 });

@@ -242,7 +242,7 @@ const socket = process.env.FINANCE_TEST_SOCKET;
       await client.query("UPDATE abonement_visit_uses SET op_date='2026-12-02' WHERE salon_id=1 AND record_id=-5");
       const nextDay=await require('./services/finance-report-visits').load(1,q,r.where(1,q));
       expect(nextDay.rows.find(row=>row.id===-5).loyalty).toBe(100);
-      expect((await r.day(1,q)).journalDaily.loyaltyAmount).toBe(30);
+      expect((await r.day(1,q)).journalDaily.loyaltyAmount).toBe(130);
       await client.query(`INSERT INTO stock_documents(id,salon_id,kind,status,doc_date,total_cost)
         VALUES(81,1,'sale','posted','2026-12-01T10:00+03',1200);
         INSERT INTO stock_sale_abonements VALUES(1,81,3,1,'{"title":"Course"}',1200)`);

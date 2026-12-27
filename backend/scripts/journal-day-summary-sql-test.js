@@ -14,8 +14,12 @@ async function main() {
   await client.connect();
   try {
     await client.query('BEGIN');
-    await client.query(`CREATE TEMP TABLE abonement_visit_uses(salon_id int,amount numeric,op_date date);
-      INSERT INTO abonement_visit_uses VALUES (7,40,'2030-04-02'),(8,999,'2030-04-02');
+    await client.query(`CREATE TEMP TABLE abonement_visit_uses(salon_id int,amount numeric,op_date date,visit_at timestamptz);
+      INSERT INTO abonement_visit_uses VALUES
+        (7,40,'2030-04-01','2030-04-01 21:00:00Z'),
+        (7,12.50,'2030-04-02','2030-04-02 20:59:59Z'),
+        (7,75,'2030-04-02','2030-04-02 21:00:00Z'),
+        (8,999,'2030-04-02','2030-04-02 10:00:00Z');
       CREATE TEMP TABLE finance_operations(salon_id integer,op_date date,amount numeric(14,2),method text,status text,kind text);
       CREATE TEMP TABLE records(salon_id integer,visit_date date,yclients_record_id bigint,status text,raw_payload jsonb);
       CREATE TEMP TABLE journal_outbox(id bigint,salon_id integer,status text,updated_at timestamptz,yclients_record_id bigint,overlay jsonb);`);
@@ -46,8 +50,12 @@ async function main() {
     load(name => name === '../../db' ? {db:{oneOrNone:async (sql,params) => (await client.query(sql,params)).rows[0]}} : serviceRequire(name),module);
     const result = await module.exports.load(7,'2030-04-02');
     assert.deepEqual(result, {date:'2030-04-02',clientCount:1,total:165,cash:110,cashless:50,otherAmount:5,
-      completedAmount:123.45,bookedAmount:123.45,loyaltyAmount:60,goodsAmount:20,pendingCount:2});
-    const empty = await module.exports.load(7,'2030-04-03');
+      completedAmount:123.45,bookedAmount:123.45,loyaltyAmount:72.5,goodsAmount:20,pendingCount:2});
+    assert.equal((await module.exports.load(7,'2030-04-01')).loyaltyAmount,0);
+    const passOnly = await module.exports.load(7,'2030-04-03');
+    assert.equal(passOnly.loyaltyAmount,75);
+    assert.equal(passOnly.total,0);
+    const empty = await module.exports.load(7,'2030-04-04');
     assert.equal(empty.total,0); assert.equal(empty.clientCount,0); assert.equal(empty.bookedAmount,0);
     console.log('PASS: actual SQL — money, reversals, bonuses, goods, pending/failed/cancelled, tenant isolation, distant move, empty day.');
   } finally {
