@@ -4,6 +4,7 @@
 const { pool, db } = require('../db');
 const { ycGet, ycPost, ycGetClientCards, ycGetClientCardsStrict, ycAccrueCard } = require('./yclients');
 const { buildClientFio } = require('../utils/client-name');
+const { refreshNameFromRecord } = require('./yclients-client-identity');
 const { createLogger } = require('../logger');
 const logger = createLogger('Sync');
 const { recordRevenueOperation } = require('./revenue');
@@ -681,6 +682,11 @@ async function processRecordEvent(payload, salon, settings) {
       [salon.id, clientYcId, buildClientFio(data.client), data.client?.phone || null]
     );
     client = await db.oneOrNone('SELECT * FROM clients WHERE salon_id=$1 AND yclients_client_id=$2', [salon.id, clientYcId]);
+  }
+
+  if (client && status !== 'delete' && !data.deleted) {
+    try { client = await refreshNameFromRecord(salon, client, data.client); }
+    catch (_) { logger.warn('loyalty_identity_refresh_failed'); }
   }
 
   let record = await db.oneOrNone('SELECT * FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salon.id, ycRecordId]);
