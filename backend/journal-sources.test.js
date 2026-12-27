@@ -9,7 +9,7 @@ jest.mock('./logger', () => ({ createLogger: () => ({ info: jest.fn(), warn: jes
 jest.mock('./db', () => ({ db: { oneOrNone: jest.fn(), any: jest.fn(), query: jest.fn() }, pool: { connect: jest.fn() } }));
 jest.mock('./services/service-catalog', () => ({ forJournal: jest.fn(), resolve: jest.fn(), journalService: jest.fn() }));
 jest.mock('./services/journal/yclients', () => ({ list: jest.fn(), records: jest.fn(), getRecord: jest.fn(), write: jest.fn() }));
-jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(), getSchedule: jest.fn() }));
+jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(), getSchedule: jest.fn(), getSchedules: jest.fn() }));
 jest.mock('./services/journal/mirror', () => ({ freshness: jest.fn() }));
 const config = require('./config');
 const { db } = require('./db');
@@ -48,6 +48,8 @@ beforeEach(() => {
   });
   reference.getReference.mockImplementation(async (_, kind) => ({ staff, services, resources: [], accounts: [] }[kind]));
   reference.getSchedule.mockImplementation(async (_, id) => (id === 1 ? schedule(1) : null));
+  reference.getSchedules.mockImplementation(async (_, ids) =>
+    ids.includes(1) ? schedule(1).map(day => ({ ...day, staff_id: 1 })) : []);
   yc.list.mockImplementation(async (_, path) => {
     if (path.startsWith('/staff/')) return staff;
     if (path.startsWith('/company/')) return services;

@@ -859,13 +859,49 @@ test('visibility keeps a scheduled poll and waits for an in-flight journal reloa
   expect(h.run('journal.pollTimer')).toBe(2);
   expect(h.context.jrApi).toHaveBeenCalledTimes(2);
 });
-test('silent reload keeps the grid; freshness does not mention YClients',async()=>{
- const h=harness();h.get('jrDate').value='2030-04-01';h.get('jrGrid').innerHTML='OLD GRID';h.get('jrState').textContent='Обновлено 09:00';
- let resolve;h.context.jrApi=jest.fn(()=>new Promise(r=>resolve=r));
- const load=h.context.loadJournal({silent:true});
- expect(h.get('jrGrid').innerHTML).toBe('OLD GRID');expect(h.get('jrState').textContent).toBe('Обновлено 09:00');
- resolve({date:'2030-04-01',fetchedAt:new Date().toISOString(),staff:[],records:[],freshness:{mirrorOkAt:new Date(Date.now()-3600000).toISOString()}});await load;
- expect(h.get('jrState').textContent).toContain('Обновлено');expect(h.get('jrState').textContent).not.toContain('YClients');
+describe('journal loading and last successful reconciliation', () => {
+  const now = Date.parse('2030-04-01T22:00:00Z');
+  const data = mirrorOkAt => ({ date: '2030-04-02', fetchedAt: new Date(now).toISOString(),
+    staff: [{ id: 1, name: 'Test', working: true, workRanges: [] }], records: [], freshness: { mirrorOkAt } });
+  beforeEach(() => jest.spyOn(Date, 'now').mockReturnValue(now));
+  afterEach(() => jest.restoreAllMocks());
+
+  test.each([
+    [null, 'Время сверки неизвестно', false],
+    ['invalid', 'Время сверки неизвестно', false],
+    ['2030-04-01T21:30:00Z', 'Загружено 01:00 · МСК', true],
+    ['2030-04-01T21:29:00Z', 'Последняя сверка 00:29', false],
+  ])('load with mirror timestamp %s', async (mirror, text, ready) => {
+    const h = harness();
+    h.context.jrUpdateDispatchButton = jest.fn();
+    const status = h.get('jrState');
+    status.classList = { toggle: jest.fn() };
+    h.context.jrApi = jest.fn(async () => data(mirror));
+    await h.context.loadJournal();
+    expect(status.textContent).toContain(text);
+    expect(status.textContent).toContain('Загружено 01:00');
+    expect(status.textContent).not.toContain('YClients');
+    expect(status.classList.toggle).toHaveBeenLastCalledWith('jr-state-ready', ready);
+    expect(h.get('jrNew').disabled).toBe(false);
+  });
+
+  test('silent reload preserves the grid and stale warning until a fresh response arrives', async () => {
+    const h = harness();
+    h.context.jrUpdateDispatchButton = jest.fn();
+    h.get('jrDate').value = '2030-04-02';
+    h.get('jrGrid').innerHTML = 'OLD GRID';
+    h.get('jrState').textContent = 'Последняя сверка 00:29';
+    let resolve;
+    h.context.jrApi = jest.fn(() => new Promise(r => { resolve = r; }));
+    const load = h.context.loadJournal({ silent: true });
+    expect(h.get('jrGrid').innerHTML).toBe('OLD GRID');
+    expect(h.get('jrState').textContent).toBe('Последняя сверка 00:29');
+    resolve(data('2030-04-01T21:30:00Z'));
+    await load;
+    expect(h.get('jrState').textContent).toBe('Загружено 01:00 · МСК');
+    h.context.jrUpdateFreshness(now + 60000);
+    expect(h.get('jrState').textContent).toBe('Загружено 01:00 · Последняя сверка 00:30 · МСК');
+  });
 });
 
 test('open syncing card enables editing automatically when its package completes', async () => {
@@ -1129,7 +1165,7 @@ test.each([true, false])('week staff switch clears stale actions and ignores lat
     await earlier;
     expect(filter.value).toBe('3');
     expect(h.get('jrGrid').innerHTML).toContain('Master 3');
-    expect(h.get('jrState').textContent).toContain('Обновлено');
+    expect(h.get('jrState').textContent).toContain('Загружено');
   }
 });
 test('week: a free cell of another day opens the form on that day', () => {

@@ -182,6 +182,7 @@ function jrStartNowClock(grid) {
     if (!calendar.isConnected || !onJournal()) return jrStopNowClock();
     const now = Date.now();
     jrUpdateNow(calendar, now);
+    jrUpdateFreshness(now);
     jrNowTimer = setTimeout(tick, 60000 - now % 60000);
   };
   tick();

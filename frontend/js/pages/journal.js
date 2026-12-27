@@ -131,8 +131,8 @@ async function loadJournal(opts = {}) {
     jrUpdateStaffFilter();
     journal.loadedWeekStaffId = week?.staff?.id;
     if (typeof jrToolbarSync === 'function') jrToolbarSync();
-    jrEl('jrState').textContent = jrFreshnessText(data);
-    jrEl('jrState').classList?.toggle('jr-state-ready', true);
+    journal.loadedAt = data.fetchedAt || Date.now();
+    jrUpdateFreshness();
     jrEl('jrNew').disabled = !jrCanCreateAppointment() || !data.staff.length;
     jrUpdateDispatchButton(data.unsent);
     jrRender();
@@ -148,8 +148,16 @@ async function loadJournal(opts = {}) {
   if (request === journal.request) jrSchedulePoll();
 }
 const jrClock = value => new Date(value).toLocaleTimeString('ru', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
-function jrFreshnessText(data) {
-  return `Обновлено ${jrClock(data?.fetchedAt ? data.fetchedAt : Date.now())} · московское время`;
+function jrUpdateFreshness(now = Date.now()) {
+  if (!journal.data) return;
+  const mirror = Date.parse(journal.data.freshness?.mirrorOkAt);
+  const warning = !Number.isFinite(mirror) ? 'Время сверки неизвестно'
+    : now - mirror > 30 * 60000 ? `Последняя сверка ${jrClock(mirror)}` : '';
+  const text = [`Загружено ${jrClock(journal.loadedAt)}`, warning, 'МСК'].filter(Boolean).join(' · ');
+  const status = jrEl('jrState');
+  if (status.textContent !== text) status.textContent = text;
+  // Mobile collapses routine status only. Warnings must remain visible.
+  status.classList?.toggle('jr-state-ready', !warning);
 }
 // Manual dispatch (10.11.2026): changes wait in the journal until «Отправить
 // в YClients»; only a released package is «on its way».

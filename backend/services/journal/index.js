@@ -30,13 +30,15 @@ function staffProfile(s) {
 // Schedules of a staff list for one date with bounded concurrency (a burst
 // against the shared YClients quota is avoided; cached schedules are local).
 async function staffForDate(src, list, date) {
+  const lookup = src.kind === 'local' && src.schedules
+    ? await src.schedules(list.map(s => s.id), date, date) : null;
   const staff = new Array(list.length);
   const width = src.kind === 'local' ? list.length : 3;
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(width, list.length) }, async () => {
     while (next < list.length) {
       const index = next++, s = list[index];
-      const schedule = await src.schedule(s.id, date);
+      const schedule = lookup ? lookup(s.id, date) : await src.schedule(s.id, date);
       staff[index] = { id: Number(s.id), name: String(s.name || 'Сотрудник'), ...staffProfile(s), ...m.staffSchedule(schedule, date) };
     }
   }));
@@ -86,17 +88,12 @@ async function week(salonId, date, staffId, src) {
   const allStaff = list.map(s => ({ id: Number(s.id), name: String(s.name || 'Сотрудник') }));
   let chosen = staffId ? list.find(s => Number(s.id) === Number(staffId)) : null;
   if (staffId && !chosen) m.fail('Сотрудник недоступен.', 404);
-  const schedules = new Map();
-  const scheduleOf = async (s, d) => {
-    const key = s.id + ':' + d;
-    if (!schedules.has(key)) schedules.set(key, await src.schedule(s.id, d));
-    return schedules.get(key);
-  };
-  // Live source = YClients calls: no 7xN scan for "the first working master".
-  if (!chosen && src.kind === 'local' && typeof src.cachedSchedule === 'function') {
-    // Cache only: a miss counts as "not working" (no live fallback for 7xN reads).
+  const lookup = src.kind === 'local' && src.schedules
+    ? await src.schedules(chosen ? [chosen.id] : list.map(s => s.id), from, dates[6]) : null;
+  // Never scan the live API to select the first working employee.
+  if (!chosen && src.kind === 'local' && (lookup || src.cachedSchedule)) {
     outer: for (const s of list) for (const d of dates) {
-      const cached = await src.cachedSchedule(s.id, d);
+      const cached = lookup ? lookup(s.id, d) : await src.cachedSchedule(s.id, d);
       if (cached && m.staffSchedule(cached, d).working) { chosen = s; break outer; }
     }
   }
@@ -107,7 +104,7 @@ async function week(salonId, date, staffId, src) {
   const id = Number(chosen.id);
   const days = [];
   for (const d of dates) {
-    const sched = m.staffSchedule(await scheduleOf(chosen, d), d);
+    const sched = m.staffSchedule(lookup ? lookup(id, d) : await src.schedule(id, d), d);
     days.push({ date: d, ...sched,
       records: m.recordsForDay(records, d).filter(r => r.staffId === id) });
   }
