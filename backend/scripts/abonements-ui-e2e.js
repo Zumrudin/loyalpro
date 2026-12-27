@@ -49,6 +49,11 @@ async function main() {
         const d = JSON.parse(req.postData());
         writes.push(p);
         if (p.endsWith('/groups')) { catalog.groups.push({id:1,title:d.title}); return json({id:1}); }
+        if (p.endsWith('/types/2')) {
+          assert.equal(d.applyToExisting,true);
+          assert.equal(req.method(),'PATCH');
+          return json({id:2,updatedPasses:2});
+        }
         if (p.endsWith('/types')) { catalog.types.push({...d,id:2,archived:false}); return json({id:2}); }
         if (p.endsWith('/passes')) {
           assert.equal(d.clientId,9); assert.equal(d.typeId,2);
@@ -84,6 +89,7 @@ async function main() {
     await page.type('#abForm [name=title]','Группа А');
     await click('#abSave'); await closeWait();
     await click('[data-ab="type"]');
+    assert(await page.$eval('#abApplyExisting',el=>el.hidden));
     await page.type('#abForm [name=title]','Учебный курс');
     await page.type('#abForm [name=price]','150');
     await page.select('#abForm [name=groupId]','1');
@@ -121,7 +127,16 @@ async function main() {
     assert(await page.$eval('[data-all="5"]',el=>el.indeterminate));
     await page.setViewport({width:390,height:844});
     assert(await page.$eval('#abDialog',el=>el.scrollWidth<=el.clientWidth+1));
-    await page.keyboard.press('Escape'); await closeWait();
+    await page.select('#abForm [name=mode]','split');
+    assert(await page.$eval('#abApplyExisting',el=>el.hidden));
+    await page.select('#abForm [name=mode]','shared');
+    page.once('dialog',d=>d.dismiss());
+    await click('#abApplyExisting');
+    assert.equal(writes.length,2);
+    assert(await page.$eval('#abDialog',el=>el.open));
+    page.once('dialog',d=>d.accept());
+    await click('#abApplyExisting'); await closeWait();
+    await page.waitForFunction(()=>document.getElementById('abStatus').textContent.includes('Обновлено абонементов: 2'));
     await page.setViewport({width:1280,height:900});
     await click('[data-ab="passes"]');
     await click('[data-ab="issue"]');

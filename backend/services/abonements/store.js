@@ -58,7 +58,33 @@ async function resolveServices(c,salon,type) {
     return {id:ids[i],title:row.title,limit:s.limit,poolId:s.poolId};
   })});
 }
-async function saveType(c,salon,key,body) {
+async function addMissingServices(c,salon,key,actor,services) {
+  const day = today();
+  const {rows} = await c.query(`SELECT id,state FROM abonement_passes
+    WHERE salon_id=$1 AND type_id=$2 ORDER BY id FOR UPDATE`,[salon,key]);
+  const changes = [];
+  for (const {id,state} of rows) {
+    if (state.type.mode !== 'shared' || !['active','issued'].includes(rules.status(state,day))) continue;
+    const existing = new Set(state.type.services.map(s=>s.id));
+    const added = services.filter(s=>!existing.has(s.id));
+    if (added.length) changes.push({id,added});
+  }
+  if (!changes.length) return 0;
+  // Update only the service list. Keep the original terms and balance intact.
+  const result = await c.query(`WITH updated AS (
+    UPDATE abonement_passes p SET state=jsonb_set(p.state,'{type,services}',(p.state#>'{type,services}') || x.added)
+    FROM jsonb_to_recordset($3::jsonb) AS x(id int,added jsonb)
+    WHERE p.salon_id=$1 AND p.type_id=$2 AND p.id=x.id
+    RETURNING p.salon_id,p.id,x.added
+  )
+  INSERT INTO abonement_events(salon_id,pass_id,actor_id,payload)
+    SELECT salon_id,id,$4,jsonb_build_object('kind','services_added','services',added) FROM updated`,
+    [salon,key,JSON.stringify(changes),actor]);
+  return result.rowCount;
+}
+async function saveType(c,salon,key,body,actor) {
+  const apply = body.applyToExisting === true;
+  if (apply && (!key || body.mode !== 'shared')) fail('Добавить услуги можно только для типа с общим балансом.');
   if (key && typeof body.archived === 'boolean' && Object.keys(body).length === 1)
     return found(await c.query('UPDATE abonement_types SET archived=$3 WHERE salon_id=$1 AND id=$2 RETURNING id',[salon,key,body.archived]));
   const type = await resolveServices(c,salon,body);
@@ -66,7 +92,8 @@ async function saveType(c,salon,key,body) {
   if (groupId != null) found(await c.query('SELECT id FROM abonement_groups WHERE salon_id=$1 AND id=$2 AND NOT archived FOR SHARE',[salon,id(groupId)]));
   const params = [salon,groupId,definition];
   if (!key) return found(await c.query('INSERT INTO abonement_types(salon_id,group_id,definition) VALUES($1,$2,$3) RETURNING id',params));
-  const old = found(await c.query('SELECT definition FROM abonement_types WHERE salon_id=$1 AND id=$2 FOR UPDATE',[salon,key]));
+  const old = found(await c.query('SELECT definition,archived FROM abonement_types WHERE salon_id=$1 AND id=$2 FOR UPDATE',[salon,key]));
+  if (apply && (old.archived || old.definition.mode !== 'shared')) fail('Обновите список типов абонементов.',409);
   if ((await c.query('SELECT 1 FROM abonement_passes WHERE salon_id=$1 AND type_id=$2 LIMIT 1',[salon,key])).rowCount) {
     const before = old.definition;
     const ids = new Map(definition.services.map(s=>[s.id,s.poolId]));
@@ -74,7 +101,9 @@ async function saveType(c,salon,key,body) {
         (before.mode === 'split' && ids.size !== before.services.length))
       fail('После выпуска нельзя удалить услугу, изменить режим или расширить раздельный баланс. Создайте новый тип.',409);
   }
-  return found(await c.query('UPDATE abonement_types SET group_id=$2,definition=$3 WHERE salon_id=$1 AND id=$4 RETURNING id',[...params,key]));
+  const saved = found(await c.query('UPDATE abonement_types SET group_id=$2,definition=$3 WHERE salon_id=$1 AND id=$4 RETURNING id',[...params,key]));
+  if (apply) saved.updatedPasses = await addMissingServices(c,salon,key,id(actor),definition.services);
+  return saved;
 }
 
 function search(q) {

@@ -25,7 +25,7 @@ router.post('/codes/suggest',route((c,s,k,b) => require('../services/abonements/
 router.post('/groups',route(store.group));
 router.patch('/groups/:id',route(store.group));
 router.post('/types',route(store.saveType));
-router.patch('/types/:id',route(store.saveType));
+router.patch('/types/:id',route((c,s,k,b,req)=>store.saveType(c,s,k,b,req.user.userId)));
 router.get('/clients',route((c,s,k,b,req)=>store.clients(c,s,req.query.q)));
 router.get('/passes',route((c,s,k,b,req)=>store.passes(c,s,req.query)));
 router.get('/passes/:id',route(store.detail));

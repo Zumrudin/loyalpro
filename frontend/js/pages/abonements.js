@@ -7,10 +7,11 @@ const abonementsPage = (() => {
   const fields = document.getElementById('abFields');
   const status = document.getElementById('abStatus');
   const error = document.getElementById('abError');
+  const applyExisting = document.getElementById('abApplyExisting');
   const save = document.getElementById('abSave');
   const statuses = { issued:'Ожидает активации', active:'Активен', frozen:'Заморожен', expired:'Срок истёк', exhausted:'Посещения закончились', cancelled:'Аннулирован' };
   const labels = { use:'Списать посещения', adjust:'Скорректировать остаток', freeze:'Заморозить', unfreeze:'Разморозить', cancel:'Аннулировать', activate:'Активировать', extend:'Продлить' };
-  const events = { import:'Перенос из YClients', refund:'Возврат', transfer:'Перенос', edit:'Изменение', expire:'Окончание срока', price:'Изменение цены', revalue:'Переоценка', issue:'Выдача', use:'Списание посещений', adjust:'Корректировка', freeze:'Заморозка', unfreeze:'Разморозка', cancel:'Аннулирование', activate:'Активация', extend:'Продление' };
+  const events = { services_added:'Добавлены услуги', import:'Перенос из YClients', refund:'Возврат', transfer:'Перенос', edit:'Изменение', expire:'Окончание срока', price:'Изменение цены', revalue:'Переоценка', issue:'Выдача', use:'Списание посещений', adjust:'Корректировка', freeze:'Заморозка', unfreeze:'Разморозка', cancel:'Аннулирование', activate:'Активация', extend:'Продление' };
   const units = { day:'дн.', week:'нед.', month:'мес.', year:'г.' };
   const currency = new Intl.NumberFormat('ru-RU', { style:'currency', currency:'RUB', maximumFractionDigits:2 });
   const timestamp = new Intl.DateTimeFormat('ru-RU', { timeZone:'Europe/Moscow', dateStyle:'short', timeStyle:'short' });
@@ -94,6 +95,7 @@ const abonementsPage = (() => {
   function modal(title, markup, label, handler) {
     document.getElementById('abDialogTitle').textContent = title;
     fields.onchange = null; fields.innerHTML = markup; error.textContent = ''; save.textContent = label;
+    applyExisting.hidden = true;
     submitDraft = handler; dialog.showModal();
   }
   function editGroup(id) {
@@ -157,7 +159,7 @@ const abonementsPage = (() => {
       field('Активация','<select name="activation">'+option('sale','При выдаче',t.activation)+option('first','При первом посещении',t.activation)+'</select>')+
       '<div data-auto>'+field('Автоактивация через, дней',numberInput('autoDays',t.autoDays,'min="1" max="999" placeholder="Без автоактивации"'))+'</div>'+
       field('Доступно дней заморозки',numberInput('freezeDays',t.freezeDays,'min="0" max="999" required')),
-      'Сохранить',()=>{
+      'Сохранить',apply=>{
         const f = form.elements;
         const split = f.mode.value==='split';
         const chosen = [...fields.querySelectorAll('[data-service]:checked')].map(el=>{
@@ -169,7 +171,9 @@ const abonementsPage = (() => {
         if (!chosen.length) throw Error('Выберите хотя бы одну услугу.');
         const duration = numeric(f.duration), limit = split?null:numeric(f.limit);
         if (duration===null && (split?chosen.some(s=>s.limit===null):limit===null)) throw Error('Для безлимитных посещений укажите срок действия.');
+        if (apply && !window.confirm('Сохранить тип и добавить все недостающие услуги в активные и ожидающие активации абонементы этого типа? Замороженные абонементы будут пропущены. Остатки, цены и сроки выданных абонементов сохранятся.')) return null;
         return apiCall(item?'PATCH':'POST',item?'/types/'+id:'/types',{
+          ...(apply?{applyToExisting:true}:{}),
           title:f.title.value.trim(), groupId:numeric(f.groupId), price:numeric(f.price), mode:f.mode.value, limit, services:chosen,
           duration,unit:f.unit.value,activation:f.activation.value,autoDays:f.activation.value==='first'?numeric(f.autoDays):null,freezeDays:numeric(f.freezeDays)
         });
@@ -204,6 +208,7 @@ const abonementsPage = (() => {
       }
       if (filter) fields.querySelector('[data-selection]').textContent = 'Выбрано услуг: '+total+'. Флажок категории выбирает все её услуги.';
       const split = form.elements.mode.value==='split';
+      applyExisting.hidden = !item || item.archived || item.mode!=='shared' || split;
       fields.querySelector('[data-shared]').hidden = split;
       form.elements.limit.disabled = split;
       const selectedCategories = new Set([...fields.querySelectorAll('[data-service]:checked')].map(el=>el.dataset.category));
@@ -300,7 +305,7 @@ const abonementsPage = (() => {
       heading('История операций')+'<div class="ab-list">'+history.map(ev=>{
         const service = p.type.services.find(s=>Number(s.id)===Number(ev.serviceId));
         const when = new Date(ev.occurredAt);
-        const info = [ev.asOf?'Срез на '+date(ev.asOf):'',!Number.isNaN(+when)?timestamp.format(when)+' МСК':'',service?.title,ev.actorId!=null?'Сотрудник № '+ev.actorId:'',ev.amount!=null?currency.format(ev.amount):'',ev.quantity!=null?'Посещения: '+ev.quantity:'',ev.days!=null?'Дни: '+ev.days:'',ev.reason].filter(Boolean).join(' · ');
+        const info = [ev.asOf?'Срез на '+date(ev.asOf):'',!Number.isNaN(+when)?timestamp.format(when)+' МСК':'',service?.title,ev.services?.map(s=>s.title).join(', '),ev.actorId!=null?'Сотрудник № '+ev.actorId:'',ev.amount!=null?currency.format(ev.amount):'',ev.quantity!=null?'Посещения: '+ev.quantity:'',ev.days!=null?'Дни: '+ev.days:'',ev.reason].filter(Boolean).join(' · ');
         return row(events[ev.kind] || 'Операция',info,'');
       }).join('')+'</div>'+(!history.length?'<p>История пока пуста.</p>':'');
   }
@@ -354,15 +359,18 @@ const abonementsPage = (() => {
     }
     if (e.target!==form || !dialog.open || !submitDraft) return;
     const version = revision, draft = submitDraft;
-    writing = true; save.disabled = true; error.textContent = '';
+    writing = true; save.disabled = applyExisting.disabled = true; error.textContent = '';
     try {
-      const result = await draft();
+      const result = await draft(e.submitter===applyExisting);
+      if (result===null) return;
       if (version!==revision || !allowed()) return;
       dialog.close(); submitDraft = null;
       await render(tab,tab==='passes'?result.id:null);
+      if (revision===version+1 && !status.textContent && Number.isInteger(result.updatedPasses))
+        status.textContent = 'Тип сохранён. Обновлено абонементов: '+result.updatedPasses+'.';
     } catch (ex) {
       if (version===revision && dialog.open) error.textContent = ex.message;
-    } finally { writing = false; save.disabled = false; }
+    } finally { writing = false; save.disabled = applyExisting.disabled = false; }
   });
   return { load:()=>render('passes'), reset };
 })();

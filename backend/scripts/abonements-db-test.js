@@ -137,6 +137,50 @@ async function run(){
   assert.equal(loaded.remaining.shared,3);
   assert.equal(loaded.clientId,11);
   assert.equal((await api('/passes/'+loaded.id)).events[1].serviceId,21);
+  await pool.query("INSERT INTO service_catalog VALUES(1,23,'New',true,4)");
+  const base = {...type,groupId:null,limit:4,activation:'first'};
+  const shared = await api('/types',base);
+  const create = () => api('/passes',{...issue,typeId:shared.id,requestId:randomUUID()});
+  const active = await create(), waiting = await create(), frozen = await create();
+  const use = pass => api('/passes/'+pass.id+'/actions',{...action,requestId:randomUUID()});
+  await use(active);
+  await use(frozen);
+  await api('/passes/'+frozen.id+'/actions',{kind:'freeze',requestId:randomUUID()});
+  const read = pass => api('/passes/'+pass.id);
+  const cancelled = await create(), exhausted = await create();
+  await api('/passes/'+cancelled.id+'/actions',{kind:'cancel',reason:'Test',requestId:randomUUID()});
+  await api('/passes/'+exhausted.id+'/actions',{...action,quantity:4,requestId:randomUUID()});
+  const expired = await withTransaction(c=>store.insertIssuedPass(c,1,{
+    typeId:shared.id,clientId:11,type:{...base,activation:'sale'},issuedOn:'2020-01-01'
+  }));
+  const before = await read(active);
+  const change = {...base,price:200,limit:9,services:[{id:21},{id:23}]};
+  const patch = (body,status=200) => api('/types/'+shared.id,body,status,'PATCH');
+  await patch(change);
+  assert.deepEqual(await read(active),before);
+  const apply = {...change,applyToExisting:true,salonId:2};
+  await patch({...apply,mode:'split'},400);
+  role='specialist';
+  await patch(apply,403);
+  role='admin';
+  salonId=2;
+  await patch({...apply,services:[{id:22}]},404);
+  salonId=1;
+  const results = await Promise.all([patch(apply),patch(apply)]);
+  assert.deepEqual(results.map(r=>r.updatedPasses).sort(),[0,2]);
+  const expanded = await read(active);
+  assert.deepEqual(expanded.pass.type.services.map(s=>s.id),[21,23]);
+  expanded.pass.type.services.pop();
+  assert.deepEqual(expanded.pass,before.pass);
+  assert.equal(expanded.events.length,before.events.length+1);
+  assert.equal(expanded.events[0].kind,'services_added');
+  assert.equal(expanded.events[0].actorId,3);
+  for (const skipped of [frozen,cancelled,exhausted,expired])
+    assert.equal((await read(skipped)).pass.type.services.length,1);
+  assert.equal((await read(waiting)).pass.status,'issued');
+  await api('/passes/'+waiting.id+'/actions',{...action,serviceId:23,requestId:randomUUID()});
+  assert.equal((await read(waiting)).pass.remaining.shared,3);
+  console.log('PASS service expansion, balances, history, isolation and concurrent retries');
   console.log('PASS migration, API, roles, isolation, retries, concurrent debit and import');
 }
 run().catch(e=>{console.error(e.message,e.stack.split('\n')[1]);process.exitCode=1;})
