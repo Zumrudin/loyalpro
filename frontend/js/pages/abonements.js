@@ -115,27 +115,43 @@ const abonementsPage = (() => {
     const t = item || {mode:'shared', limit:1, duration:1, unit:'month', activation:'sale', freezeDays:0, services:[]};
     const services = new Map(catalog.services.map(s=>[Number(s.id),s]));
     t.services.forEach(s=>{ if (!services.has(s.id)) services.set(s.id,s); });
-    const categories = new Map([...services.values()].map(s=>[s.categoryId ?? 0,s.category || 'Без категории']));
-    const categoryTools = '<div class="ab-tools"><select aria-label="Категория услуг" name="category">'+
-      [...categories].map(([key,name])=>option(key,name)).join('')+'</select>'+button('checkCategory','Выбрать услуги категории')+'</div>';
+    const selectedIds = new Set(t.services.map(s=>Number(s.id)));
+    const grouped = new Map();
+    for (const service of services.values()) {
+      const key = service.categoryId ?? 0;
+      if (!grouped.has(key)) grouped.set(key,[]);
+      grouped.get(key).push(service);
+    }
+    const selectedFirst = (a,b)=>Number(selectedIds.has(b.id))-Number(selectedIds.has(a.id));
+    const categories = [...grouped].map(([key,items])=>{
+      items.sort(selectedFirst);
+      const name = items[0].category || 'Без категории';
+      return [key,name,items];
+    }).sort((a,b)=>selectedFirst(a[2][0],b[2][0]) || a[1].localeCompare(b[1],'ru'));
+    const categoryTools = '<p class="ab-muted" data-selection aria-live="polite"></p>'+
+      '<input type="search" data-filter aria-label="Поиск услуг и категорий" placeholder="Найти услугу или категорию">';
     const poolRows = [...categories].filter(([key])=>key).map(([key,name])=>{
       const prior = t.services.find(s=>s.poolId==='category:'+key);
       return '<div class="ab-service" data-pool-row="'+key+'">'+
         field('', '<input type="checkbox" name="pool_'+key+'"'+(prior?' checked':'')+'>Один лимит на выбранные услуги · '+html(name))+
         field('Посещения',numberInput('poolLimit_'+key,prior?prior.limit:1,'min="1" step="1" placeholder="Безлимит"'))+'</div>';
     }).join('');
-    const checkRows = Array.from(services.values()).map(s=>{
+    const serviceRow = s=>{
       const chosen = t.services.find(x=>Number(x.id)===Number(s.id));
-      return '<div class="ab-service">'+field('', '<input type="checkbox" data-category="'+Number(s.categoryId || 0)+'" data-service="'+html(s.id)+'"'+(chosen?' checked':'')+'>'+html([s.category,s.title].filter(Boolean).join(' · ')))+
+      return '<div class="ab-service">'+field('', '<input type="checkbox" data-category="'+Number(s.categoryId || 0)+'" data-service="'+html(s.id)+'"'+(chosen?' checked':'')+'>'+html(s.title))+
         '<label data-split>Посещения'+numberInput('limit_'+Number(s.id),chosen?chosen.limit:1,'min="1" step="1" placeholder="Безлимит"')+'</label></div>';
-    }).join('');
+    };
+    const checkRows = categories.map(([key,name,items])=>
+      '<section class="ab-category"><label><input type="checkbox" data-all="'+key+'">'+html(name)+
+      '<span class="ab-muted"></span></label>'+items.map(serviceRow).join('')+'</section>'
+    ).join('');
     modal(item?'Изменить тип':'Новый тип абонемента',
       field('Название','<input name="title" maxlength="255" required value="'+html(t.title)+'">')+
       '<div class="ab-grid">'+field('Группа','<select name="groupId">'+option('','Без группы',t.groupId)+catalog.groups.map(g=>option(g.id,g.title,t.groupId)).join('')+'</select>')+
       field('Цена, ₽',numberInput('price',t.price,'min="0" step="0.01" required'))+'</div>'+
       field('Баланс посещений','<select name="mode">'+option('shared','Общий для всех услуг',t.mode)+option('split','Отдельно по каждой услуге',t.mode)+'</select>')+
       '<div data-shared>'+field('Общее количество посещений',numberInput('limit',t.limit,'min="1" step="1" placeholder="Безлимит"'))+'</div>'+
-      '<div><strong>Услуги</strong>'+ (categories.size?categoryTools:'') +'<div class="ab-service-list">'+(checkRows||'В каталоге пока нет услуг.')+'</div>'+poolRows+'</div>'+
+      '<div><strong>Услуги</strong>'+ (categories.length?categoryTools:'') +'<div class="ab-service-list">'+(checkRows||'В каталоге пока нет услуг.')+'<p data-empty hidden>Ничего не найдено</p></div>'+poolRows+'</div>'+
       '<div class="ab-grid">'+field('Срок действия',numberInput('duration',t.duration,'min="1" step="1" placeholder="Бессрочно"'))+
       field('Единица срока','<select name="unit">'+Object.entries({day:'Дни',week:'Недели',month:'Месяцы',year:'Годы'}).map(([v,n])=>option(v,n,t.unit)).join('')+'</select>')+'</div>'+
       field('Активация','<select name="activation">'+option('sale','При выдаче',t.activation)+option('first','При первом посещении',t.activation)+'</select>')+
@@ -158,7 +174,35 @@ const abonementsPage = (() => {
           duration,unit:f.unit.value,activation:f.activation.value,autoDays:f.activation.value==='first'?numeric(f.autoDays):null,freezeDays:numeric(f.freezeDays)
         });
       });
-    const toggle = () => {
+    const sections = [...fields.querySelectorAll('.ab-category')].map(section=>({
+      section, all:section.querySelector('[data-all]'), boxes:[...section.querySelectorAll('[data-service]')]
+    }));
+    const filter = fields.querySelector('[data-filter]');
+    if (filter) {
+      filter.onkeydown = event=>{ if (event.key==='Enter') event.preventDefault(); };
+      filter.oninput = ()=>{
+        const term = filter.value.trim().toLowerCase();
+        for (const {section,all,boxes} of sections) {
+          const match = (grouped.get(Number(all.dataset.all))[0].category || 'Без категории').toLowerCase().includes(term);
+          for (const box of boxes) {
+            box.closest('.ab-service').hidden = !match && !services.get(Number(box.dataset.service)).title.toLowerCase().includes(term);
+          }
+          section.hidden = !section.querySelector('.ab-service:not([hidden])');
+        }
+        fields.querySelector('[data-empty]').hidden = sections.some(({section})=>!section.hidden);
+      };
+    }
+    const toggle = event => {
+      let total = 0;
+      for (const {all,boxes} of sections) {
+        if (event?.target===all) boxes.forEach(box=>{ box.checked = all.checked; });
+        const count = boxes.filter(box=>box.checked).length;
+        total += count;
+        all.checked = count===boxes.length;
+        all.indeterminate = count>0 && !all.checked;
+        all.nextElementSibling.textContent = count+' из '+boxes.length;
+      }
+      if (filter) fields.querySelector('[data-selection]').textContent = 'Выбрано услуг: '+total+'. Флажок категории выбирает все её услуги.';
       const split = form.elements.mode.value==='split';
       fields.querySelector('[data-shared]').hidden = split;
       form.elements.limit.disabled = split;
@@ -295,12 +339,6 @@ const abonementsPage = (() => {
       case 'next': offset+=50; render(); break;
       case 'prev': offset=Math.max(0,offset-50); render(); break;
       case 'close': dialog.close(); break;
-      case 'checkCategory':
-        fields.querySelectorAll('[data-service]').forEach(el=>{
-          if (el.dataset.category === form.elements.category.value) el.checked = true;
-        });
-        fields.dispatchEvent(new Event('change'));
-        break;
       case 'issue': issue(); break;
       case 'action': action(id); break;
       case 'group': editGroup(id); break;

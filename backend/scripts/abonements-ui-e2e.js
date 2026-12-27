@@ -18,7 +18,13 @@ async function main() {
     const page = await browser.newPage();
     await page.setViewport({width:1280,height:900});
     const errors = [], writes = [], retries = [];
-    const catalog = {groups:[],types:[],services:[{id:7,title:'Тест <img src=x>',category:'Учебные',categoryId:4}]};
+    const catalog = {groups:[],types:[],services:[
+      {id:6,title:'Pladuo',category:'Pladuo',categoryId:3},
+      {id:7,title:'Тест <img src=x>',category:'RSL',categoryId:4},
+      {id:8,title:'Скульптурирование',category:'RSL',categoryId:4},
+      {id:9,title:'Лицо',category:'HELEO',categoryId:5},
+      {id:10,title:'Спина',category:'HELEO',categoryId:5}
+    ]};
     let pass = null, history = [], firstUse = true;
     page.on('pageerror', e=>errors.push(e.message));
     await page.setRequestInterception(true);
@@ -81,7 +87,17 @@ async function main() {
     await page.type('#abForm [name=title]','Учебный курс');
     await page.type('#abForm [name=price]','150');
     await page.select('#abForm [name=groupId]','1');
-    await click('[data-ab="checkCategory"]');
+    const checked = ()=>page.$$eval('[data-service]:checked',els=>els.map(el=>Number(el.dataset.service)).sort((a,b)=>a-b));
+    assert.deepEqual(await checked(),[]);
+    await click('[data-all="4"]');
+    await click('[data-all="5"]');
+    assert.deepEqual(await checked(),[7,8,9,10]);
+    await click('[data-all="5"]');
+    await page.type('[data-filter]','спина');
+    await click('[data-service="10"]');
+    assert.deepEqual(await checked(),[7,8,10]);
+    assert(await page.$eval('[data-all="5"]',el=>el.indeterminate));
+    await page.$eval('[data-filter]',el=>{el.value='';el.dispatchEvent(new Event('input'));});
     await page.select('#abForm [name=mode]','split');
     await click('[name=pool_4]');
     assert.equal(await page.$eval('[name=limit_7]',el=>el.disabled),true);
@@ -97,7 +113,16 @@ async function main() {
     await page.type('#abForm [name=duration]','1');
     await page.type('#abForm [name=limit]','3');
     await click('#abSave'); await closeWait();
-    assert.equal(catalog.types[0].services[0].id,7);
+    assert.deepEqual(catalog.types[0].services.map(s=>s.id).sort((a,b)=>a-b),[7,8,10]);
+    await click('[data-ab="type"][data-id="2"]');
+    assert.deepEqual(await checked(),[7,8,10]);
+    assert(await page.$eval('[data-all="4"]',el=>el.checked));
+    assert(await page.$eval('[data-all="3"]',el=>!el.checked && !el.indeterminate));
+    assert(await page.$eval('[data-all="5"]',el=>el.indeterminate));
+    await page.setViewport({width:390,height:844});
+    assert(await page.$eval('#abDialog',el=>el.scrollWidth<=el.clientWidth+1));
+    await page.keyboard.press('Escape'); await closeWait();
+    await page.setViewport({width:1280,height:900});
     await click('[data-ab="passes"]');
     await click('[data-ab="issue"]');
     await page.select('#abForm [name=typeId]','2');
@@ -106,6 +131,7 @@ async function main() {
     await page.select('#abForm [name=clientId]','9');
     await click('#abSave'); await closeWait();
     await click('[data-ab="action"][data-id="use"]');
+    await page.select('#abForm [name=serviceId]','7');
     await click('#abSave');
     await page.waitForFunction(()=>document.getElementById('abError').textContent.includes('Повторите'));
     await page.evaluate(()=>{ const f=document.getElementById('abForm'); f.requestSubmit(); f.requestSubmit(); });

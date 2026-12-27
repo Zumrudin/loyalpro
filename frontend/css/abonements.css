@@ -34,3 +34,10 @@
   #abDialog { padding:16px; }
   .ab-detail dl { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 }
+#abDialog [data-filter] { margin-bottom:8px; }
+#abDialog .ab-category > label { display:flex; align-items:center; gap:8px; padding:8px 6px; font-weight:600; overflow-wrap:anywhere; cursor:pointer; }
+.ab-category > label span { margin-left:auto; white-space:nowrap; }
+.ab-category + .ab-category { border-top:1px solid var(--ab-border); }
+.ab-category .ab-service { padding-left:24px; }
+.ab-service:has([data-split][hidden]) { grid-template-columns:minmax(0,1fr); }
+#abDialog .ab-service:has(input:checked) { background:color-mix(in srgb,var(--a) 8%,transparent); border-radius:6px; }
