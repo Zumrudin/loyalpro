@@ -50,6 +50,27 @@ async function runMigrations(client) {
   await client.query(JOURNAL_LOCAL_DDL);
   await client.query(JOURNAL_PREFS_DDL);
   await client.query(JOURNAL_HISTORY_INDEX_DDL);
+  // New deliveries only. No replay or backfill of historical webhook_logs.
+  await client.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS webhook_logs_salon_log_uq ON webhook_logs (salon_id, id);
+    CREATE TABLE IF NOT EXISTS webhook_work (
+      company_id TEXT NOT NULL,
+      salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+      log_id BIGINT NOT NULL,
+      FOREIGN KEY (salon_id, log_id) REFERENCES webhook_logs(salon_id, id) ON DELETE CASCADE,
+      remaining TEXT[] NOT NULL,
+      review TEXT[] NOT NULL DEFAULT '{}',
+      recovery_attempted BOOLEAN NOT NULL DEFAULT FALSE,
+      state TEXT NOT NULL DEFAULT 'running' CHECK (state IN ('running','review','done','failed')),
+      lease_owner UUID NOT NULL,
+      lease_until TIMESTAMPTZ NOT NULL DEFAULT now() + interval '5 minutes',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (salon_id, log_id)
+    );
+    CREATE INDEX IF NOT EXISTS webhook_work_open_idx
+      ON webhook_work (salon_id, state, lease_until, log_id) WHERE state <> 'done';
+  `);
+
   // Unified money/bonus ledger (12.11.2026): additive, written only by services/finance-ops.js.
   await client.query(FINANCE_OPS_DDL);
 

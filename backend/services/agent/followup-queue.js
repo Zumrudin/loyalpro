@@ -157,11 +157,12 @@ async function closeByPhone(salonId, phone, reason, opts = {}) {
       [salonId, phoneVariants(phone), reason || null]);
     for (const row of (r && r.rows) || []) {
       try { chatEvents.emitFollowupStatus(salonId, row.dialog_key, 'cancelled', 0); }
-      catch (e) { log.warn(`followup closeByPhone SSE ${row.dialog_key}: ${e.message}`); }
+      catch (_) { log.warn('followup_close_sse_failed'); }
     }
     return (r && r.rowCount) || 0;
   } catch (e) {
-    log.warn(`followup closeByPhone ${phone}: ${e.message}`);
+    if (opts.strict) throw e;
+    log.warn('followup_close_failed');
     return 0;
   }
 }

@@ -5,7 +5,7 @@
 // клиента с 55 визитами отставал на 81 000 ₽. Теперь ветка `client` зовёт общий
 // upsertClientFromYc (services/client-upsert.js).
 
-jest.mock('./db', () => ({ db: { one: jest.fn(), oneOrNone: jest.fn(), query: jest.fn(), any: jest.fn() }, pool: {} }));
+jest.mock('./db', () => ({ db: { one: jest.fn(), oneOrNone: jest.fn(), query: jest.fn(), any: jest.fn() }, withTransaction: run => run({ query: (...args) => require('./db').db.query(...args) }), pool: {} }));
 jest.mock('./logger', () => ({ createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }) }));
 jest.mock('./services/loyalty', () => ({
   getLoyaltySettings: jest.fn(), processRecordEvent: jest.fn(), processFinancesOperation: jest.fn(),
@@ -43,7 +43,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.oneOrNone.mockResolvedValue(SALON);
   db.one.mockResolvedValue({ id: 1 });      // webhook_logs
-  db.query.mockResolvedValue({ rows: [] });
+  db.query.mockResolvedValue({ rowCount: 1, rows: [] });
   getLoyaltySettings.mockResolvedValue(SETTINGS);
   upsertClientFromYc.mockResolvedValue({ id: 3777 });
   ycGet.mockResolvedValue(CLIENT);
@@ -53,7 +53,7 @@ test('client-вебхук → upsertClientFromYc(salon.id, data, settings) — �
   const res = await post({ resource: 'client', status: 'update', data: CLIENT });
   expect(res.json).toHaveBeenCalledWith({ ok: true });
   expect(upsertClientFromYc).toHaveBeenCalledTimes(1);
-  expect(upsertClientFromYc).toHaveBeenCalledWith(1, CLIENT, SETTINGS);
+  expect(upsertClientFromYc).toHaveBeenCalledWith(1, CLIENT, SETTINGS, expect.objectContaining({ query: expect.any(Function) }));
   const inserts = db.query.mock.calls.filter(c => /INSERT INTO clients/.test(c[0]));
   expect(inserts).toHaveLength(0);
 });
@@ -76,7 +76,7 @@ test('incomplete client event uses the current split name instead of erasing sur
   ycGet.mockResolvedValue(live);
   await post({ resource: 'client', status: 'update', data: { id: CLIENT.id, name: 'Given', surname: '', patronymic: '' } });
   expect(ycGet).toHaveBeenCalledWith(SALON, `/client/${SALON.yclients_company_id}/${CLIENT.id}`);
-  expect(upsertClientFromYc).toHaveBeenCalledWith(SALON.id, live, SETTINGS);
+  expect(upsertClientFromYc).toHaveBeenCalledWith(SALON.id, live, SETTINGS, expect.objectContaining({ query: expect.any(Function) }));
 });
 test('failed current-card read does not save the stale event and marks the webhook failed', async () => {
   ycGet.mockRejectedValueOnce(new Error('synthetic upstream unavailable'));

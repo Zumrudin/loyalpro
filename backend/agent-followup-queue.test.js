@@ -183,6 +183,12 @@ describe('closeByPhone (запись в CRM)', () => {
     } finally { spy.mockRestore(); }
   });
 
+  test('strict webhook caller can distinguish a failed close from no matches', async () => {
+    const db = { query: async () => { throw new Error('test failure'); } };
+    await expect(queue.closeByPhone(1, 'synthetic', 'booked_in_crm', { db, strict: true }))
+      .rejects.toThrow('test failure');
+  });
+
   test('без номера или салона — 0 и без запроса; сбой БД — 0', async () => {
     const db = { query: async () => { throw new Error('boom'); } };
     expect(await queue.closeByPhone(1, '', 'x', { db })).toBe(0);

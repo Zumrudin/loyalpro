@@ -19,13 +19,19 @@ async function simulate(stop) {
   stub('./db', { db: {
     oneOrNone: async () => ({ id: 1, yclients_webhook_secret: secret }),
     one: async (sql, args) => {
-      if (!/INSERT INTO webhook_logs/.test(sql) || args[0] !== 1) throw Error();
+      if (!/INSERT INTO webhook_logs/.test(sql) || !/INSERT INTO webhook_work/.test(sql) || args[0] !== 1) throw Error();
       mark('received');
       return { id: 7 };
     },
     query: async (sql, args) => {
-      if (!/UPDATE webhook_logs/.test(sql) || args.at(-2) !== 7 || args.at(-1) !== 1) throw Error();
-      mark(/processed=TRUE/.test(sql) ? 'processed' : 'failed');
+      if (/UPDATE webhook_logs/.test(sql)) {
+        if (args[2] !== 7 || args[3] !== 1) throw Error();
+        mark(/processed=TRUE/.test(sql) ? 'processed' : 'review:' + args[7].join(','));
+      } else {
+        if (!/UPDATE webhook_work/.test(sql) || args[0] !== 1 || args[1] !== 7) throw Error();
+        mark('next:' + args[3][0]);
+      }
+      return { rowCount: 1 };
     },
   } });
   stub('./services/loyalty', {
@@ -69,11 +75,11 @@ if (typeof jest === 'undefined' && require.main === module) {
 } else {
   test.each([
     ['after-ack', 77, ['received', 'ack']],
-    ['between-record', 77, ['received', 'ack', 'record']],
-    ['between-finance', 77, ['received', 'ack', 'finance']],
-    ['complete-finance', 0, ['received', 'ack', 'finance', 'balance', 'processed']],
-    ['complete', 0, ['received', 'ack', 'record', 'notifications', 'care', 'reminders', 'attribution', 'processed']],
-    ['notification-error', 0, ['received', 'ack', 'record', 'care', 'reminders', 'attribution', 'processed']],
+    ['between-record', 77, ['received', 'ack', 'record', 'next:notifications']],
+    ['between-finance', 77, ['received', 'ack', 'finance', 'next:loyalty']],
+    ['complete-finance', 0, ['received', 'ack', 'finance', 'next:loyalty', 'balance', 'processed']],
+    ['complete', 0, ['received', 'ack', 'record', 'next:notifications', 'notifications', 'next:care', 'care', 'next:reminders', 'reminders', 'next:attribution', 'attribution', 'processed']],
+    ['notification-error', 0, ['received', 'ack', 'record', 'next:notifications', 'next:care', 'care', 'next:reminders', 'reminders', 'next:attribution', 'attribution', 'review:notifications']],
   ])('T15 current webhook checkpoints — %s', (stop, status, steps) => {
     const child = spawnSync(process.execPath, [__filename, stop], {
       env: { NODE_ENV: 'test', TZ: 'Europe/Moscow' }, encoding: 'utf8', timeout: 4000,

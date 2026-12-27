@@ -904,7 +904,7 @@ test('сбой одного правила не мешает остальным 
     if (/INSERT INTO notification_jobs/.test(sql) && first) { first = false; throw new Error('db down'); }
     return { rowCount: 1, rows: [] };
   });
-  await expect(enroll.handleRecordEvent(salon, payload(), NOW)).resolves.toBeUndefined();
+  await expect(enroll.handleRecordEvent(salon, payload(), NOW)).resolves.toEqual({ reviewRequired: true });
   expect(db.query.mock.calls.filter(([sql]) => /INSERT INTO notification_jobs/.test(sql))).toHaveLength(2);
 });
 

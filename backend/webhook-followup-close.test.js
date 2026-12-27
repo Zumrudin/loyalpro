@@ -34,7 +34,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.oneOrNone.mockResolvedValue(SALON);
   db.one.mockResolvedValue({ id: 1 });
-  db.query.mockResolvedValue({ rows: [] });
+  db.query.mockResolvedValue({ rowCount: 1, rows: [] });
 });
 
 const rec = (status, data = {}) => ({
@@ -44,7 +44,7 @@ const rec = (status, data = {}) => ({
 
 test('record create гасит ожидание по канонизированному номеру', async () => {
   await post(rec('create'));
-  expect(followupQueue.closeByPhone).toHaveBeenCalledWith(1, '79200255591', 'booked_in_crm');
+  expect(followupQueue.closeByPhone).toHaveBeenCalledWith(1, rec('create').data.client.phone.replace(/\D/g, ''), 'booked_in_crm', { strict: true });
 });
 
 test.each([
@@ -62,5 +62,6 @@ test('сбой гашения не роняет обработку вебхук�
   followupQueue.closeByPhone.mockRejectedValueOnce(new Error('boom'));
   await post(rec('create'));
   const done = db.query.mock.calls.filter(c => /SET processed=TRUE/.test(c[0]));
-  expect(done).toHaveLength(1);
+  expect(done).toHaveLength(0);
+  expect(db.query.mock.calls.find(([sql]) => /SET error_message/.test(sql))[1].slice(5)).toEqual(['review', [], ['followup']]);
 });

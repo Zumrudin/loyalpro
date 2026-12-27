@@ -39,10 +39,11 @@ function clientFieldsFromYc(yc, levels) {
  * или null, если у объекта нет id. Уровень пишется COALESCE — без настроенных
  * уровней существующий не затирается.
  */
-async function upsertClientFromYc(salonId, yc, settings) {
+async function upsertClientFromYc(salonId, yc, settings, conn = null) {
   if (!yc || yc.id == null) return null;
   const f = clientFieldsFromYc(yc, settings?.levels);
-  return db.one(
+  const one = conn ? async (sql, args) => (await conn.query(sql, args)).rows[0] : db.one;
+  return one(
     `INSERT INTO clients
        (salon_id, yclients_client_id, name, phone, email, birthday,
         total_spent, visits_count, loyalty_level, yclients_data, synced_at)
