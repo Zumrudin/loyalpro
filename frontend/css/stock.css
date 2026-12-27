@@ -1122,3 +1122,57 @@ html:not([data-skin="ivory"]) #mainNav .stock-nav-group.open > .nav-grp-b {
   }
   body.stock-printing .stock-price-label:last-child { break-after: auto; }
 }
+
+/* Receipt editor uses the active LoyalPro theme. */
+#stockDocModal.stock-receipt-modal { width: min(1240px, 96vw); padding: 24px 30px; border-radius: 10px; }
+.stock-receipt h3 { margin: 8px 0 24px; }
+.stock-receipt-field { display: grid; grid-template-columns: 170px minmax(0, 1fr); align-items: center; gap: 24px; margin: 14px 0; }
+#stockDocModal .stock-receipt-field > label, .stock-receipt-field > span { margin: 0; text-align: right; font-weight: 600; }
+.stock-receipt-field > div { min-width: 0; }
+#stockDocModal.stock-receipt-modal input:not([type="checkbox"]), #stockDocModal.stock-receipt-modal select, #stockDocModal.stock-receipt-modal textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 3px; background: var(--card); color: var(--t1); font: inherit; }
+#stockDocModal.stock-receipt-modal input:disabled, #stockDocModal.stock-receipt-modal select:disabled { background: var(--bg); color: var(--t3); }
+.stock-receipt-date { padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px dashed var(--bd); }
+.stock-receipt-date > div { display: grid; grid-template-columns: minmax(0, 3fr) repeat(2, minmax(0, 1fr)); gap: 20px; }
+.stock-receipt-table { margin-top: 26px; padding-top: 24px; border-top: 1px dashed var(--bd); }
+.stock-receipt-line { display: grid; grid-template-columns: 25px minmax(150px, 2.8fr) minmax(95px, 1.1fr) minmax(125px, 1.3fr) minmax(70px, .7fr) minmax(95px, 1.1fr) 38px; gap: 12px; align-items: start; margin-bottom: 12px; }
+.stock-receipt-head { font-size: 13px; font-weight: 700; align-items: center; margin-bottom: 16px; }
+#stockDocModal .stock-receipt-line label { display: block; margin: 0; }
+.stock-receipt-line label > span { display: none; }
+.stock-receipt-number { padding-top: 11px; color: var(--t3); }
+.stock-receipt-good { display: flex; position: relative; min-width: 0; }
+.stock-receipt-good > input { flex: 1; }
+#stockDocModal .stock-receipt-good > button { padding: 8px; border-radius: 0 3px 3px 0; }
+.stock-receipt-quantity { display: grid; grid-template-columns: minmax(0, 1fr) 62px; }
+.stock-receipt-suggestions:empty { display: none; }
+.stock-receipt-good .stock-receipt-suggestions { position: absolute; top: 100%; left: 0; min-width: 100%; width: min(400px, 75vw); z-index: 3; }
+.stock-receipt-suggestions { max-height: 220px; overflow: auto; border: 1px solid var(--bd); background: var(--card); }
+#stockDocModal .stock-receipt-suggestions button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; overflow-wrap: anywhere; }
+#stockDocModal .stock-receipt-suggestions button:hover, #stockDocModal .stock-receipt-suggestions button:focus-visible { background: var(--as); }
+#stockDocModal .stock-receipt-remove { color: var(--danger); border-color: var(--danger); padding: 9px 6px; border-radius: 3px; }
+.stock-receipt-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; padding: 6px 0 24px; border-bottom: 1px dashed var(--bd); }
+#stockDocModal .stock-receipt-actions button { color: var(--a); border-color: var(--a); border-radius: 3px; }
+#stockDocModal .stock-receipt-actions .stock-receipt-primary, #stockDocModal.stock-receipt-modal #stockDocSave { background: var(--a); color: var(--sb); border-color: var(--a); }
+html[data-skin="ivory"] #stockDocModal .stock-receipt-actions .stock-receipt-primary, html[data-skin="ivory"] #stockDocModal.stock-receipt-modal #stockDocSave { color: var(--card); }
+.stock-receipt-total { text-align: right; font-size: 20px; font-weight: 700; margin: 24px 40px; }
+#stockDocModal .stock-receipt-field .stock-receipt-paid { display: flex; flex-direction: row; align-items: center; gap: 10px; text-align: left; font-weight: 400; }
+#stockDocModal .stock-receipt-paid input { width: 18px; height: 18px; margin: 0; }
+#stockDocModal.stock-receipt-modal #stockDocSave { width: 100%; padding: 12px; margin-top: 20px; border-radius: 3px; }
+#stockReceiptImportResult { overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
+#stockReceiptPickerList { max-height: 45vh; overflow-y: auto; }
+#stockDocModal #stockReceiptPickerList label { display: flex; flex-direction: row; gap: 10px; align-items: center; }
+#stockDocModal #stockReceiptPickerList input { width: 18px; height: 18px; flex-shrink: 0; }
+@media (max-width: 700px) {
+  #stockDocModal.stock-receipt-modal { width: 96vw; padding: 16px; }
+  .stock-receipt-field { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  #stockDocModal .stock-receipt-field > label, .stock-receipt-field > span { text-align: left; }
+  .stock-receipt-date > div { grid-template-columns: minmax(0, 1.7fr) repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .stock-receipt-line { position: relative; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 14px; border: 1px solid var(--bd); border-radius: 6px; }
+  .stock-receipt-head { display: none; }
+  .stock-receipt-number { position: absolute; top: 14px; left: 10px; padding: 0; font-size: 12px; }
+  .stock-receipt-good { grid-column: 1 / -1; margin-left: 14px; }
+  .stock-receipt-line label > span { display: block; font-size: 12px; margin-bottom: 5px; }
+  .stock-receipt-quantity { align-items: end; grid-template-columns: minmax(0, 1fr) 60px; }
+  .stock-receipt-remove { grid-column: 2; justify-self: end; }
+  .stock-receipt-actions { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .stock-receipt-total { margin-right: 0; }
+}

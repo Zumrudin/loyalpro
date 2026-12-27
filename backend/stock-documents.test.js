@@ -1,6 +1,6 @@
 'use strict';
 jest.mock('./services/stock/store');
-jest.mock('./services/finance-ops', () => ({ cancelByStockDocument: jest.fn(), recordStockPurchase: jest.fn() }));
+jest.mock('./services/finance-ops', () => ({ recordStockPurchase: jest.fn(), cancelByStockDocument: jest.fn() }));
 jest.mock('./services/stock/ledger', () => ({ postDocument: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycGet: jest.fn() }));
 jest.mock('./db', () => ({ pool: { connect: jest.fn() }, db: { oneOrNone: jest.fn() } }));
@@ -15,6 +15,7 @@ const query = jest.fn(), release = jest.fn();
 const body = () => ({ kind: 'receipt', storageId: 1, docDate: now, lines: [{ goodRowId: 10, qty: 2, unitType: 1, costPerUnit: 1.23 }] });
 beforeEach(() => {
   jest.resetAllMocks();
+  store.listDocumentPayments.mockResolvedValue([]);
   query.mockImplementation(async sql => ({ rows: /FROM finance_refunds/.test(sql) ? [] : [{ now }] }));
   pool.connect.mockResolvedValue({ query, release });
   store.listStorages.mockResolvedValue([{ id: 1, is_active: true, for_service: true, for_sale: false }, { id: 2, is_active: false }]);
@@ -118,7 +119,7 @@ test.each([-1, null, '', 'NaN'])('invalid count %s cannot silently become zero',
 test('supplier must belong to the same salon', async () => {
   store.listSuppliers.mockResolvedValue([]);
   await expect(docs.create(1, 9, { ...body(), supplierId: 55 })).rejects.toMatchObject({ status: 400 });
-  expect(store.listSuppliers).toHaveBeenCalledWith(1);
+  expect(store.supplierById).toHaveBeenCalledWith(1, 55, expect.any(Function));
 });
 test('external errors are sanitized and no opening is written', async () => {
   ycGet.mockRejectedValue(new Error('upstream-private-error'));
@@ -160,14 +161,15 @@ describe('HTTP routes', () => {
   });
   afterAll(() => new Promise(resolve => server.close(resolve)));
   const request = async (path, role = 'admin', method = 'GET', body) => {
-    const headers = { 'Content-Type': 'application/json' };
+    const multipart = body instanceof FormData;
+    const headers = multipart ? {} : { 'Content-Type': 'application/json' };
     if (role) {
       const token = jwt.sign({ salonId: 1, userId: 9, role }, require('./config').JWT_SECRET);
       headers.Authorization = `Bearer ${token}`;
       require('./db').db.oneOrNone.mockImplementation(async (sql, args) =>
         sql.includes('FROM sessions') && args[0] === token ? { userId: 9, salonId: 1, role } : null);
     }
-    const r = await fetch(base + path, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const r = await fetch(base + path, { method, headers, ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() };
   };
   test('auth and owner-only reset enforced', async () => {
@@ -187,6 +189,28 @@ describe('HTTP routes', () => {
   });
   test('validation errors preserve status and details', async () => {
     expect(await request('/documents', 'admin', 'POST', {})).toMatchObject({ status: 400, body: { code: 'validation', errors: expect.any(Array) } });
+  });
+  test('PUT preserves authentication and returns persisted receipt', async () => {
+    store.documentById.mockResolvedValue({ id: 30, kind: 'receipt', origin: 'loyalpro', status: 'posted', updated_at: now });
+    const input = { ...body(), updatedAt: now.toISOString(), isPaid: true };
+    expect((await request('/documents/30', null, 'PUT', input)).status).toBe(401);
+    expect((await request('/documents/30', 'specialist', 'PUT', input)).status).toBe(403);
+    expect((await request('/documents/30', 'admin', 'PUT', input)).status).toBe(200);
+  });
+  test('multipart import uses salon catalog and never writes', async () => {
+    store.listGoods.mockResolvedValue([{ id:10,article:'A01',title:'Synthetic',stock_active:true,unit_equals:1 }]);
+    const form = new FormData(); form.append('file', new Blob(['Артикул;Цена;Количество\nA01;2;3']), 'receipt.csv');
+    const result = await request('/documents/import-lines', 'admin', 'POST', form);
+    expect(result).toMatchObject({status:200,body:{lines:[{goodRowId:10,qty:3}],unmatched:[]}});
+    expect(store.listGoods).toHaveBeenCalledWith(1,{},expect.any(Function));
+    expect(store.insertDocument).not.toHaveBeenCalled(); expect(pool.connect).not.toHaveBeenCalled();
+  });
+  test('import rejects missing, oversized file and unauthorized user', async () => {
+    expect((await request('/documents/import-lines', 'admin', 'POST', {})).status).toBe(400);
+    const form = new FormData(); form.append('file', new Blob([Buffer.alloc(2*1024*1024+1)]), 'receipt.csv');
+    expect((await request('/documents/import-lines', 'admin', 'POST', form)).status).toBe(400);
+    expect((await request('/documents/import-lines', 'specialist', 'POST', {})).status).toBe(403);
+    expect(store.insertDocument).not.toHaveBeenCalled();
   });
   test('unexpected errors map to unavailable', async () => {
     store.listGoods.mockRejectedValue(new Error('test-error'));
@@ -213,11 +237,66 @@ test('sale cancellation cancels finance operations in the movement transaction',
   expect(query.mock.calls.at(-1)[0]).toBe('COMMIT');
 });
 
+const receipt = () => ({ id: 30, kind: 'receipt', origin: 'loyalpro', status: 'posted', updated_at: now });
+const editBody = () => ({ ...body(), updatedAt: now.toISOString(), isPaid: true });
+test('paid receipt validates tenant references inside transaction', async () => {
+  store.supplierById.mockResolvedValue({ id: 4, is_active: true });
+  await docs.create(7, 9, { ...body(), supplierId: 4, isPaid: true });
+  const tx = store.insertDocument.mock.calls[0][0];
+  expect(store.listStorages).toHaveBeenCalledWith(7, tx);
+  expect(store.listGoods).toHaveBeenCalledWith(7, {}, tx);
+  expect(store.supplierById).toHaveBeenCalledWith(7, 4, tx);
+  expect(store.insertDocument.mock.calls[0][2].isPaid).toBe(true);
+  expect(query.mock.invocationCallOrder[0]).toBeLessThan(store.listGoods.mock.invocationCallOrder[0]);
+});
+test.each([{isPaid:'yes'}, {kind:'writeoff',isPaid:true}])('reject invalid paid flag %j', async patch => {
+  await expect(docs.create(1,9,{...body(),...patch})).rejects.toMatchObject({status:400});
+});
+test('update replaces movements atomically, returns persisted detail, warns negative balance', async () => {
+  store.documentById.mockResolvedValue(receipt());
+  query.mockImplementation(async sql => ({ rows: sql.startsWith('SELECT good_row_id') ? [{good_row_id:10,storage_id:1}] : [] }));
+  store.balances.mockResolvedValue([{good_row_id:10,storage_id:1,qty_base:-2}]);
+  store.listMovementsByDocument.mockResolvedValue([{good_row_id:10,qty:3,deleted_at:null},{good_row_id:10,qty:2,deleted_at:now}]);
+  const result = await docs.update(1,9,30,editBody());
+  expect(result.lines).toHaveLength(1); expect(result.warnings).toHaveLength(1);
+  expect(store.softDeleteDocumentMovements).toHaveBeenCalledWith(expect.any(Function),1,30);
+  expect(store.updateDocumentHeader).toHaveBeenCalledWith(expect.any(Function),1,30,expect.objectContaining({isPaid:true,totalCost:2.46}));
+  expect(ledger.postDocument).toHaveBeenCalledTimes(1);
+  expect(query).toHaveBeenCalledWith('COMMIT');
+});
+test.each([
+  [{origin:'yclients'},'mirror'],[{status:'cancelled'},'not_posted'],[{kind:'sale'},'kind'],
+  [{updated_at:new Date('2026-11-14T12:00:00Z')},'stale']
+])('update conflict %j', async (patch,code) => {
+  store.documentById.mockResolvedValue({...receipt(),...patch});
+  await expect(docs.update(1,9,30,editBody())).rejects.toMatchObject({status:409,code});
+  expect(store.softDeleteDocumentMovements).not.toHaveBeenCalled();
+});
+test.each([{storageId:99},{supplierId:99},{lines:[{goodRowId:99,qty:1,unitType:1}]}])('both writes reject foreign references %j',async patch=>{
+  store.documentById.mockResolvedValue(receipt());
+  for(const action of [()=>docs.create(1,9,{...body(),...patch}),()=>docs.update(1,9,30,{...editBody(),...patch})])
+    await expect(action()).rejects.toMatchObject({status:400});
+  expect(store.insertDocument).not.toHaveBeenCalled(); expect(store.softDeleteDocumentMovements).not.toHaveBeenCalled();
+});
+test('update rollback and no cache invalidation when ledger fails',async()=>{
+  store.documentById.mockResolvedValue(receipt());
+  ledger.postDocument.mockRejectedValue(new Error('test'));
+  await expect(docs.update(1,9,30,editBody())).rejects.toThrow('test');
+  expect(query).toHaveBeenCalledWith('ROLLBACK');expect(store.invalidateBalances).not.toHaveBeenCalled();
+});
+test('detail includes supplier and only current receipt lines',async()=>{
+  store.documentById.mockResolvedValue({...receipt(),supplier_id:4,is_paid:true,paid_at:now});
+  store.supplierById.mockResolvedValue({title:'Synthetic supplier'});
+  store.listMovementsByDocument.mockResolvedValue([{qty:2},{qty:1,deleted_at:now}]);
+  expect(await docs.detail(1,30)).toMatchObject({supplier_title:'Synthetic supplier',is_paid:true,paid_at:now,lines:[{qty:2}]});
+});
+
 test('paid receipt validates tenant account, rolls both ledgers back on failure, and replays by key', async () => {
-  const request = { ...body(), paid: true, accountId: 7, requestId: '00000000-0000-4000-8000-000000000001' };
+  const request = { ...body(), isPaid: true, accountId: 7, requestId: '00000000-0000-4000-8000-000000000001' };
   const ops = require('./services/finance-ops');
   await expect(docs.create(1, 9, request)).rejects.toMatchObject({ status: 400 });
-  expect(store.insertDocument).not.toHaveBeenCalled();
+  expect(query).toHaveBeenCalledWith('ROLLBACK');
+  expect(ops.recordStockPurchase).not.toHaveBeenCalled();
   query.mockImplementation(async sql => ({ rows: sql.includes('journal_reference_cache')
     ? [{ payload: [{ id: 7, title: 'Касса', type_slug: 'cash' }] }] : [] }));
   ops.recordStockPurchase.mockRejectedValueOnce(new Error('finance failed'));
@@ -233,7 +312,10 @@ test('paid receipt validates tenant account, rolls both ledgers back on failure,
 });
 test('receipt payment cancellation preserves the posted inventory movements', async () => {
   store.documentById.mockResolvedValue({ id: 30, kind: 'receipt', origin: 'loyalpro', status: 'posted' });
-  await docs.cancelReceiptPayment(1,30);
+  store.listDocumentPayments.mockResolvedValue([{ id: 8, status: 'posted' }]);
+  await expect(docs.cancelReceiptPayment(1,30,7)).rejects.toMatchObject({ status: 404 });
+  expect(require('./services/finance-ops').cancelByStockDocument).not.toHaveBeenCalled();
+  await docs.cancelReceiptPayment(1,30,8);
   expect(require('./services/finance-ops').cancelByStockDocument).toHaveBeenCalledWith(expect.any(Function),1,30);
   expect(store.softDeleteDocumentMovements).not.toHaveBeenCalled();
   expect(store.cancelDocument).not.toHaveBeenCalled();

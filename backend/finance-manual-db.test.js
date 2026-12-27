@@ -19,7 +19,7 @@ jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(a
 jest.mock('./services/bonus-ledger', () => ({ recompute: jest.fn() }));
 jest.mock('./logger', () => ({ createLogger: () => ({ warn() {}, error() {}, info() {} }) }));
 const { FINANCE_OPS_DDL, FINANCE_MANUAL_DDL, FINANCE_EXTERNAL_DDL, FINANCE_CASHBOX_DDL,
-  FINANCE_REFUND_DDL, STOCK_DDL, APPOINTMENT_GOODS_DDL } = require('./migrations');
+  FINANCE_REFUND_DDL, STOCK_DDL, STOCK_RECEIPT_DDL, APPOINTMENT_GOODS_DDL } = require('./migrations');
 const manual = require('./services/finance-manual');
 const directory = require('./services/finance-directory');
 const { randomUUID } = require('crypto');
@@ -50,6 +50,7 @@ suite('manual finance: isolated PostgreSQL constraints and atomicity', () => {
     await mockPool.query(`CREATE TABLE yclients_goods_catalog(id BIGINT PRIMARY KEY,salon_id INTEGER,title TEXT,
       loyalty_certificate_type_id INTEGER,loyalty_abonement_type_id INTEGER)`);
     await mockPool.query(STOCK_DDL.join(';\n'));
+    await mockPool.query(STOCK_RECEIPT_DDL);
     await mockPool.query(APPOINTMENT_GOODS_DDL.join(';\n'));
     await mockPool.query(FINANCE_REFUND_DDL);
     await mockPool.query(FINANCE_REFUND_DDL);

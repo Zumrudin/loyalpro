@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('crypto');
-const financeManual = require('../finance-manual');
+const { accounts } = require('../finance-manual');
 const { pool } = require('../../db');
 const store = require('./store');
 const ledger = require('./ledger');
@@ -35,66 +35,115 @@ async function document(salonId, id, q, inventory = false) {
   if (!d || (inventory && d.kind !== 'inventory')) m.fail('Документ не найден.', 404, 'not_found');
   return d;
 }
-async function detail(salonId, id, inventory = false) {
-  const d = await document(salonId, id, undefined, inventory);
+async function detail(salonId, id, inventory = false, q) {
+  const d = await document(salonId, id, q, inventory);
   let sale = {};
   if (d.kind === 'sale') sale = { payments: await store.listDocumentPayments(salonId, id),
     ...(await store.salePaymentSummary(null, salonId, id, d.total_cost, d.status)) };
-  if (d.kind === 'receipt') sale.payments = await store.listDocumentPayments(salonId, id);
-  return { ...d, ...sale, lines: await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id)) };
+  if (d.kind === 'receipt') sale.payments = await store.listDocumentPayments(salonId, id, q);
+  const supplier = d.supplier_id == null ? null : await store.supplierById(salonId, d.supplier_id, q);
+  const lines = await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id, q));
+  return { ...d, ...sale, supplier_title: supplier?.title || null,
+    lines: d.kind === 'receipt' ? lines.filter(l => !l.deleted_at || (d.status === 'cancelled' && d.cancelled_at && new Date(l.deleted_at).getTime() === new Date(d.cancelled_at).getTime())) : lines };
 }
 async function activeStorage(salonId, id) {
   const s = await store.storageById(salonId, checkId(id));
   if (!s || !s.is_active) validation(['Склад не найден или неактивен.']);
   return s;
 }
-async function create(salonId, userId, body) {
-  const b = body || {};
-  const [storages, goods] = await Promise.all([store.listStorages(salonId), store.listGoods(salonId)]);
+async function validatedInput(salonId, userId, b, q) {
+  const storages = await store.listStorages(salonId, q);
+  const goods = await store.listGoods(salonId, {}, q);
   const result = m.validateDocument({ ...b, lines: Array.isArray(b.lines) ? b.lines.map(l => l || {}) : b.lines }, {
     storages: storages.filter(s => s.is_active).map(s => ({ id: s.id, forService: s.for_service, forSale: s.for_sale })),
     goods: new Map(goods.map(g => [Number(g.id), { stockActive: g.stock_active, unitEquals: g.unit_equals }])) });
   if (!['receipt', 'writeoff', 'move'].includes(b.kind)) result.errors.push('Вид документа: приход, списание или перемещение.');
   if (!validId(b.storageId) || (b.kind === 'move' && !validId(b.toStorageId))) result.errors.push('Некорректный id склада.');
+  if (b.isPaid !== undefined && typeof b.isPaid !== 'boolean') result.errors.push('isPaid: true или false.');
+  if (b.isPaid === true && b.kind !== 'receipt') result.errors.push('Отметка оплаты доступна только для прихода.');
   if (b.supplierId != null) {
-    if (!validId(b.supplierId) || !(await store.listSuppliers(salonId)).some(s => Number(s.id) === Number(b.supplierId))) result.errors.push('Поставщик не найден.');
+    const supplier = validId(b.supplierId) ? await store.supplierById(salonId, Number(b.supplierId), q) : null;
+    if (!supplier || !supplier.is_active) result.errors.push('Поставщик не найден.');
   }
-  if (b.paid != null && typeof b.paid !== 'boolean') result.errors.push('Некорректный признак оплаты.');
-  if (b.paid && (b.kind !== 'receipt' || !validId(b.accountId) || !(result.normalized.totalCost > 0)))
-    result.errors.push('Для оплаты прихода выберите кассу и укажите положительную стоимость.');
-  if (b.paid && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(b.requestId || ''))
-    result.errors.push('Для оплаты требуется идентификатор сохранения.');
+  if (b.isPaid && !(result.normalized.totalCost > 0)) result.errors.push('Сумма оплаты должна быть положительной.');
   if (result.errors.length) validation(result.errors);
   const { lines, ...normalized } = result.normalized;
+  return { lines, warnings: result.warnings, input: { ...normalized,
+    supplierId: b.supplierId == null ? null : Number(b.supplierId), isPaid: b.isPaid === true,
+    origin: 'loyalpro', status: 'posted', createdBy: userId } };
+}
+async function purchaseAccount(q, salonId, accountId) {
+  if (accountId == null) return { id: null, title: 'Касса филиала', method: 'other' };
+  const account = (await accounts(salonId, q)).find(a => a.id === Number(accountId));
+  if (!account) validation(['Касса недоступна в этом филиале.']);
+  return account;
+}
+async function create(salonId, userId, body) {
   return transaction(salonId, async q => {
-    const input = { ...normalized, supplierId: b.supplierId == null ? null : Number(b.supplierId), origin: 'loyalpro', status: 'posted', createdBy: userId };
-    let account;
-    if (b.paid) {
-      input.requestId = b.requestId.toLowerCase();
-      input.requestHash = crypto.createHash('sha256').update(JSON.stringify([input, lines, Number(b.accountId)])).digest('hex');
+    const { input, lines, warnings } = await validatedInput(salonId, userId, body || {}, q);
+    if (input.isPaid && body.requestId != null) {
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.requestId)) validation(['Некорректный ключ сохранения.']);
+      input.requestId = body.requestId.toLowerCase();
+      input.requestHash = crypto.createHash('sha256').update(JSON.stringify([input, lines, body.accountId ?? null])).digest('hex');
       await q('SELECT pg_advisory_xact_lock($1, hashtext($2))', [salonId, input.requestId]);
       const prior = await store.documentByRequestId(salonId, input.requestId, q);
       if (prior) {
         if (prior.request_hash !== input.requestHash) m.fail('Ключ сохранения уже использован.', 409, 'idempotency_conflict');
-        return { ...prior, lines, warnings: result.warnings };
+        return { ...prior, lines, warnings };
       }
-      account = (await financeManual.accounts(salonId, q)).find(a => a.id === Number(b.accountId));
-      if (!account) validation(['Касса недоступна в этом филиале.']);
     }
     const d = await store.insertDocument(q, salonId, input);
     await ledger.postDocument(q, salonId, { ...input, ...d }, lines);
-    if (account) await finOps.recordStockPurchase(q, salonId, d, account, userId);
-    return { ...d, lines, warnings: result.warnings };
+    if (input.isPaid) await finOps.recordStockPurchase(q, salonId, d, await purchaseAccount(q,salonId,body.accountId), userId);
+    return { ...d, lines, warnings };
   });
 }
-async function cancelReceiptPayment(salonId, id) {
-  await transaction(salonId, async q => {
+async function update(salonId, userId, id, body) {
+  const b = body || {};
+  return transaction(salonId, async q => {
     const d = await document(salonId, id, q);
-    if (d.kind !== 'receipt' || d.origin !== 'loyalpro' || d.status !== 'posted')
-      m.fail('Отмена оплаты недоступна.', 409, 'kind');
-    await finOps.cancelByStockDocument(q, salonId, d.id);
+    if (d.origin !== 'loyalpro') m.fail('Зеркальный документ нельзя изменить.', 409, 'mirror');
+    if (d.status !== 'posted') m.fail('Документ не проведён или отменён.', 409, 'not_posted');
+    if (d.kind !== 'receipt' || (b.kind !== undefined && b.kind !== 'receipt')) m.fail('Можно изменить только приход.', 409, 'kind');
+    if (typeof b.updatedAt !== 'string' || !Number.isFinite(Date.parse(b.updatedAt))) validation(['Укажите updatedAt документа.']);
+    if (new Date(d.updated_at).getTime() !== Date.parse(b.updatedAt)) m.fail('Документ уже изменён. Обновите форму.', 409, 'stale');
+    const { input, lines, warnings } = await validatedInput(salonId, userId, { ...b, kind: 'receipt' }, q);
+    const payments = await store.listDocumentPayments(salonId, id, q);
+    const active = payments.find(p => p.status === 'confirmed');
+    if (!input.isPaid && active) await finOps.cancelByStockDocument(q, salonId, id);
+    if (input.isPaid && active && (Number(input.totalCost) !== -Number(active.amount) ||
+        (b.accountId != null && Number(b.accountId) !== Number(active.account_id)))) {
+      validation(['Сначала снимите отметку оплаты и сохраните документ. Затем измените сумму или кассу.']);
+    }
+    if (input.isPaid && !active) {
+      await finOps.recordStockPurchase(q, salonId, { id, doc_date: new Date(), total_cost: input.totalCost, comment: input.comment },
+        await purchaseAccount(q,salonId,b.accountId), userId);
+    }
+    const oldLines = await q('SELECT good_row_id, storage_id FROM stock_movements WHERE salon_id = $1 AND document_id = $2 AND deleted_at IS NULL', [salonId, Number(id)]);
+    await store.softDeleteDocumentMovements(q, salonId, Number(id));
+    await store.updateDocumentHeader(q, salonId, Number(id), input);
+    await ledger.postDocument(q, salonId, { ...input, id: Number(id) }, lines);
+    const affected = new Set([...oldLines.rows.map(l => `${l.good_row_id}:${l.storage_id}`), ...lines.map(l => `${l.goodRowId}:${input.storageId}`)]);
+    const balances = await store.balances(salonId, {}, q);
+    if (balances.some(r => affected.has(`${r.good_row_id}:${r.storage_id}`) && Number(r.qty_base) < 0)) warnings.push('После правки остаток товара отрицательный.');
+    return { ...(await detail(salonId, id, false, q)), warnings };
   });
-  return detail(salonId, id);
+}
+async function cancelReceiptPayment(salonId, id, paymentId) {
+  return transaction(salonId, async q => {
+    const d = await document(salonId, id, q);
+    if (d.origin !== 'loyalpro' || d.kind !== 'receipt' || d.status !== 'posted')
+      m.fail('Отмена оплаты недоступна.', 409, 'kind');
+    const payments = await store.listDocumentPayments(salonId, id, q);
+    const payment = payments.find(p => Number(p.id) === checkId(paymentId));
+    if (!payment) m.fail('Оплата не найдена.', 404, 'not_found');
+    if (payment.status === 'cancelled') return { ok: true };
+    await finOps.cancelByStockDocument(q, salonId, d.id);
+    await q(`UPDATE stock_documents SET is_paid=false,paid_at=NULL,
+      updated_at=GREATEST(clock_timestamp(),updated_at+INTERVAL '1 millisecond')
+      WHERE salon_id=$1 AND id=$2`, [salonId, d.id]);
+    return { ok: true };
+  });
 }
 async function cancel(salonId, userId, id, reason) {
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) validation(['Причина: от 1 до 500 символов.']);
@@ -113,7 +162,7 @@ async function cancel(salonId, userId, id, reason) {
     }
     await store.cancelDocument(q, salonId, Number(id), reason.trim());
     await store.softDeleteDocumentMovements(q, salonId, Number(id));
-    if (['sale', 'receipt'].includes(d.kind)) await finOps.cancelByStockDocument(q, salonId, Number(id));
+    if (['sale','receipt'].includes(d.kind)) await finOps.cancelByStockDocument(q, salonId, Number(id));
     if (d.kind === 'sale') {
       await appointmentGoods.syncCodesForDocument(q, salonId, Number(id), 'cancelled');
     }
@@ -203,4 +252,4 @@ async function openingReset(salon, userId, body) {
     return { ...d, lines: [line] };
   });
 }
-module.exports = { transaction, create, cancel, cancelReceiptPayment, inventoryCreate, inventorySetLines, inventoryPost, openingReset, detail, categoryMatches };
+module.exports = { transaction, create, update, cancelReceiptPayment, cancel, inventoryCreate, inventorySetLines, inventoryPost, openingReset, detail, categoryMatches };

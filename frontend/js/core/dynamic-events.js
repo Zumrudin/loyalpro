@@ -884,7 +884,6 @@ UIEvents.register({
   navTo('journal');
   jrOpen(args[0]);
 },
-"stock-receipt-cancel-payment": function (event, args) { stockCancelDocument(args[0], true); },
 "stock-docs-16": function (event, args) {
   stockCancelDocument(args[0]);
 },

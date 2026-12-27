@@ -20,7 +20,7 @@ jest.mock('./db', () => {
   return { pool: mockPool, db: { query, any, oneOrNone: async (...args) => (await any(...args))[0] ?? null } };
 });
 
-const { STOCK_DDL, STOCK_CONSUMABLE_STATE_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
+const { STOCK_DDL, STOCK_RECEIPT_DDL, STOCK_CONSUMABLE_STATE_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
 const consumables = require('./services/stock/consumables');
 const store = require('./services/stock/store');
 const isolated = socket ? describe : describe.skip;
@@ -57,6 +57,7 @@ isolated('visit consumables on PostgreSQL', () => {
         (2,81,'{"staff_id":30,"services":[{"id":20}]}',NULL,NULL,'2026-11-14');
     `);
     await mockPool.query(STOCK_DDL.join(';\n'));
+    await mockPool.query(STOCK_RECEIPT_DDL);
     await mockPool.query(STOCK_CONSUMABLE_MIRROR_DDL);
     await mockPool.query(STOCK_CONSUMABLE_STATE_DDL);
     await mockPool.query(STOCK_CONSUMABLE_STATE_DDL);

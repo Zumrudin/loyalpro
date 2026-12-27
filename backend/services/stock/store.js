@@ -4,7 +4,10 @@ const { db } = require('../../db');
 
 // ── Склады ──
 const STORAGE_COLS = 'id, yclients_storage_id, title, for_service, for_sale, comment, weight, is_active, synced_at';
-const listStorages = (salonId) => db.any(`SELECT ${STORAGE_COLS} FROM stock_storages WHERE salon_id = $1 ORDER BY is_active DESC, weight NULLS LAST, title`, [salonId]);
+async function listStorages(salonId, q) {
+  const sql = `SELECT ${STORAGE_COLS} FROM stock_storages WHERE salon_id = $1 ORDER BY is_active DESC, weight NULLS LAST, title`;
+  return q ? (await q(sql, [salonId])).rows : db.any(sql, [salonId]);
+}
 const storageById = (salonId, id) => db.oneOrNone(`SELECT ${STORAGE_COLS} FROM stock_storages WHERE salon_id = $1 AND id = $2`, [salonId, id]);
 async function upsertStorage(salonId, s) {
   return db.oneOrNone(`
@@ -44,6 +47,10 @@ const updateUnit = (salonId, id, u) => db.oneOrNone(`
 // ── Поставщики ──
 const SUP_COLS = 'id, title, inn, phone, email, contact, comment, is_active';
 const listSuppliers = (salonId) => db.any(`SELECT ${SUP_COLS} FROM stock_suppliers WHERE salon_id = $1 AND is_active ORDER BY lower(title)`, [salonId]);
+async function supplierById(salonId, id, q) {
+  const sql = `SELECT ${SUP_COLS} FROM stock_suppliers WHERE salon_id = $1 AND id = $2`;
+  return q ? (await q(sql, [salonId, id])).rows[0] || null : db.oneOrNone(sql, [salonId, id]);
+}
 const insertSupplier = (salonId, s) => db.oneOrNone(`
   INSERT INTO stock_suppliers (salon_id, title, inn, phone, email, contact, comment) VALUES ($1, $2, $3, $4, $5, $6, $7)
   RETURNING ${SUP_COLS}`, [salonId, s.title, s.inn ?? null, s.phone ?? null, s.email ?? null, s.contact ?? null, s.comment ?? null]);
@@ -80,12 +87,13 @@ const touchCategoriesSynced = (salonId) => db.query(`
 const GOOD_COLS = `id, yclients_good_id, title, unit, service_unit, unit_equals, stock_active, source, local_sale_price, sale_price,
   category_path, local_category, category_title, unit_id, service_unit_id, critical_amount, barcode, article, comment, local_note,
   actual_cost, unit_actual_cost, loyalty_abonement_type_id, loyalty_certificate_type_id`;
-async function listGoods(salonId, { search = '', source = null, active = null } = {}) {
+async function listGoods(salonId, { search = '', source = null, active = null } = {}, q) {
   const params = [salonId]; let where = 'salon_id = $1';
   if (search) { params.push(`%${String(search).replace(/[\\%_]/g, '\\$&')}%`); where += ` AND (title ILIKE $${params.length} OR article ILIKE $${params.length} OR barcode ILIKE $${params.length})`; }
   if (source === 'yclients' || source === 'loyalpro') { params.push(source); where += ` AND source = $${params.length}`; }
   if (active === true || active === false) { params.push(active); where += ` AND stock_active = $${params.length}`; }
-  return db.any(`SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE ${where} ORDER BY title LIMIT 2000`, params);
+  const sql = `SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE ${where} ORDER BY title${q ? '' : ' LIMIT 2000'}`;
+  return q ? (await q(sql, params)).rows : db.any(sql, params);
 }
 const goodById = (salonId, id) => db.oneOrNone(`SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE salon_id = $1 AND id = $2`, [salonId, id]);
 const setGoodActiveByYcId = (salonId, ycGoodId, active) => db.query(
@@ -210,16 +218,29 @@ async function insertMovement(q, salonId, row) {
   return result.rows[0];
 }
 async function insertDocument(q, salonId, d) {
+  // Оплата прихода — только отметка; продажи используют отдельные финансовые операции.
+  const isPaid = d.kind === 'receipt' && d.isPaid === true;
   const result = await q(`INSERT INTO stock_documents
     (salon_id, kind, origin, status, storage_id, to_storage_id, supplier_id, client_id, yclients_client_id,
-     record_id, master_staff_yc_id, doc_date, comment, total_cost, created_by, posted_at, request_id, request_hash)
+     record_id, master_staff_yc_id, doc_date, comment, total_cost, created_by, posted_at, request_id, request_hash, is_paid, paid_at)
     VALUES ($1, $2, 'loyalpro', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-      COALESCE($15::timestamptz, CASE WHEN $3 = 'posted' THEN NOW() END), $16::uuid, $17) RETURNING *`,
+      COALESCE($15::timestamptz, CASE WHEN $3 = 'posted' THEN NOW() END), $16::uuid, $17,
+      $18, CASE WHEN $18 THEN COALESCE($19::timestamptz, NOW()) END) RETURNING *`,
   [salonId, d.kind, d.status, d.storageId ?? null, d.toStorageId ?? null, d.supplierId ?? null,
     d.clientId ?? null, d.ycClientId ?? null, d.recordId ?? null, d.masterStaffYcId ?? null,
     d.docDate, d.comment ?? null, d.totalCost ?? null, d.createdBy ?? null,
-    d.postedAt ?? null, d.requestId ?? null, d.requestHash ?? null]);
+    d.postedAt ?? null, d.requestId ?? null, d.requestHash ?? null, isPaid, isPaid ? d.paidAt ?? null : null]);
   return result.rows[0];
+}
+async function updateDocumentHeader(q, salonId, id, h) {
+  const isPaid = h.isPaid === true;
+  const result = await q(`UPDATE stock_documents SET doc_date = $3, storage_id = $4, supplier_id = $5,
+    comment = $6, total_cost = $7, is_paid = (kind = 'receipt' AND $8),
+    paid_at = CASE WHEN kind = 'receipt' AND $8 THEN COALESCE($9::timestamptz, paid_at, NOW()) END,
+    updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond') WHERE salon_id = $1 AND id = $2 RETURNING *`,
+  [salonId, id, h.docDate, h.storageId, h.supplierId ?? null, h.comment ?? null,
+    h.totalCost ?? null, isPaid, isPaid ? h.paidAt ?? null : null]);
+  return result.rows[0] || null;
 }
 const listOpenings = salonId => db.any('SELECT * FROM stock_openings WHERE salon_id = $1 ORDER BY good_row_id, storage_id', [salonId]);
 async function insertOpening(q, salonId, r) {
@@ -240,7 +261,7 @@ async function setEnabled(q, salonId, enabled) {
 }
 Object.assign(module.exports, { BALANCES_SQL, balances, invalidateBalances, goodByYcId, ensureStorage,
   clientIdByYc, addIngestPending, markMovementDeleted, upsertMirrorDocument, upsertMovement,
-  insertMovement, insertDocument, listOpenings, insertOpening, setEnabled });
+  insertMovement, insertDocument, updateDocumentHeader, supplierById, listOpenings, insertOpening, setEnabled });
 
 // ── Документы и инвентаризации; q позволяет читать под блокировкой в транзакции ──
 async function documentById(salonId, id, q) {
@@ -251,12 +272,15 @@ async function documentByRequestId(salonId, requestId, q) {
   const sql = 'SELECT * FROM stock_documents WHERE salon_id = $1 AND request_id = $2';
   return q ? (await q(`${sql} FOR UPDATE`, [salonId, requestId])).rows[0] || null : db.oneOrNone(sql, [salonId, requestId]);
 }
-const listMovementsByDocument = (salonId, docId) => db.any(`
-  SELECT m.*, g.title, g.unit, g.service_unit, g.unit_equals, s.title AS storage_title
+async function listMovementsByDocument(salonId, docId, q) {
+  const sql = `
+  SELECT m.*, g.title, g.article, g.unit, g.service_unit, g.unit_equals, s.title AS storage_title
   FROM stock_movements m
   JOIN yclients_goods_catalog g ON g.id = m.good_row_id AND g.salon_id = m.salon_id
   JOIN stock_storages s ON s.id = m.storage_id AND s.salon_id = m.salon_id
-  WHERE m.salon_id = $1 AND m.document_id = $2 ORDER BY m.id`, [salonId, docId]);
+  WHERE m.salon_id = $1 AND m.document_id = $2 ORDER BY m.id`;
+  return q ? (await q(sql, [salonId, docId])).rows : db.any(sql, [salonId, docId]);
+}
 const cancelDocument = (q, salonId, id, reason) => q(`
   UPDATE stock_documents SET status = 'cancelled', cancelled_at = NOW(), cancel_reason = $3, updated_at = NOW()
   WHERE salon_id = $1 AND id = $2`, [salonId, id, reason]);
@@ -449,7 +473,7 @@ Object.assign(module.exports, { listGoodsWithBalances, goodCard, listMovementsBy
   MOVEMENTS_BY_GOOD_SQL, RECEIPTS_BY_GOOD_SQL, DOCS_LIST_SQL, listDocuments, TURNOVER_SQL, turnover });
 
 const listDocumentPayments = async (salonId, docId, q) => {
-  const sql = `SELECT id, step_op_id, method, amount, status, occurred_at
+  const sql = `SELECT id, step_op_id, account_id, method, amount, status, occurred_at
     FROM finance_operations WHERE salon_id=$1 AND stock_document_id=$2 ORDER BY id`;
   return q ? (await q(sql, [salonId, docId])).rows : db.any(sql, [salonId, docId]);
 };
