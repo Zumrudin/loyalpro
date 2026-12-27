@@ -90,6 +90,9 @@ async function runMigrations(client) {
       ADD COLUMN IF NOT EXISTS cashback_amount NUMERIC DEFAULT 0
   `).catch(() => {});
 
+  // Independent of the legacy global claim. No backfill or writer switch.
+  await client.query(CASHBACK_OPERATIONS_DDL);
+
   // ── Staff analytics tables ─────────────────────────────────────
   await client.query(`
     CREATE TABLE IF NOT EXISTS staff_members (
@@ -208,6 +211,8 @@ async function runMigrations(client) {
   await client.query(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE
   `).catch(() => {});
+
+  // The staff permission trigger references both users.role and users.is_active.
   await client.query(STAFF_PERMISSIONS_DDL);
 
   await client.query(`
@@ -3290,6 +3295,50 @@ const STOCK_CATALOG_COLUMNS = [
   'comment TEXT', 'local_note TEXT', 'loyalty_abonement_type_id BIGINT', 'loyalty_certificate_type_id BIGINT',
   'yc_last_change_date TIMESTAMPTZ', 'stock_active BOOLEAN NOT NULL DEFAULT TRUE',
 ];
+const CASHBACK_OPERATIONS_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_salon_id_id ON clients(salon_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_lct_cashback_posting
+  ON loyalty_card_transactions(salon_id,client_id,id,amount);
+CREATE TABLE IF NOT EXISTS cashback_operations (
+  salon_id INTEGER NOT NULL REFERENCES salons(id),
+  yclients_record_id BIGINT NOT NULL CHECK (yclients_record_id > 0),
+  cycle INTEGER NOT NULL CHECK (cycle > 0),
+  kind TEXT NOT NULL CHECK (kind IN ('accrual','reversal')),
+  client_id INTEGER NOT NULL,
+  yclients_card_id BIGINT,
+  amount NUMERIC(12,2) NOT NULL,
+  state TEXT NOT NULL CHECK (state IN
+    ('pending','sending','external_confirmed','confirmed','rejected','unknown','review')),
+  loyalty_txn_id INTEGER,
+  source_client_id INTEGER,
+  source_loyalty_txn_id INTEGER,
+  source_amount NUMERIC(12,2),
+  source_kind TEXT GENERATED ALWAYS AS
+    (CASE WHEN kind='reversal' THEN 'accrual' ELSE 'reversal' END) STORED,
+  source_cycle INTEGER GENERATED ALWAYS AS
+    (CASE WHEN kind='reversal' THEN cycle ELSE cycle-1 END) STORED,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (salon_id,yclients_record_id,cycle,kind),
+  UNIQUE (salon_id,loyalty_txn_id),
+  UNIQUE (salon_id,yclients_record_id,cycle,kind,client_id,loyalty_txn_id,amount),
+  CHECK (amount <> 'NaN'::numeric AND
+    ((kind='accrual' AND amount > 0) OR (kind='reversal' AND amount < 0))),
+  CHECK ((state='confirmed') = (loyalty_txn_id IS NOT NULL)),
+  FOREIGN KEY (salon_id,client_id) REFERENCES clients(salon_id,id),
+  FOREIGN KEY (salon_id,client_id,loyalty_txn_id,amount)
+    REFERENCES loyalty_card_transactions(salon_id,client_id,id,amount),
+  -- Only the first accrual has no predecessor. A reversal must identify its
+  -- original recipient. A new cycle may have a different recipient.
+  CHECK (CASE WHEN kind='accrual' AND cycle=1
+    THEN source_client_id IS NULL AND source_loyalty_txn_id IS NULL AND source_amount IS NULL
+    ELSE source_client_id IS NOT NULL AND source_loyalty_txn_id IS NOT NULL AND source_amount IS NOT NULL END),
+  CHECK (kind <> 'reversal' OR (client_id=source_client_id AND -amount <= source_amount)),
+  FOREIGN KEY (salon_id,yclients_record_id,source_cycle,source_kind,source_client_id,source_loyalty_txn_id,source_amount)
+    REFERENCES cashback_operations(salon_id,yclients_record_id,cycle,kind,client_id,loyalty_txn_id,amount)
+);
+`;
+
 const FINANCE_OPS_DDL = `
 CREATE TABLE IF NOT EXISTS finance_operations (
  id BIGSERIAL PRIMARY KEY,
@@ -3609,6 +3658,7 @@ END $$;
 CREATE INDEX IF NOT EXISTS finance_manual_date ON finance_manual_documents(salon_id,occurred_at);
 `;
 module.exports.FINANCE_MANUAL_DDL = FINANCE_MANUAL_DDL;
+module.exports.CASHBACK_OPERATIONS_DDL = CASHBACK_OPERATIONS_DDL;
 
 const FINANCE_EXTERNAL_DDL = `
 CREATE TABLE IF NOT EXISTS finance_external_operations (
