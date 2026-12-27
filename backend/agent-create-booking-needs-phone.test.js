@@ -42,3 +42,18 @@ test('номер известен из вебхука → флага нет, з�
   expect(res.needs_phone).toBeUndefined();
   expect(res.created).toBe(true);
 });
+
+test('unknown name accompanies the missing phone request', async () => {
+  const res = await tool.run(1, INPUT, { clientPhone: null, clientName: null });
+  expect(res).toMatchObject({ needs_phone: true, needs_name: true });
+  expect(booking.createBookingRecord).not.toHaveBeenCalled();
+});
+test('known supplied name is not requested again', async () => {
+  const res = await tool.run(1, { ...INPUT, client_name: 'Тест' }, { clientPhone: null, clientName: null });
+  expect(res).toMatchObject({ needs_phone: true, needs_name: false });
+});
+test.each([null, '70000000000'])('phone supplied without name stops before CRM (channel phone=%s)', async clientPhone => {
+  const res = await tool.run(1, { ...INPUT, client_phone: '70000000000' }, { clientPhone, clientName: null });
+  expect(res).toMatchObject({ needs_phone: false, needs_name: true });
+  expect(booking.createBookingRecord).not.toHaveBeenCalled();
+});

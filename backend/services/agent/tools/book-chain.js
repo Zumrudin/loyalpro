@@ -117,6 +117,11 @@ async function run(salonId, input, ctx = {}, deps = {}) {
   const bookedOk = (r) => !!(r && (r.created || r.duplicate) && r.record_id);
 
   const records = [];
+  // The pending link may already exist in CRM. Never offer replacement slots.
+  const review = result => ({
+    booked_all: false, partial: records.length > 0, records,
+    review_required: true, error: result.error,
+  });
   const fail = (failedLink, error) => ({
     booked_all: false,
     partial: records.length > 0,
@@ -145,6 +150,7 @@ async function run(salonId, input, ctx = {}, deps = {}) {
     let r1;
     try { r1 = await bookOne(first); }
     catch (e) { return fail(first, e.message); }
+    if (r1?.review_required) return review(r1);
     if (phoneRequest.isNeedsContact(r1)) return needsPhone(r1);
     if (!bookedOk(r1)) return fail(first, (r1 && r1.error) || 'запись не создана');
     records.push(confirmation.recordFact(first, r1.record_id));
@@ -174,6 +180,7 @@ async function run(salonId, input, ctx = {}, deps = {}) {
     let r;
     try { r = await bookOne(l); }
     catch (e) { return fail(l, e.message); }
+    if (r?.review_required) return review(r);
     if (phoneRequest.isNeedsContact(r) && !records.length) return needsPhone(r);
     if (!bookedOk(r)) return fail(l, (r && r.error) || 'запись не создана');
     records.push(confirmation.recordFact(l, r.record_id));

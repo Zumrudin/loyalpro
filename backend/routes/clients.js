@@ -83,31 +83,54 @@ router.patch('/:id/paper-folder', auth, requireRole('owner', 'admin', 'admin_cas
 });
 
 router.post('/:id/bonus', auth, async (req, res) => {
+  const { amount, description } = req.body || {};
+  if (!Number.isSafeInteger(amount) || amount === 0 || Math.abs(amount) > 2147483647) {
+    return res.status(400).json({ error: 'Укажите ненулевое целое количество бонусов' });
+  }
   const pg = await pool.connect();
   try {
-    const { amount, description } = req.body;
-    if (!amount) return res.status(400).json({ error: 'Укажите сумму' });
     await pg.query('BEGIN');
     const client = (await pg.query(
       'SELECT * FROM clients WHERE id=$1 AND salon_id=$2 FOR UPDATE',
       [req.params.id, req.user.salonId]
     )).rows[0];
     if (!client) { await pg.query('ROLLBACK'); return res.status(404).json({ error: 'Клиент не найден' }); }
-    const newBal = Math.max(0, client.bonus_balance + amount);
+    const newBal = client.bonus_balance + amount;
+    if (amount < 0 && newBal < 0) {
+      await pg.query('ROLLBACK');
+      return res.status(409).json({ error: 'Недостаточно бонусов для списания' });
+    }
+    if (newBal > 2147483647) {
+      await pg.query('ROLLBACK');
+      return res.status(400).json({ error: 'Превышен допустимый баланс бонусов' });
+    }
     await pg.query('UPDATE clients SET bonus_balance=$1,updated_at=NOW() WHERE id=$2 AND salon_id=$3', [newBal, client.id, req.user.salonId]);
     const lctRes = await pg.query(
       `INSERT INTO loyalty_card_transactions
          (salon_id,client_id,yclients_card_id,type,amount,balance_after,title,txn_date,created_at)
-       VALUES ($1,$2,(SELECT yclients_card_id FROM clients WHERE id=$3),$4,$5,$6,$7,NOW(),NOW()) RETURNING *`,
-      [req.user.salonId, client.id, client.id,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW()) RETURNING *`,
+      [req.user.salonId, client.id, client.yclients_card_id,
        amount > 0 ? 'accrual' : 'redemption', amount, newBal,
        description || 'Ручная корректировка']
     );
-    await pg.query('COMMIT');
-    if (lctRes && lctRes.rows && lctRes.rows[0]) {
-      await finOps.safely('bonus-manual', () => finOps.recordLoyaltyTxn(lctRes.rows[0],
-        { origin: 'staff', kind: 'bonus_adjustment', userId: req.user.userId || req.user.id || null }));
+    const txn = lctRes.rows[0];
+    if (!txn || Number(txn.amount) !== amount || Number(txn.balance_after) !== newBal) {
+      throw new Error('manual_bonus_transaction_mismatch');
     }
+    // Keep the row lock through the ledger recomputation. A failed mirror
+    // is recoverable from the loyalty transaction by nightly reconciliation.
+    await pg.query('SAVEPOINT bonus_mirror');
+    const mirror = await finOps.safely('bonus-manual', () => finOps.recordLoyaltyTxn(txn,
+      { origin: 'staff', kind: 'bonus_adjustment', userId: req.user.userId || req.user.id || null },
+      { q: pg.query.bind(pg) }));
+    if (!mirror) await pg.query('ROLLBACK TO SAVEPOINT bonus_mirror');
+    const current = (await pg.query('SELECT bonus_balance FROM clients WHERE id=$1 AND salon_id=$2',
+      [client.id, req.user.salonId])).rows[0];
+    if (current?.bonus_balance !== newBal) {
+      await pg.query('ROLLBACK');
+      return res.status(409).json({ error: 'Баланс бонусов требует сверки. Изменения не сохранены' });
+    }
+    await pg.query('COMMIT');
     res.json({ ok: true, newBalance: newBal });
   } catch (e) {
     await pg.query('ROLLBACK');

@@ -1184,3 +1184,21 @@ test('не-платёжная ошибка провайдера → алерта
   await dispatcher.process(1, 'k', meta, d);
   expect(opsAlert.notify).not.toHaveBeenCalled();
 });
+
+test('unverified booking goes to staff without a draft, retry or followup', async () => {
+  const d = deps({
+    orchestrator: { runDialog: jest.fn(async () => ({
+      replies: ['UNVERIFIED_DRAFT'], bookingReviewRequired: true, bookingFailed: true,
+      bookingFailRecoverable: true, followupStopReason: 'booking_review_required',
+    })) },
+    followupQueue: { shouldAwaitReply: () => false, close: jest.fn(), schedule: jest.fn() },
+  });
+  dispatcher.enqueue(1, 'k', meta, d);
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(d.escalate).toHaveBeenCalledWith(1, 'k', expect.stringMatching(/проверить.*CRM/i));
+  expect(d.escalate).toHaveBeenCalledTimes(1);
+  expect(d.send).toHaveBeenCalledTimes(1);
+  expect(d.send.mock.calls[0][1]).not.toContain('UNVERIFIED_DRAFT');
+  expect(d.followupQueue.close).toHaveBeenCalledWith(1, 'k', 'cancelled', 'booking_review_required');
+  expect(d.followupQueue.schedule).not.toHaveBeenCalled();
+});

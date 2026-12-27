@@ -53,7 +53,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockOneOrNone.mockResolvedValue({ id: 9, yclients_webhook_secret: secret });
   mockOne.mockResolvedValue({ id: 99 });
-  mockQuery.mockResolvedValue({ rows: [] });
+  mockQuery.mockResolvedValue({ rowCount: 1, rows: [] });
   mockGetSettings.mockResolvedValue({});
 });
 

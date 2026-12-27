@@ -29,7 +29,7 @@
 // Лимит YClients: страница /records повторяется через 60 с (лимит минутный,
 // сообщение «через 0 секунд» врёт — 47 падений runSync подряд это доказали).
 const { db } = require('../db');
-const bonusLedger = require('./bonus-ledger');
+const cashbackOps = require('./cashback-operations');
 const { ycGet, ycGetClientCards } = require('./yclients');
 const loyalty = require('./loyalty');
 const { upsertClientFromYc } = require('./client-upsert');
@@ -89,11 +89,13 @@ async function reconcileRecords(salon, records) {
     const up = await loyalty.upsertRecordFromYc(salon.id, ycr, dbClient?.id || null, 'reconcile');
     if (up) upserted++;
     if (isPaidCompleted(ycr)) {
-      const fin = await db.oneOrNone('SELECT id FROM finances_log WHERE yclients_record_id=$1', [ycr.id]);
+      const fin = await db.oneOrNone(`SELECT 1 FROM cashback_operations WHERE yclients_record_id=$1 AND salon_id=$2
+        UNION ALL SELECT 1 FROM finances_log WHERE yclients_record_id=$1 AND salon_id=$2
+        UNION ALL SELECT 1 FROM records WHERE yclients_record_id=$1 AND salon_id=$2 AND bonus_processed LIMIT 1`,
+      [ycr.id, salon.id]);
       if (!fin) {
         lost.push(ycr.id);
-        logger.warn(`salon=${salon.id}: вебхук по записи ${ycr.id} потерян — визит оплачен и состоялся ` +
-          `(${ycr.date}, клиент yc=${ycClientId}), а finances_log пуст; начисление кэшбэка не делалось`);
+        logger.warn('loyalty_missing_decision');
       }
     }
   }
@@ -105,23 +107,21 @@ async function reconcileClient(salon, ycClientId, settings) {
   if (!yc) return null;
   const row = await upsertClientFromYc(salon.id, yc, settings);
   if (!row) return null;
+  if (await cashbackOps.needsReview(salon.id, row.id)) {
+    logger.warn('loyalty_card_review_required');
+    return row;
+  }
   if (salon.yclients_card_type_id) {
     if (!row.yclients_card_id) {
       await loyalty.linkClientCard(salon, row, settings);
     } else {
+      const version = await cashbackOps.cardVersion(salon.id, row.id);
       const cards = await ycGetClientCards(salon, ycClientId);
       const card = cards.find(c => String(c.type?.id) === String(salon.yclients_card_type_id));
-      if (card) {
-        // $1::numeric ЯВНО: yclients_card_balance numeric, bonus_balance integer —
-        // один параметр на две колонки разных типов даёт «inconsistent types
-        // deduced for parameter $1» (поймано живым прогоном 25.09, те же грабли,
-        // что п. 8 в docs/2026-09-25-cashback-accrual-bugs.md).
-        // Без BONUS_LEDGER_PRIMARY — обе колонки = карта; с ним — только показание карты.
-        await bonusLedger.setCardReading(row.id, parseFloat(card.balance || 0));
-      }
+      if (card) await cashbackOps.saveReading(salon.id, row.id, version, card);
     }
   }
-  await loyalty.linkCardTransactionsToRecords(row.id);
+  await loyalty.linkCardTransactionsToRecords(row.id, salon.id);
   return row;
 }
 
@@ -145,13 +145,21 @@ async function reconcileDaily(salon, opts = {}) {
 
     const { upserted, clientYcIds, lost } = await reconcileRecords(salon, records);
 
+    // Finish only the local half of acknowledgements already persisted.
+    // Unknown, sending and review are never automatically sent to the provider.
+    const pending = await db.any(`SELECT yclients_record_id FROM cashback_operations
+      WHERE salon_id=$1 AND state='external_confirmed' ORDER BY updated_at LIMIT 100`, [salon.id]);
+    for (const op of pending) {
+      try { await cashbackOps.recover(salon.id, op.yclients_record_id); }
+      catch (_) { logger.warn('loyalty_reconcile_post_failed'); }
+    }
     let clients = 0, clientErrors = 0;
     for (const ycClientId of clientYcIds) {
       try {
         if (await reconcileClient(salon, ycClientId, settings)) clients++;
       } catch (e) {
         clientErrors++;
-        logger.warn(`salon=${salon.id}: клиент yc=${ycClientId} не сверен: ${e.message}`);
+        logger.warn('loyalty_reconcile_client_failed');
       }
       await sleep(CLIENT_PAUSE_MS);
     }
@@ -160,16 +168,16 @@ async function reconcileDaily(salon, opts = {}) {
 
     await db.query(
       `UPDATE sync_logs SET status='success',clients_synced=$1,records_synced=$2,
-       bonuses_accrued=$3,new_clients=$4,finished_at=NOW() WHERE id=$5`,
-      [clients, upserted, 0, 0, log.id]
+       bonuses_accrued=$3,new_clients=$4,finished_at=NOW() WHERE id=$5 AND salon_id=$6`,
+      [clients, upserted, 0, 0, log.id, salon.id]
     );
     const summary = { ok: true, records: upserted, clients, clientErrors, lost, ms: Date.now() - t0 };
     logger.info(`salon=${salon.id}: ✓ records=${upserted} clients=${clients} errors=${clientErrors} ` +
       `lost_webhooks=${lost.length} ${summary.ms}ms`);
     return summary;
   } catch (e) {
-    await db.query(`UPDATE sync_logs SET status='error',error_message=$1,finished_at=NOW() WHERE id=$2`,
-      [e.message, log.id]).catch(() => {});
+    await db.query(`UPDATE sync_logs SET status='error',error_message=$1,finished_at=NOW() WHERE id=$2 AND salon_id=$3`,
+      ['loyalty_reconcile_failed', log.id, salon.id]).catch(() => {});
     await warnIfRepeatedFailures(salon.id).catch(() => {});
     throw e;
   }

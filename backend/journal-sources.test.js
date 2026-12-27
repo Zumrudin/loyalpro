@@ -9,7 +9,7 @@ jest.mock('./logger', () => ({ createLogger: () => ({ info: jest.fn(), warn: jes
 jest.mock('./db', () => ({ db: { oneOrNone: jest.fn(), any: jest.fn(), query: jest.fn() }, pool: { connect: jest.fn() } }));
 jest.mock('./services/service-catalog', () => ({ forJournal: jest.fn(), resolve: jest.fn(), journalService: jest.fn() }));
 jest.mock('./services/journal/yclients', () => ({ list: jest.fn(), records: jest.fn(), getRecord: jest.fn(), write: jest.fn() }));
-jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(), getSchedule: jest.fn() }));
+jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(), getSchedule: jest.fn(), getSchedules: jest.fn() }));
 jest.mock('./services/journal/mirror', () => ({ freshness: jest.fn() }));
 const config = require('./config');
 const { db } = require('./db');
@@ -48,6 +48,8 @@ beforeEach(() => {
   });
   reference.getReference.mockImplementation(async (_, kind) => ({ staff, services, resources: [], accounts: [] }[kind]));
   reference.getSchedule.mockImplementation(async (_, id) => (id === 1 ? schedule(1) : null));
+  reference.getSchedules.mockImplementation(async (_, ids) =>
+    ids.includes(1) ? schedule(1).map(day => ({ ...day, staff_id: 1 })) : []);
   yc.list.mockImplementation(async (_, path) => {
     if (path.startsWith('/staff/')) return staff;
     if (path.startsWith('/company/')) return services;
@@ -197,4 +199,25 @@ test('failed schedule removal survives cache refresh and reaches day/week with s
   expect(d.staff.find(s => s.id === 1)).toMatchObject({ working: false, scheduleSync: { status: 'failed', outboxId: 41 } });
   const w = await service.week(3, DATE, 1);
   expect(w.days.find(d => d.date === DATE)).toMatchObject({ working: false, scheduleSync: { status: 'failed' } });
+});
+
+test('local grid and detail show renamed client while preserving the record snapshot', async () => {
+  db.any.mockImplementation(async sql => sql.includes('FROM records')
+    ? [{ raw_payload: record, client_display_name: 'Renamed Synthetic' }] : []);
+  db.oneOrNone.mockImplementation(async sql => sql.includes('FROM salons') ? salon
+    : sql.includes('FROM records') ? { raw_payload: record, client_display_name: 'Renamed Synthetic' } : null);
+  expect((await service.day(3, DATE)).records[0].clientName).toBe('Renamed Synthetic');
+  expect((await service.detail(3, 8)).clientName).toBe('Renamed Synthetic');
+  expect(record.client.name).toBe('Тест');
+  const sql = db.any.mock.calls.find(([sql]) => sql.includes('FROM records'))[0];
+  expect(sql).toMatch(/c.salon_id=r.salon_id/);
+  expect(sql).toMatch(/c.yclients_client_id=r.yclients_client_id/);
+});
+test('pending client edit takes precedence over refreshed display name', () => {
+  const { applyOverlay } = require('./services/journal/overlay');
+  const [result] = applyOverlay([{ ...record, _clientDisplayName: 'Current Synthetic' }], [{
+    id: 90, status: 'queued', yclients_record_id: 8,
+    overlay: { kind: 'patch', patch: { client: { name: 'Pending Synthetic' } } },
+  }]);
+  expect(m.normalizeRecord(result).clientName).toBe('Pending Synthetic');
 });

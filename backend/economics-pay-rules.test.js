@@ -58,6 +58,19 @@ describe('resolvePay: приоритет линий', () => {
     expect(P.resolvePay(pay([{ id: 1, lines: [] }], [A({})]), q())).toBeNull();
     expect(P.resolvePay(pay([{ id: 1 }], [A({})]), q())).toBeNull();
   });
+  test('товар, его категория и товарная линия без целей подбираются независимо от услуг', () => {
+    const goods = { id: 1, lines: [...scheme.lines,
+      { item_type: 'goods', pay_type: 'fixed', fixed_per_unit: 50 },
+      { item_type: 'goods', pay_type: 'percent', goods_categories: [100] },
+      { item_type: 'goods', pay_type: 'percent', goods: ['10'] },
+    ] };
+    const find = (params) => P.resolvePay(pay([goods], [A({})]), q(params));
+    expect(find({ itemType: 'goods', goodId: 10, goodsCategoryId: 100 }).lineIdx).toBe(5);
+    expect(find({ itemType: 'goods', goodId: 11, goodsCategoryId: 100 }).lineIdx).toBe(4);
+    expect(find({ itemType: 'goods', goodId: 11 }).lineIdx).toBe(3);
+    expect(find({ serviceId: 11, categoryId: 999 }).lineIdx).toBe(0);
+    expect(P.resolvePay(pay([scheme], [A({})]), q({ itemType: 'goods', goodId: 10 }))).toBeNull();
+  });
 });
 
 describe('doctorPay', () => {
@@ -84,6 +97,13 @@ describe('doctorPay', () => {
   test('битый множитель салона и пустой у линии → 1', () => {
     expect(P.doctorPay(row, L({ percent: 10 }), { payroll_multiplier: null }).cost).toBe(900);
   });
+  test('явный фикс оплачивает количество, явный процент не берёт старый фикс', () => {
+    const inputs = { ...row, qty: 2, abonement_applied: 1000 };
+    const fixed = L({ pay_type: 'fixed', fixed_per_unit: 100, fixed_per_visit: 500 });
+    const percent = L({ pay_type: 'percent', fixed_per_unit: 100, fixed_per_visit: 500 });
+    expect(P.doctorPay(inputs, fixed, settings)).toEqual({ base: 0, pay: 200, cost: 260, noRule: false });
+    expect(P.doctorPay(inputs, percent, settings)).toEqual({ base: 10000, pay: 3000, cost: 3900, noRule: false });
+  });
 });
 
 describe('schemeLineConflicts', () => {
@@ -97,6 +117,16 @@ describe('schemeLineConflicts', () => {
   });
   test('две линии без целей — конфликт fallback', () => {
     expect(P.schemeLineConflicts([L({}), L({ services: [1] }), L({})])).toEqual([{ kind: 'fallback', id: null, lines: [0, 2] }]);
+  });
+  test('товарные цели и линия без целей конфликтуют только с товарными линиями', () => {
+    const lines = [L({}), L({ services: [1], categories: [2] }),
+      { item_type: 'goods' }, { item_type: 'goods', goods: [1], goods_categories: [2] }];
+    expect(P.schemeLineConflicts(lines)).toEqual([]);
+    expect(P.schemeLineConflicts([...lines, lines[3], lines[2]])).toEqual([
+      { kind: 'good', id: 1, lines: [3, 4] },
+      { kind: 'goods_category', id: 2, lines: [3, 4] },
+      { kind: 'goods_fallback', id: null, lines: [2, 5] },
+    ]);
   });
   test('conflictText — текст на русском с номерами линий (1-based)', () => {
     expect(P.conflictText({ kind: 'service', id: 2, lines: [0, 1] })).toBe('Услуга #2 стоит в линиях 1 и 2 — оставьте её в одной');

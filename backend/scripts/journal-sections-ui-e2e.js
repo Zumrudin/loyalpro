@@ -335,7 +335,7 @@ async function main() {
     await page.setViewport({ width: 390, height: 844 });
     const mobileFrame = await frame();
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-    if (await page.$('#jrMobileClientTools')) await page.click('#jrMobileClientTools');
+    await page.click('#jrMobileClientTools');
     await page.$eval('#jrLoyaltyOpen', el => el.scrollIntoView({ block: 'center' }));
     await page.waitForSelector('#jrLoyaltyOpen', { timeout: 3000 });
     await page.click('#jrLoyaltyOpen');

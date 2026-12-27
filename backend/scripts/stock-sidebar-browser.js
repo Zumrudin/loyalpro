@@ -33,7 +33,7 @@ async function main() {
           if(!fs.existsSync(file))return req.respond({status:404});
           return req.respond({status:200,contentType:file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream',body:fs.readFileSync(file)});
         }
-        if(u.pathname==='/api/stock/dictionaries')return send({storages:[{id:1,title:'Учебный склад'}],units:[{id:1,title:'шт'}],suppliers:[],staff:[],categories:[]});
+        if(u.pathname==='/api/stock/dictionaries')return send({storages:[{id:1,title:'Учебный склад'}],units:[{id:1,title:'шт'}],accounts:[{id:11,title:'Учебная касса'}],suppliers:[],staff:[],categories:[]});
         if(u.pathname==='/api/stock/goods')return send({goods:[{id:1,title:'Синтетический крем',local_sale_price:123,stock_active:true,unit:'шт',balances:[]}]});
         if(u.pathname==='/api/stock/goods/1')return send({good:{id:1,title:'Синтетический крем',local_sale_price:123,unit:'шт',balances:[]},balances:[],openings:[],receipts:[],techCards:[],movements:{movements:[],total:0}});
         if(u.pathname==='/api/stock/documents/1')return send({id:1,kind:'receipt',status:'posted',origin:'yclients',lines:[],payments:[]});
@@ -65,6 +65,16 @@ async function main() {
         if(mobile)assert.equal(await page.$eval('#mnavDrawer',el=>el.classList.contains('open')),false);
       };
       for(const tab of tabs.filter(t=>role==='owner'||t!=='settings')){console.log(role,tab);await choose(tab);}
+      await choose('docs');
+      await page.evaluate(() => stockDocumentOpen('receipt'));
+      assert.equal(await page.$eval('#stockDocPaid', el => el.checked), false);
+      await page.click('#stockDocPaid');
+      await page.select('#stockDocAccount','11');
+      const draft = await page.evaluate(() => stockDocFormDraft());
+      assert.equal(draft.paid,true);
+      assert.equal(draft.accountId,11);
+      assert.match(draft.requestId,/^[0-9a-f-]{36}$/);
+      await page.evaluate(() => stockDocumentClose());
       await choose('labels');
       await page.waitForSelector('#stockTab-labels [data-label-id]');
       for(const width of [1440,390]){

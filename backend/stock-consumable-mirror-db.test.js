@@ -12,7 +12,7 @@ jest.mock('./db', () => {
   const any = async (...args) => (await query(...args)).rows;
   return { pool: mockPool, db: { query, any, oneOrNone: async (...args) => (await any(...args))[0] ?? null } };
 });
-const { STOCK_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
+const { STOCK_DDL, STOCK_RECEIPT_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
 const ledger = require('./services/stock/ledger');
 const store = require('./services/stock/store');
 const suite = socket ? describe : describe.skip;
@@ -32,7 +32,7 @@ suite('automatic visit consumption and YClients mirror', () => {
       INSERT INTO salons VALUES(1),(2);
       INSERT INTO yclients_goods_catalog VALUES(7,1,71,1),(8,1,72,1),(9,2,71,1)`);
     await q(STOCK_DDL.join(';\n'));
-    if (require('./migrations').STOCK_RECEIPT_DDL) await q(require('./migrations').STOCK_RECEIPT_DDL);
+    await q(STOCK_RECEIPT_DDL);
     await q(STOCK_CONSUMABLE_MIRROR_DDL);
     await q(STOCK_CONSUMABLE_MIRROR_DDL);
     await q(`INSERT INTO stock_storages(id,salon_id,yclients_storage_id,title) VALUES(5,1,51,'A'),(6,1,52,'B'),(7,2,51,'C')`);

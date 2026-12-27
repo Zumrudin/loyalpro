@@ -260,6 +260,23 @@ test('edit stale form fails before external write', async () => {
   await expect(service.mutate(3,4,{...draft(),action:'edit',edit:{servicesVersion:'0'.repeat(64),lines:[{serviceId:Number(record.services?.[0]?.id||1),quantity:1,unitPrice:100,discount:0}]}})).rejects.toMatchObject({code:'edit_conflict'});
   expect(yc.write).not.toHaveBeenCalled();
 });
+test('local catalog slots and prices support a service without a YClients mapping', async () => {
+  const salon = { id: 3, yclients_company_id: 30 };
+  const localRow = { id: 7, yclients_id: null, title: 'Local only', duration: 25, price_min: 100, staff: [{id: 1}] };
+  localCatalog.resolve.mockResolvedValue([localRow]);
+  const src = { kind: 'local', staff: async () => [{ id: 1 }], services: async () => [
+    { id: 7, title: 'Unrelated external ID', staff: [{ id: 2 }], duration: 3600 },
+  ], schedule: async () => [{ date: '2030-04-01', is_working: 1, slots: [{ from: '09:00', to: '12:00' }] }],
+  records: async () => [] };
+  const booking = { action: 'create', staffId: 1, date: '2030-04-01', time: '10:00',
+    serviceSource: 'internal', serviceIds: [7], quantities: { 7: 2 } };
+  expect(await service.availability(salon, booking, null, src))
+    .toMatchObject({ duration: 50, servicePayload: [{ id: -7, cost: 100 }] });
+  expect(localCatalog.resolve).toHaveBeenCalledWith(salon, [7], { includeLocal: true });
+  await expect(service.availability(salon, booking, null, { ...src, kind: 'live' }))
+    .rejects.toMatchObject({ status: 409 });
+  expect(yc.write).not.toHaveBeenCalled();
+});
 test('edit paid visit remains blocked', async () => {
   const paid={...record,paid_amount:100};yc.getRecord.mockResolvedValue(paid);
   await expect(service.mutate(3,4,{...draft(),version:m.revision(paid),action:'edit',edit:{attendance:0}})).rejects.toThrow('оплаты');

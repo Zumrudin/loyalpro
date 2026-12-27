@@ -73,3 +73,25 @@ test('external expense uses a readable label and keeps its monetary sign', () =>
   expect(element('finBody').innerHTML).toContain('Прочий расход');
   expect(element('finBody').innerHTML).toContain('−50');
 });
+
+describe('права в редакторе финансов', () => {
+  const ctx = vm.createContext({ document: { addEventListener() {} } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/pages/settings.js'), 'utf8'), ctx);
+  const actions = ['view','accounts','manual'];
+  function roundTrip(role, policy) {
+    const values = ctx.finAccessFormValues({ role, policy }, actions);
+    return ctx.finAccessFormPayload({
+      cashboxView: { checked: values.cashboxView }, days: { value: values.days },
+      accounts: { value: values.accounts }, allAccounts: { checked: values.allAccounts },
+    }, values.actions, 8);
+  }
+
+  test('открытие и сохранение действующей формы не даёт администратору управление кассами', () => {
+    expect(roundTrip('admin', null)).toEqual({ actions: ['view','manual'], cashboxView: true,
+      accounts: null, historyDays: null, version: 8 });
+  });
+  test.each([[[], []], [null, null], [[-1,4], ['-1','4']]])('область касс %j сохраняется', (stored, submitted) => {
+    expect(roundTrip('specialist', { actions: [], accounts: stored, historyDays: 8, cashboxView: true }))
+      .toEqual({ actions: [], accounts: submitted, historyDays: 8, cashboxView: true, version: 8 });
+  });
+});

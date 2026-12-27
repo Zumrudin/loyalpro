@@ -155,11 +155,12 @@ describe('хвостовые SQL', () => {
   });
 
   test('linkCardTransactionsToRecords — привязка record_id по client_id', async () => {
-    await linkCardTransactionsToRecords(3777);
+    await linkCardTransactionsToRecords(3777, 1);
     const [sql, params] = db.query.mock.calls[0];
     expect(sql).toMatch(/UPDATE loyalty_card_transactions lct/);
     expect(sql).toMatch(/record_id\s+IS NULL/);
-    expect(params).toEqual([3777]);
+    expect(params).toEqual([3777, 1]);
+    expect(sql).toMatch(/lct2.salon_id = \$2/);
   });
 });
 

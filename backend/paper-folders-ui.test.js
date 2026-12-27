@@ -88,7 +88,7 @@ test('archived patient can have a prepared newly assigned folder until completed
 });
 test('manual registration validates the fixed pool and preserves conflict feedback', async () => {
   const { context, elements } = ui('clients');
-  const input = { value: '2001' };
+  const input = { value: '3001' };
   elements.set('cdPaperNumber', input);
   const button = { disabled: false };
   await context.cdRegisterPaperNumber(7, button);

@@ -192,7 +192,7 @@ function jrSelectClient(client) {
     if (!client.phone) card.querySelector('#jrClientPane').prepend(phoneField);
     jrBindCopyPhone();
     jrBindClientPanel(record);
-    if (typeof jrBindMobileRecord === 'function') jrBindMobileRecord(record);
+    jrBindMobileRecord(record);
     jrLoadClientSummary(record);
     const editor = cBindProfileEditor(card.querySelector('#jrClientPane'), client, {
       name:jrAppointmentAllows('editClientName'), phone:['admin','owner'].includes(jrRole()) && jrAppointmentAllows('editClientPhone')

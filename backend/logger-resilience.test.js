@@ -131,3 +131,26 @@ rootTest('real EACCES after dropping privileges does not terminate process', () 
   expect(r.stdout).toContain('survived-real-permissions');
   expect(r.stderr).toContain('file_transport_failed');
 });
+
+test('Sync emits only technical codes to console and both rotating files, even for Error stacks', () => {
+  const r = run(`
+    const logger = loadLogger().createLogger('Sync');
+    logger.info('loyalty_accrued');
+    logger.error('loyalty_card_review', { stack: 'PRIVATE_STACK' });
+    logger.error(new Error('PRIVATE_ERROR'));
+    logger.warn('PRIVATE_NAME');
+    for (const t of logger.transports.filter(t => t.logStream)) {
+      t.once('finish', () => {
+        const name = fs.readdirSync(process.env.LOYALPRO_LOG_DIR).find(f => f.startsWith(path.basename(t.filename).split('-')[0] + '-'));
+        const contents = fs.readFileSync(path.join(process.env.LOYALPRO_LOG_DIR, name), 'utf8');
+        console.log('file-checked', contents.includes('loyalty_card_review'), contents.includes('PRIVATE_'));
+      });
+      t.close();
+    }
+  `);
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain('loyalty_accrued');
+  expect(r.stderr).toContain('loyalty_card_review');
+  expect(r.stdout + r.stderr).not.toContain('PRIVATE_');
+  expect(r.stdout.match(/file-checked true false/g)).toHaveLength(2);
+});

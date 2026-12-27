@@ -10,6 +10,7 @@ jest.mock('./services/notifications', () => ({ handleRecordEvent: jest.fn() }));
 jest.mock('./services/care/enroll', () => ({ handleRecordEvent: jest.fn() }));
 jest.mock('./services/reminders/enroll', () => ({ handleRecordEvent: jest.fn(), handleAttribution: jest.fn() }));
 jest.mock('./services/client-upsert', () => ({ upsertClientFromYc: jest.fn() }));
+jest.mock('./services/yclients-client-identity', () => ({ currentClient: jest.fn() }));
 jest.mock('./services/agent/followup-queue', () => ({ closeByPhone: jest.fn() }));
 jest.mock('./services/agent-gate', () => ({ normalizePhoneKey: jest.fn() }));
 jest.mock('./services/webhook-security-status', () => ({ record: jest.fn() }));
@@ -28,7 +29,7 @@ function call(payload = { resource: 'finances_operation', status: 'create', data
 }
 beforeEach(() => {
   jest.resetAllMocks();
-  db.oneOrNone.mockResolvedValue(salon); db.one.mockResolvedValue({ id: 11 }); db.query.mockResolvedValue({ rows: [] });
+  db.oneOrNone.mockResolvedValue(salon); db.one.mockResolvedValue({ id: 11 }); db.query.mockResolvedValue({ rowCount: 1, rows: [] });
   external.ingestTransaction.mockResolvedValue({ action: 'inserted' }); external.cancel.mockResolvedValue({ action: 'cancelled' });
   loyalty.processFinancesOperation.mockResolvedValue(); economics.handleGoodsEvent.mockResolvedValue(); stock.handleGoodEvent.mockResolvedValue();
 });
@@ -79,7 +80,7 @@ test('external failure is recorded safely while independent live loyalty still r
   external.ingestTransaction.mockRejectedValue(Object.assign(new Error('PRIVATE_PROVIDER_PAYLOAD'), { code: '23505' }));
   const { done } = call(); await done;
   expect(loyalty.processFinancesOperation).toHaveBeenCalledTimes(1); expect(processedCalls()).toHaveLength(0);
-  expect(errorCalls()[0][1]).toEqual(['finance:23505', expect.any(Number), 11, 7]);
+  expect(errorCalls()[0][1]).toEqual(['finance:23505', expect.any(Number), 11, 7, expect.any(String), 'review', [], ['finance']]);
   expect(JSON.stringify(db.query.mock.calls)).not.toContain('PRIVATE');
 });
 test.each([{ action: 'ambiguous' }, { action: 'skipped', reason: 'invalid_date' }])('unapplied invalid/ambiguous event is not marked processed %#', async result => {
@@ -119,4 +120,11 @@ test('unhandled malformed goods event remains in durable inbox with an explicit 
   expect(errorCalls()).toHaveLength(1);
   expect(errorCalls()[0][1][0]).toBe('goods:goods_unhandled');
   expect(loyalty.processFinancesOperation).not.toHaveBeenCalled();
+});
+
+test('unknown loyalty result stays visible even when the finance mirror succeeded', async () => {
+  loyalty.processFinancesOperation.mockResolvedValueOnce({ reviewRequired: true, state: 'unknown' });
+  await call().done;
+  expect(processedCalls()).toHaveLength(0);
+  expect(errorCalls()[0][1].slice(5)).toEqual(['review', [], ['loyalty']]);
 });

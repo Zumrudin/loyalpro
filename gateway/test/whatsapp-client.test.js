@@ -76,6 +76,31 @@ test('start: каталог сессии создан, auth_state=starting', asy
   assert.deepEqual(repoCalls[0], ['setAuth', 42, 'starting']);
 });
 
+test('WhatsApp health follows the current socket and ignores queued updates from a replaced socket', async () => {
+  let now = 10;
+  const { wa, sock } = setup({ deps: { now: () => now } });
+  await open(wa, sock);
+  assert.deepEqual(wa.connectionHealth(), { connectionState: 'connected', connectionChangedAt: 10 });
+  sock.ws.isOpen = false;
+  assert.equal(wa.connectionHealth().connectionState, 'disconnected');
+  now = 20;
+  const replacement = fakeSock();
+  let finishCreation;
+  wa.d.createSocket = () => new Promise(resolve => { finishCreation = resolve; });
+  const connect = wa.connect();
+  finishCreation({ sock: replacement, saveCreds: async () => {} });
+  sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } });
+  await connect;
+  await tick();
+  assert.deepEqual(wa.connectionHealth(), { connectionState: 'connecting', connectionChangedAt: 20 });
+  assert.equal(wa.authState, 'ready');
+  now = 30;
+  replacement.ev.emit('connection.update', { connection: 'open' });
+  await tick();
+  assert.deepEqual(wa.connectionHealth(), { connectionState: 'connected', connectionChangedAt: 30 });
+  await wa.close();
+});
+
 test('qr → wait_qr с data-URL в status(); open → ready со своим номером и именем', async () => {
   const { wa, sock, repoCalls } = setup();
   await wa.start();

@@ -51,10 +51,13 @@ function mountRoutes(app) {
   app.use('/api/mobile/client', require('./mobile-client'));
 
   // ── Global API auth + role middleware ──────────────────────
+  if (process.env.FINANCE_EVOTOR_PILOT === 'true')
+    app.use('/api/evotor-pilot', require('./evotor-pilot'));
   app.use('/api', apiAuthGuard);
 
   // ── Specific prefix routes (must come before wildcard routers) ──
   app.use('/api/auth',              require('./auth'));
+  app.use('/api/staff-permissions', require('./staff-permissions'));
   app.use('/api/users',             require('./users'));
   app.use('/api/salon',             require('./salon'));
   app.use('/api/segments',          require('./segments'));
@@ -74,9 +77,9 @@ function mountRoutes(app) {
   app.use('/api/reminders',         require('./reminders'));
   app.use('/api/medical-cert',      require('./medical-cert'));
   app.use('/api/service-catalog',   require('./service-catalog'));
+  app.use('/api/abonements',        require('./abonements'));
   app.use('/api/journal',           require('./journal'));
   app.use('/api/economics',         require('./economics'));
-  app.use('/api/staff-permissions', require('./staff-permissions'));
   app.use('/api/finance',           require('./finance'));
   app.use('/api/stock',             require('./stock'));
   // «Документы»: admin-роутер ДО общего — иначе /api/edocs поймал бы и /api/edocs/admin/*.

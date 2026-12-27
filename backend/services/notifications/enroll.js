@@ -402,12 +402,17 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
   const serviceIds = snap.services.map((s) => s.id);
   const ctx = { staffId: snap.staffId, serviceIds,
     categoryIds: [...new Set(serviceIds.map((id) => catalog.map.get(String(id))).filter(Boolean))] };
+  let reviewRequired = false;
   const judge = (rule) => {
     try {
       if (evaluateRule(rule.conditions, ctx)) return YES;
       if (catalogDown && hasCategoryCondition(rule.conditions) && evaluateRule(neutralizeCategories(rule.conditions), ctx)) return NEEDS_CATALOG;
       return NO;
-    } catch (e) { log.warn(`rule #${rule.id}: ${e.message}`); return NO; }
+    } catch (_) {
+      reviewRequired = true;
+      log.warn('notification_rule_evaluation_failed');
+      return NO;
+    }
   };
 
   const client = snap.clientYcId ? await db.oneOrNone(
@@ -496,10 +501,12 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
   for (const rule of rules) {
     try {
       await applyRule(rule);
-    } catch (e) {
-      log.error(`rule #${rule.id} (${rule.trigger_type}) record=${snap.recordId}: ${e.message}`);
+    } catch (_) {
+      reviewRequired = true;
+      log.error('notification_rule_enrollment_failed');
     }
   }
+  if (reviewRequired) return { reviewRequired };
 }
 
 /**

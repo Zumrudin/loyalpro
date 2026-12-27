@@ -42,7 +42,7 @@ function nav(el) {
 const NAV_PAGE_TITLES = {
   dashboard: 'Обзор клиники', workday: 'Рабочий день', 'staff-dashboard': 'Мои результаты', clients: 'Пациенты клиники',
   journal: 'Журнал записи', records: 'Записи', chat: 'Диалоги с пациентами', care: 'Продолжение заботы',
-  'service-catalog': 'Услуги', stock: 'Склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
+  abonements: 'Абонементы', 'service-catalog': 'Услуги', stock: 'Склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
   'staff-analytics': 'Сотрудники', settings: 'Управление клиникой', edocs: 'Документы',
 };
 const NAV_ROLE_LBL = { owner: 'Владелец', admin: 'Администратор', specialist: 'Специалист', admin_cashier: 'Администратор-кассир' };
@@ -133,6 +133,7 @@ function navTo(p, opts) {
   opts = opts || {};
   if (typeof finPaymentBeforeNavigate === 'function' && !finPaymentBeforeNavigate(p)) return false;
   if (p !== 'stock' && typeof stockResetLabels === 'function') stockResetLabels();
+  if (typeof resetAbonements === 'function' && _navPage === 'abonements') resetAbonements();
   _navRevision++;
   _navLoadPromise = null;
   if (typeof vdStop === 'function') vdStop();
@@ -167,6 +168,7 @@ function navTo(p, opts) {
   if (p === 'dashboard')       { loadDashboard(); loadLs(); }
   if (p === 'workday')         loadWorkday();
   if (p === 'clients')         loadClients();
+  if (p === 'abonements') loadAbonements();
   if (p === 'service-catalog') loadServiceCatalog();
   if (p === 'journal') _navLoadPromise = Promise.resolve(loadJournal());
   if (p === 'records')         { setDefDates(); loadRecords(1); }
@@ -202,6 +204,7 @@ async function refreshFinanceAccess() {
   catch (_) { /* Existing role defaults remain available. */ }
 }
 function applyRoleNav(role) {
+  if (!['owner','admin'].includes(role) && typeof resetAbonements === 'function') resetAbonements();
   const rightsItem = document.querySelector('.stg-item[data-sec="access-rights"]');
   if (rightsItem) rightsItem.style.display = role === 'owner' ? '' : 'none';
   if (role !== 'owner') {
@@ -401,6 +404,7 @@ window.addEventListener('hashchange', () => {
 });
 
 function showLogin() {
+  if (typeof resetAbonements === 'function') resetAbonements();
   if (typeof vdStop === 'function') vdStop();
   if (typeof bcStopMonitor === 'function') bcStopMonitor();
   if (typeof edStopPolling === 'function') edStopPolling();

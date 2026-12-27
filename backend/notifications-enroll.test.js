@@ -904,7 +904,7 @@ test('сбой одного правила не мешает остальным 
     if (/INSERT INTO notification_jobs/.test(sql) && first) { first = false; throw new Error('db down'); }
     return { rowCount: 1, rows: [] };
   });
-  await expect(enroll.handleRecordEvent(salon, payload(), NOW)).resolves.toBeUndefined();
+  await expect(enroll.handleRecordEvent(salon, payload(), NOW)).resolves.toEqual({ reviewRequired: true });
   expect(db.query.mock.calls.filter(([sql]) => /INSERT INTO notification_jobs/.test(sql))).toHaveLength(2);
 });
 
@@ -1647,5 +1647,60 @@ describe('журнал: «не уведомлять клиента» (12.11.2026
     setup({ rules: [rule()], mode: 'off' });
     await enroll.handleRecordEvent(salon, payload({ api_id: '77' }), NOW);
     expect(db.oneOrNone.mock.calls.some(([sql]) => /journal_record_prefs|journal_outbox/.test(sql))).toBe(false);
+  });
+});
+
+describe('service «Запрет на отправку»', () => {
+  const blocked = [{ id: 1, title: 'Обычная услуга' }, { id: 1002, title: 'Запрет на отправку' }];
+  const reason = 'услуга «Запрет на отправку»';
+  test.each([
+    ['record_created', 'create', {}, null],
+    ['first_visit', 'create', {}, null],
+    ['record_rescheduled', 'update', {}, prevOf('2026-10-19T13:30:00+03:00')],
+    ['record_cancelled', 'update', { attendance: -1 }, prevOf('2026-10-20T13:30:00+03:00')],
+    ['visit_reminder', 'update', {}, prevOf('2026-10-19T13:30:00+03:00')],
+    ['visit_review', 'update', { attendance: 1 }, prevOf('2026-10-20T13:30:00+03:00')],
+    ['visit_after', 'update', { attendance: 1 }, prevOf('2026-10-20T13:30:00+03:00')],
+  ])('%s is skipped and existing pending jobs are cancelled', async (trigger, status, over, prev) => {
+    setup({ prev, rules: [rule({ trigger_type: trigger })] });
+    await enroll.handleRecordEvent(salon, payload({ ...over, services: blocked }, status), NOW);
+    expect(inserts()).toHaveLength(1);
+    expect(inserts()[0][9]).toBe('skipped');
+    expect(inserts()[0][13]).toBe(reason);
+    expect(cancels()).toContainEqual([salon.id, 100, reason, null]);
+    expect(db.query.mock.calls.some(([sql]) => /INSERT INTO notification_record_state/.test(sql))).toBe(true);
+  });
+  test('adding the service without changing time/status still cancels pending jobs', async () => {
+    setup({ prev: prevOf('2026-10-20T13:30:00+03:00'), rules: [] });
+    await enroll.handleRecordEvent({ ...salon, id: 42 }, payload({ services: blocked }, 'update'), NOW);
+    expect(inserts()).toHaveLength(0);
+    expect(cancels()).toContainEqual([42, 100, reason, null]);
+  });
+  test('late create without marker respects newer state with prohibition', async () => {
+    setup({ prev: prevOf('2026-10-20T13:30:00+03:00', { services: blocked }), rules: [rule()] });
+    await enroll.handleRecordEvent(salon, payload(), NOW);
+    expect(inserts()[0][9]).toBe('skipped');
+    expect(inserts()[0][13]).toBe(reason);
+    expect(db.query.mock.calls.some(([sql]) => /INSERT INTO notification_record_state/.test(sql))).toBe(false);
+  });
+  test('removing marker allows notifications for a subsequent move', async () => {
+    setup({ prev: prevOf('2026-10-19T13:30:00+03:00', { services: blocked }), rules: [rule({ trigger_type: 'record_rescheduled' })] });
+    await enroll.handleRecordEvent(salon, payload({}, 'update'), NOW);
+    expect(inserts()[0][9]).toBe('pending');
+    expect(cancels().some(p => p[2] === reason)).toBe(false);
+  });
+  test.each([true, false])('backfill respects service prohibition (dryRun=%s)', async dryRun => {
+    setup({ rules: [rule({ trigger_type: 'visit_reminder' })] });
+    const out = await enroll.backfillReminders(salon, [payload({ services: blocked }).data], NOW, { dryRun });
+    expect(out.skipped.serviceOptOut).toBe(1);
+    expect(out.queued).toBe(0);
+    expect(inserts()).toHaveLength(0);
+    if (dryRun) expect(db.query).not.toHaveBeenCalled();
+  });
+  test('backfill cannot bypass a newer prohibition absent from its snapshot', async () => {
+    setup({ prev: prevOf('2026-10-20T13:30:00+03:00', { services: blocked }), rules: [rule({ trigger_type: 'visit_reminder' })] });
+    const out = await enroll.backfillReminders(salon, [payload().data], NOW);
+    expect(out.skipped.serviceOptOut).toBe(1);
+    expect(inserts()).toHaveLength(0);
   });
 });

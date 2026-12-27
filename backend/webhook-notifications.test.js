@@ -15,6 +15,7 @@ jest.mock('./services/reminders/enroll', () => ({
   handleRecordEvent: jest.fn(async () => {}), handleAttribution: jest.fn(async () => {}),
 }));
 jest.mock('./services/client-upsert', () => ({ upsertClientFromYc: jest.fn() }));
+jest.mock('./services/yclients', () => ({ ycGet: jest.fn(async () => ({ id: 9, name: 'Synthetic' })) }));
 jest.mock('./services/agent/followup-queue', () => ({ closeByPhone: jest.fn(async () => 0) }));
 
 const { db } = require('./db');
@@ -39,7 +40,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.oneOrNone.mockResolvedValue(SALON);
   db.one.mockResolvedValue({ id: 1 });
-  db.query.mockResolvedValue({ rows: [] });
+  db.query.mockResolvedValue({ rowCount: 1, rows: [] });
   loyalty.getLoyaltySettings.mockResolvedValue({});
 });
 
@@ -69,18 +70,53 @@ test('порядок: начисление → уведомления → «За
   expect(order(notifications.handleRecordEvent)).toBeLessThan(order(reminders.handleRecordEvent));
 });
 
-test('сбой уведомлений не ломает «Заботу», напоминания и отметку обработки вебхука', async () => {
+test('сбой уведомлений сохраняет шаг для проверки, не ломает «Заботу» и напоминания', async () => {
   notifications.handleRecordEvent.mockRejectedValueOnce(new Error('boom'));
   await post(rec('create'));
   expect(care.handleRecordEvent).toHaveBeenCalledTimes(1);
   expect(reminders.handleRecordEvent).toHaveBeenCalledTimes(1);
   expect(reminders.handleAttribution).toHaveBeenCalledTimes(1);
-  expect(db.query.mock.calls.filter((c) => /SET processed=TRUE/.test(c[0]))).toHaveLength(1);
-  expect(db.query.mock.calls.some((c) => /SET error_message/.test(c[0]))).toBe(false);
+  expect(db.query.mock.calls.some(([sql]) => /SET processed=TRUE/.test(sql))).toBe(false);
+  expect(db.query.mock.calls.find(([sql]) => /SET error_message/.test(sql))[1].slice(5)).toEqual(['review', [], ['notifications']]);
 });
 
 test('не-record ресурсы уведомлений не порождают', async () => {
   await post({ resource: 'client', status: 'update', data: { id: 9 } });
   await post({ resource: 'finances_operation', status: 'create', data: { id: 3 } });
   expect(notifications.handleRecordEvent).not.toHaveBeenCalled();
+});
+
+test('unverified record outcome keeps the dependent steps for review', async () => {
+  loyalty.processRecordEvent.mockResolvedValueOnce({ reviewRequired: true });
+  await post(rec('update'));
+  expect(notifications.handleRecordEvent).not.toHaveBeenCalled();
+  const [, args] = db.query.mock.calls.find(([sql]) => /SET error_message/.test(sql));
+  expect(args.slice(5)).toEqual(['review', [], ['record', 'notifications', 'care', 'reminders', 'attribution']]);
+});
+
+test('loss of the checkpoint stops the current worker before the next effect', async () => {
+  db.query.mockResolvedValueOnce({ rowCount: 0 });
+  await post(rec('update'));
+  expect(loyalty.processRecordEvent).toHaveBeenCalledTimes(1);
+  expect(notifications.handleRecordEvent).not.toHaveBeenCalled();
+  expect(db.query).toHaveBeenCalledTimes(1);
+});
+
+test('a failed notification rule leaves only notifications for review', async () => {
+  notifications.handleRecordEvent.mockResolvedValueOnce({ reviewRequired: true });
+  await post(rec('update'));
+  expect(care.handleRecordEvent).toHaveBeenCalledTimes(1);
+  const [, args] = db.query.mock.calls.find(([sql]) => /SET error_message/.test(sql));
+  expect(args.slice(5)).toEqual(['review', [], ['notifications']]);
+});
+
+test('a stale cancellation cannot trigger dependent actions for a newer visit', async () => {
+  loyalty.processRecordEvent.mockResolvedValueOnce({ state: 'stale' });
+  await post(rec('delete'));
+  expect(notifications.handleRecordEvent).not.toHaveBeenCalled();
+  expect(care.handleRecordEvent).not.toHaveBeenCalled();
+  expect(reminders.handleRecordEvent).not.toHaveBeenCalled();
+  expect(reminders.handleAttribution).not.toHaveBeenCalled();
+  const [, args] = db.query.mock.calls.find(([sql]) => /SET error_message/.test(sql));
+  expect(args.slice(5)).toEqual(['review', [], ['record', 'notifications', 'care', 'reminders', 'attribution']]);
 });

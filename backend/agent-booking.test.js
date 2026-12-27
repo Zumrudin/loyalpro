@@ -4,7 +4,7 @@ jest.mock('./db', () => {
   const client = { query: jest.fn(async () => ({ rows: [] })), release: jest.fn() };
   return {
     db: { query: jest.fn(async () => ({ rows: [] })), any: jest.fn() },
-    pool: { connect: jest.fn(async () => client) },
+    pool: { connect: jest.fn(async () => client), query: jest.fn() },
     __client: client,
   };
 });
@@ -37,7 +37,9 @@ const registry = require('./services/agent/tools/index');
 // Программируем client.query (транзакционный клиент) по SQL.
 function programClient({ prior = null, salon = { id: 1, yclients_company_id: 100 } } = {}) {
   client.query.mockImplementation(async (sql) => {
-    if (/FROM agent_events/i.test(sql)) return { rows: prior ? [prior] : [] };
+    if (/UPDATE agent_events SET idempotency_key/i.test(sql)) return { rowCount: 1 };
+    if (/INSERT INTO agent_events/i.test(sql)) return { rows: [{ id: 8 }] };
+    if (/FROM agent_events/i.test(sql)) return { rows: prior ? [{ kind: 'booking_created', ...prior }] : [] };
     if (/FROM salons/i.test(sql)) return { rows: salon ? [salon] : [] };
     return { rows: [] };
   });
@@ -45,6 +47,7 @@ function programClient({ prior = null, salon = { id: 1, yclients_company_id: 100
 
 beforeEach(() => {
   jest.clearAllMocks();
+  dbMod.pool.query.mockReset().mockResolvedValue({ rowCount: 1 });
   client.query.mockImplementation(async () => ({ rows: [] }));
   // По умолчанию помеченная ключом запись ЖИВА — идемпотентность работает как раньше.
   ycGetRecord.mockResolvedValue({ id: 999, attendance: 0 });
@@ -88,7 +91,7 @@ describe('createBookingRecord', () => {
     clientPhone: '79001112233', clientName: 'Аня',
   };
 
-  test('создаёт запись под транзакцией с advisory-lock и логирует идемпотентно', async () => {
+  test('фиксирует намерение и освобождает соединение до создания записи', async () => {
     programClient({ prior: null });
     ycCreateRecord.mockResolvedValue({ id: 999 });
     const out = await booking.createBookingRecord(1, draft);
@@ -98,7 +101,12 @@ describe('createBookingRecord', () => {
     expect(sqls.some(s => /BEGIN/i.test(s))).toBe(true);
     expect(sqls.some(s => /pg_advisory_xact_lock/i.test(s))).toBe(true);
     expect(sqls.some(s => /INSERT INTO agent_events/i.test(s))).toBe(true);
-    expect(sqls.some(s => /COMMIT/i.test(s))).toBe(true);
+    const commit = sqls.indexOf('COMMIT');
+    expect(sqls.slice(0, commit)).toEqual(expect.arrayContaining([expect.stringContaining("'booking_pending'")]));
+    expect(client.query.mock.invocationCallOrder[commit]).toBeLessThan(ycCreateRecord.mock.invocationCallOrder[0]);
+    expect(client.release.mock.invocationCallOrder[0]).toBeLessThan(ycCreateRecord.mock.invocationCallOrder[0]);
+    expect(dbMod.pool.query).toHaveBeenCalledWith(expect.stringContaining("'booking_created'"),
+      [8, 1, booking.buildIdempotencyKey(draft), expect.any(String)]);
     expect(ycCreateRecord).toHaveBeenCalledTimes(1);
     expect(client.release).toHaveBeenCalled();
   });
@@ -144,13 +152,13 @@ describe('createBookingRecord', () => {
       expect(await booking.createBookingRecord(1, draft)).toEqual({ created: true, record_id: 1002 });
     });
 
-    // Fail-safe в неизвестность: ошибиться в сторону «уже записан» дешевле, чем
-    // создать пациенту вторую бронь на то же время.
-    test('YClients недоступен → ключ считается действующим (дубликат, как раньше)', async () => {
+    test.each([null, {}, { id: 998 }, new Error('test-timeout')])('неподтверждённая запись → сверка (%#)', async response => {
       programClient({ prior });
-      ycGetRecord.mockRejectedValue(new Error('ETIMEDOUT'));
+      if (response instanceof Error) ycGetRecord.mockRejectedValue(response);
+      else ycGetRecord.mockResolvedValue(response);
       const out = await booking.createBookingRecord(1, draft);
-      expect(out).toEqual({ created: false, duplicate: true, record_id: 999 });
+      expect(out).toMatchObject({ created: false, review_required: true });
+      expect(out.duplicate).toBeUndefined();
       expect(ycCreateRecord).not.toHaveBeenCalled();
     });
 
@@ -162,25 +170,57 @@ describe('createBookingRecord', () => {
       expect((await booking.createBookingRecord(1, draft)).created).toBe(true);
     });
 
-    test('старая строка журнала без record_id → проверять нечего, остаёмся дубликатом', async () => {
+    test('старая строка без record_id требует сверки', async () => {
       programClient({ prior: { id: 5, payload: {} } });
-      const out = await booking.createBookingRecord(1, draft);
-      expect(out.duplicate).toBe(true);
+      expect(await booking.createBookingRecord(1, draft)).toMatchObject({ created: false, review_required: true });
       expect(ycGetRecord).not.toHaveBeenCalled();
       expect(ycCreateRecord).not.toHaveBeenCalled();
     });
   });
 
-  test('ошибка YClients → created:false, ROLLBACK, без idempotency-события', async () => {
-    programClient({ prior: null });
-    ycCreateRecord.mockRejectedValue(new Error('busy'));
+  test('доказанный отказ освобождает ключ только для исходного намерения', async () => {
+    programClient();
+    ycCreateRecord.mockRejectedValue(Object.assign(new Error('MARK-error'), { status: 422 }));
     const out = await booking.createBookingRecord(1, draft);
     expect(out.created).toBe(false);
-    expect(out.error).toMatch(/busy/);
-    const sqls = client.query.mock.calls.map(c => c[0]);
-    expect(sqls.some(s => /ROLLBACK/i.test(s))).toBe(true);
-    expect(sqls.some(s => /INSERT INTO agent_events/i.test(s) && /idempotency_key/i.test(s))).toBe(false);
-    expect(client.release).toHaveBeenCalled();
+    expect(out.review_required).toBeUndefined();
+    expect(out.error).not.toContain('MARK-');
+    expect(dbMod.pool.query).toHaveBeenCalledWith(expect.stringMatching(/booking_failed.*idempotency_key = NULL/s),
+      [8, 1, booking.buildIdempotencyKey(draft), expect.any(String)]);
+  });
+
+  test.each([null, {}, { id: 0 }, { id: 'invalid' }, { id: -1 }, { id: true }, { id: 1, deleted: true }])(
+    'нет подтверждённого идентификатора → удерживаем ключ (%#)', async record => {
+      programClient();
+      ycCreateRecord.mockResolvedValue(record);
+      expect(await booking.createBookingRecord(1, draft)).toMatchObject({ created: false, review_required: true });
+      expect(dbMod.pool.query.mock.calls.some(([sql]) => /booking_created|idempotency_key = NULL/.test(sql))).toBe(false);
+    });
+
+  test.each([{ status: 503 }, { code: 'ETIMEDOUT' }])('текст лимита без HTTP 429 не разрешает повтор (%#)', async fields => {
+    programClient();
+    ycCreateRecord.mockRejectedValueOnce(Object.assign(new Error('MARK-too many requests'), fields));
+    const result = await booking.createBookingRecord(1, draft);
+    expect(result).toMatchObject({ created: false, review_required: true });
+    expect(result.error).not.toContain('MARK-');
+    expect(ycCreateRecord).toHaveBeenCalledTimes(1);
+  });
+
+  test('доказанный HTTP 429 допускает повтор под тем же ключом', async () => {
+    programClient();
+    ycCreateRecord.mockRejectedValueOnce(Object.assign(new Error('rate-limit'), { status: 429 }))
+      .mockResolvedValueOnce({ id: 1004 });
+    expect(await booking.createBookingRecord(1, draft)).toEqual({ created: true, record_id: 1004 });
+    expect(ycCreateRecord).toHaveBeenCalledTimes(2);
+    expect(client.query.mock.calls.filter(([sql]) => /INSERT INTO agent_events/.test(sql))).toHaveLength(1);
+  });
+
+  test('подтверждение потеряло право обновить намерение → сверка', async () => {
+    programClient();
+    ycCreateRecord.mockResolvedValueOnce({ id: 999 });
+    dbMod.pool.query.mockResolvedValueOnce({ rowCount: 0 });
+    expect(await booking.createBookingRecord(1, draft)).toMatchObject({ created: false, review_required: true });
+    expect(ycCreateRecord).toHaveBeenCalledTimes(1);
   });
 
   test('соединение всегда освобождается', async () => {
@@ -193,6 +233,92 @@ describe('createBookingRecord', () => {
 });
 
 describe('create_booking tool', () => {
+  describe('повтор подтверждения одного черновика', () => {
+    const input = { staff_yc_id: 55, service_yc_id: 7, datetime: '2026-08-05T12:00:00+03:00' };
+    const confirm = () => createBookingTool.run(1, input, {
+      dialogKey: 'test-dialog', clientPhone: 'test-owner', clientName: 'test-owner',
+      nowMs: Date.parse('2026-08-01T09:00:00+03:00'), liveBookings: [],
+    });
+
+    // Два соединения, один черновик. Видны только закоммиченные события.
+    // Это модель сериализации. Реальная блокировка требует проверки в PostgreSQL.
+    function connections({ failSuccessWrite = false } = {}) {
+      let committed;
+      let lock = Promise.resolve();
+      const connect = () => {
+        let pending, unlock;
+        return {
+          release: jest.fn(),
+          async query(sql, params) {
+            if (/pg_advisory_xact_lock/i.test(sql)) {
+              const previous = lock;
+              lock = new Promise(resolve => { unlock = resolve; });
+              await previous;
+            } else if (/FROM salons/i.test(sql)) {
+              return { rows: [{ id: 1, yclients_company_id: 100 }] };
+            } else if (/FROM agent_events/i.test(sql)) {
+              return { rows: committed ? [committed] : [] };
+            } else if (/INSERT INTO agent_events/i.test(sql)) {
+              pending = { id: 1, kind: 'booking_pending' };
+              return { rows: [pending] };
+            } else if (/COMMIT|ROLLBACK/i.test(sql)) {
+              if (/COMMIT/i.test(sql) && pending) committed = pending;
+              pending = undefined;
+              unlock?.();
+            }
+            return { rows: [] };
+          },
+        };
+      };
+      dbMod.pool.query.mockImplementation(async (sql, params) => {
+        if (/booking_created/.test(sql)) {
+          if (failSuccessWrite) throw new Error('test-write-failure');
+          committed = { id: 1, kind: 'booking_created', payload: JSON.parse(params[3]) };
+        }
+        return { rowCount: 1 };
+      });
+      dbMod.pool.connect.mockResolvedValueOnce(connect()).mockResolvedValueOnce(connect());
+    }
+
+    test.each(['event-write', 'response-lost'])('%s → без повторного создания и ложного подтверждения', async fault => {
+      connections({ failSuccessWrite: fault === 'event-write' });
+      const accepted = [];
+      ycCreateRecord.mockImplementation(async () => {
+        const id = 999 + accepted.length;
+        accepted.push(id);
+        if (fault === 'response-lost' && accepted.length === 1) {
+          throw Object.assign(new Error('test-timeout'), { code: 'ETIMEDOUT' });
+        }
+        return { id };
+      });
+      const first = await confirm();
+      const retry = await confirm();
+      const outcome = result => ({
+        review: result.review_required, created: result.created, duplicate: !!result.duplicate, error: !!result.error,
+      });
+      const unresolved = { review: true, created: false, duplicate: false, error: true };
+      expect({ calls: ycCreateRecord.mock.calls.length, accepted, first: outcome(first), retry: outcome(retry) })
+        .toEqual({ calls: 1, accepted: [999], first: unresolved, retry: unresolved });
+    });
+
+    test('параллельное подтверждение до ответа CRM требует сверки', async () => {
+      connections();
+      let finish;
+      const response = new Promise(resolve => { finish = resolve; });
+      let started;
+      const sending = new Promise(resolve => { started = resolve; });
+      ycCreateRecord.mockImplementation(() => { started(); return response; });
+      const first = confirm();
+      await sending;
+      const second = await confirm();
+      finish({ id: 999 });
+      expect(await first).toEqual({ created: true, record_id: 999 });
+      expect(second).toMatchObject({ created: false, review_required: true });
+      expect(ycCreateRecord).toHaveBeenCalledTimes(1);
+      expect(ycGetRecord).not.toHaveBeenCalled();
+    });
+  });
+
   // Провал записи ИМЕННО по времени → guard перезапрашивает свежие старты той же
   // услуги у того же мастера и кладёт их в available_slots.
   describe('перезапрос слотов при отказе по времени', () => {
@@ -203,7 +329,7 @@ describe('create_booking tool', () => {
 
     beforeEach(() => {
       programClient({ prior: null });
-      ycCreateRecord.mockRejectedValue(new Error('Выбранное время недоступно'));
+      ycCreateRecord.mockRejectedValue(Object.assign(new Error('Выбранное время недоступно'), { status: 422 }));
       getSlots.run.mockResolvedValue({ slots: [{ time: '15:00', datetime: '2026-08-05T15:00:00+03:00' }] });
     });
 
@@ -289,8 +415,13 @@ describe('tools registry', () => {
       'get_available_slots', 'get_client', 'get_client_visit_history', 'get_parallel_slots',
       'get_sequential_slots', 'list_client_bookings', 'list_services', 'list_staff', 'modify_booking_services',
       'reschedule_booking', 'search_knowledge_base', 'get_bonus_balance', 'get_client_abonements',
-      'send_price_list',
+      'send_price_list', 'prepare_additional_booking',
     ].sort());
     for (const n of names) expect(typeof registry.handlers[n]).toBe('function');
+    const additional = require('./services/agent/tools/prepare-additional-booking');
+    for (const mode of [registry, registry.catalogMode]) {
+      expect(mode.schemas).toContain(additional.schema);
+      expect(mode.handlers.prepare_additional_booking).toBe(additional.run);
+    }
   });
 });

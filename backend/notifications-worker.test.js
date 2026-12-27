@@ -1466,3 +1466,14 @@ describe('transport.isDefiniteRejection — экспортирован и реш
     expect(real.isDefiniteRejection(undefined)).toBe(false);
   });
 });
+
+describe('service prohibition before delivery', () => {
+  test.each(['record_created', 'record_rescheduled', 'record_cancelled', 'visit_reminder', 'visit_review', 'visit_after', 'first_visit'])('%s cannot send a previously queued notification', async trigger_type => {
+    setup({ st: state({ services: [{ id: 1002, title: 'Запрет на отправку' }] }) });
+    await worker.processOne(job({ salon_id: 42, trigger_type }), { mode: 'live' });
+    expect(transport.sendMessage).not.toHaveBeenCalled();
+    expect(transport.sendFile).not.toHaveBeenCalled();
+    expect(db.oneOrNone.mock.calls.find(([sql]) => /FROM notification_record_state/.test(sql))[1]).toEqual([42, 100]);
+    expect(db.query.mock.calls.some(([, p]) => p?.includes('услуга «Запрет на отправку»'))).toBe(true);
+  });
+});

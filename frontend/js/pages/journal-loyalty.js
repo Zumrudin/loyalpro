@@ -65,7 +65,7 @@ function jrLySection(title, list, error, filter, render, emptyWord) {
   else {
     const shown = filter === 'all' ? list : list.filter(x => x.active);
     const hidden = list.length - shown.length;
-    inner = (shown.length ? shown.map(render).join('') : `<p class="jr-hint">${filter === 'all' ? `${emptyWord} нет.` : `Активных ${emptyWord.toLowerCase()} нет.`}</p>`)
+    inner = (error ? '<p class="jr-hint">'+jrEscape(error)+'</p>' : '') + (shown.length ? shown.map(render).join('') : `<p class="jr-hint">${filter === 'all' ? `${emptyWord} нет.` : `Активных ${emptyWord.toLowerCase()} нет.`}</p>`)
       + (hidden > 0 ? `<p class="jr-hint">Скрыто неактивных: ${hidden}.</p>` : '');
   }
   return `<section class="jr-ly-section"><h3>${jrEscape(title)}</h3>${inner}</section>`;

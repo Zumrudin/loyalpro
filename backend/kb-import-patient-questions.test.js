@@ -1,10 +1,17 @@
 'use strict';
 
+jest.mock('dotenv', () => ({ config: jest.fn() }));
 jest.mock('./db', () => ({ db: {} }));
 jest.mock('./services/agent-rag', () => ({}));
 
 const data = require('./scripts/kb-content/patient-questions-by-service-2026-10');
-const { buildUpdatedBody, containsMoney } = require('./scripts/kb-import-patient-questions');
+// The CLI reads a URL at import time. No database or local settings are needed here.
+function loadHelpers() {
+  const env = jest.replaceProperty(process, 'env', { DATABASE_URL: 'about:blank' });
+  try { return require('./scripts/kb-import-patient-questions'); }
+  finally { env.restore(); }
+}
+const { buildUpdatedBody, containsMoney } = loadHelpers();
 
 describe('patient questions KB import', () => {
   test('FAQ-контент не содержит конкретных денежных сумм', () => {

@@ -230,6 +230,7 @@ async function run(salonId, input, ctx = {}) {
     clientName,
     comment: input.comment,
   });
+  if (res?.review_required) return res;
   // Лимит тратят только УСПЕШНЫЕ записи (и не дубли): неудачная попытка не должна
   // блокировать честную переигровку с тем же гостем.
   if (thirdParty && res && res.created === true && !res.duplicate) {

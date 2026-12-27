@@ -25,3 +25,30 @@ test('preview reports targets and skipped separately without inventing unchanged
  const h=harness();h.run(`svcState.data={categories:[],services:[]};svcState.reconcile={targets:[{serviceId:1,target:{assignments:[]}}],sourceCounts:{services:2},skippedServices:1,removedInactiveAssignments:3,exceptions:[],canApply:true}`);
  const html=h.context.svcReconcileMarkup();expect(html).toContain('К обновлению услуг: 1');expect(html).toContain('Без переноса: 1');expect(html).toContain('назначений: 3');expect(html).not.toContain('без изменений: 0');
 });
+
+test('category branches start closed, open only on click and close descendants',()=>{
+ const h=harness();h.run(`svcState.data={categories:[{id:1,title:'Root'},{id:2,title:'Child',parent_id:1},{id:3,title:'Leaf',parent_id:2},{id:4,title:'Other'}],services:[]};svcRender()`);
+ expect(h.get('svcTree').innerHTML).toContain('aria-expanded="false"');
+ expect(h.get('svcTree').innerHTML).not.toContain('data-category="2"');
+ h.context.svcSelectCategory(1);
+ expect(h.get('svcTree').innerHTML).toContain('data-category="2"');
+ expect(h.get('svcTree').innerHTML).not.toContain('data-category="3"');
+ h.context.svcSelectCategory(2);
+ expect(h.get('svcTree').innerHTML).toContain('data-category="3"');
+ h.run('svcRender()');expect(h.get('svcTree').innerHTML).toContain('data-category="3"');
+ h.context.svcSelectCategory(1);h.context.svcSelectCategory(1);
+ expect(h.get('svcTree').innerHTML).toContain('data-category="2"');
+ expect(h.get('svcTree').innerHTML).not.toContain('data-category="3"');
+});
+test('a service with primary and secondary membership appears once in a parent list',()=>{
+ const h=harness();h.run(`svcState.data={categories:[{id:1,title:'Root'},{id:2,parent_id:1,title:'A'},{id:3,parent_id:1,title:'B'}],services:[{id:8,title:'Synthetic',category_id:2,secondary_category_ids:[3],duration:30,active:true}]};svcSelectCategory(1)`);
+ expect(h.get('svcList').innerHTML.match(/data-edit-service="8"/g)).toHaveLength(1);
+});
+test('primary and secondary categories do not duplicate a service in parent results',()=>{
+ const h=harness();h.run(`svcState.data={categories:[{id:1,title:'Root'},{id:2,title:'A',parent_id:1},{id:3,title:'B',parent_id:1}],services:[{id:8,title:'Shared',category_id:2,secondary_category_ids:[3],active:true,duration:30}]};svcSelectCategory(1)`);
+ expect(h.get('svcList').innerHTML.match(/data-edit-service="8"/g)).toHaveLength(1);
+ h.context.svcSelectCategory(3);
+ expect(h.get('svcList').innerHTML).toContain('Shared');
+ h.get('svcAll').onclick();
+ expect(h.get('svcList').innerHTML.match(/data-edit-service="8"/g)).toHaveLength(1);
+});

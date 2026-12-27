@@ -12,8 +12,10 @@ function navigation(role) {
     .map(match => ({ dataset: { p: match[1], roles: match[2] }, style: {}, classList: { add() {}, remove() {} } }));
   const context = vm.createContext({ window: { addEventListener() {} }, document: {
     addEventListener() {},
+    querySelector: () => null,
+    getElementById: () => null,
     querySelectorAll(selector) {
-      if (/nav-grp|nav-sec-t/.test(selector)) return [];
+      if (/nav-grp|nav-sec-t|data-mobile-nav/.test(selector)) return [];
       const requested = selector.match(/data-p="([^"]+)"/);
       return requested ? items.filter(item => item.dataset.p === requested[1]) : items;
     },

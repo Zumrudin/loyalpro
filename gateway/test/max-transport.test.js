@@ -5,15 +5,41 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('events');
 const { MaxTransport, MaxServerError } = require('../lib/max/transport');
+const { encodeFrame, decodeFrame } = require('../lib/max/codec');
 
 class FakeWs extends EventEmitter {
   constructor(url, opts) { super(); this.url = url; this.opts = opts; this.sent = []; this.closed = false; FakeWs.last = this; setImmediate(() => this.emit('open')); }
-  send(data, cb) { this.sent.push(JSON.parse(data)); if (cb) cb(); }
+  send(data, cb) { assert.ok(Buffer.isBuffer(data)); this.sent.push(decodeFrame(data)); if (cb) cb(); }
   close() { this.closed = true; setImmediate(() => this.emit('close', 1000, Buffer.from(''))); }
   terminate() { this.terminated = true; setImmediate(() => this.emit('close', 1006, Buffer.from(''))); }
-  reply(frame) { this.emit('message', Buffer.from(JSON.stringify({ ver: 11, ...frame }))); }
+  reply(frame) { this.emit('message', encodeFrame({ ver: 11, ...frame })); }
 }
 const mk = (o = {}) => new MaxTransport({ url: 'wss://x/websocket', WebSocket: FakeWs, pingIntervalMs: 0, requestTimeoutMs: 50, ...o });
+
+test('sequence exhaustion reconnects without sending a duplicate request', async () => {
+  const t = mk(); await t.connect(); t.seq = 32768;
+  await assert.rejects(t.request(1), e => e.code === 'transport_closed' && e.sent === false);
+  assert.equal(FakeWs.last.sent.length, 0);
+  assert.equal(FakeWs.last.terminated, true);
+  t.close();
+});
+
+test('server PING is acknowledged; RECONNECT closes the transport', async () => {
+  const t = mk(); await t.connect();
+  FakeWs.last.reply({ cmd: 0, seq: 9, opcode: 1 });
+  assert.deepEqual(FakeWs.last.sent[0], { ver: 11, cmd: 1, seq: 9, opcode: 1 });
+  FakeWs.last.reply({ cmd: 0, seq: 10, opcode: 3 });
+  assert.equal(FakeWs.last.terminated, true);
+  t.close();
+});
+
+test('encoding failure does not leave a pending request or leak payload', async () => {
+  const t = mk(); await t.connect();
+  const circular = {}; circular.self = circular;
+  await assert.rejects(t.request(64, circular), e => e.code === 'encode_error' && e.sent === false);
+  assert.equal(t.pending.size, 0); assert.equal(FakeWs.last.sent.length, 0);
+  t.close();
+});
 
 test('connect: заголовки UA/Origin; request шлёт кадр ver 11 cmd 0 с растущим seq и резолвит payload ответа', async () => {
   const t = mk();
@@ -44,6 +70,20 @@ test('таймаут запроса → ошибка code=timeout; ответ п
   const t = mk({ requestTimeoutMs: 10 }); await t.connect();
   await assert.rejects(t.request(1, {}), (e) => e.code === 'timeout' && e.opcode === 1);
   FakeWs.last.reply({ cmd: 1, seq: 0, opcode: 1, payload: {} });   // не бросает
+  assert.equal(t.lastPingAckAt, null);
+  t.close();
+});
+
+test('only a matching successful PING response refreshes the transport acknowledgement', async () => {
+  const t = mk({ now: () => 42 });
+  await t.connect();
+  const request = t.request(1, { interactive: true });
+  FakeWs.last.reply({ cmd: 0, seq: 0, opcode: 1 });
+  FakeWs.last.reply({ cmd: 1, seq: 1, opcode: 1 });
+  assert.equal(t.lastPingAckAt, null);
+  FakeWs.last.reply({ cmd: 1, seq: 0, opcode: 1 });
+  await request;
+  assert.equal(t.lastPingAckAt, 42);
   t.close();
 });
 
@@ -54,7 +94,7 @@ test('push сервера (cmd 0) → событие push; ack шлёт cmd 1 с
   FakeWs.last.reply({ cmd: 0, seq: 77, opcode: 128, payload: { chatId: 5, message: { id: '9' } } });
   assert.equal(got.length, 1); assert.equal(got[0].opcode, 128);
   t.ack(got[0], { chatId: 5, messageId: '9' });
-  assert.deepEqual(FakeWs.last.sent.at(-1), { ver: 11, cmd: 1, seq: 77, opcode: 128, payload: { chatId: 5, messageId: '9' } });
+  assert.deepEqual(FakeWs.last.sent.at(-1), { ver: 11, cmd: 1, seq: 77, opcode: 128, payload: { chatId: 5, messageId: 9 } });
   t.close();
 });
 
@@ -113,7 +153,7 @@ test('ответ на PING (в т.ч. ошибкой сервера) обнул�
   let n = 0;
   const origSend = FakeWs.last.send.bind(FakeWs.last);
   const ws = FakeWs.last;
-  ws.send = (data, cb) => { origSend(data, cb); const f = JSON.parse(data); if (f.opcode === 1 && (n++ % 2 === 0)) setImmediate(() => ws.reply({ cmd: 3, seq: f.seq, opcode: 1, payload: { error: 'x' } })); };
+  ws.send = (data, cb) => { origSend(data, cb); const f = decodeFrame(data); if (f.opcode === 1 && (n++ % 2 === 0)) setImmediate(() => ws.reply({ cmd: 3, seq: f.seq, opcode: 1, payload: { error: 'x' } })); };
   try {
     await new Promise(r => setTimeout(r, 60));
     assert.notEqual(ws.terminated, true);

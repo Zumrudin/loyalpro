@@ -13,6 +13,7 @@ jest.mock('./db', () => ({
 jest.mock('./services/yclients', () => ({ ycGet: jest.fn(), ycHeaders: jest.fn(() => ({})) }));
 jest.mock('axios', () => jest.fn());
 jest.mock('./services/paper-folders', () => ({ safely: jest.fn() }));
+jest.mock('./services/stock/consumables', () => ({ applyAttendance: jest.fn() }));
 jest.mock('./services/journal/reference-cache', () => ({
   getReference: jest.fn(), getBonusPercent: jest.fn(), learnBonusPercent: jest.fn(),
 }));

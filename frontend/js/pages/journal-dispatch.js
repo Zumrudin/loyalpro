@@ -1,4 +1,4 @@
-// Журнал записи: «Отправить в YClients» и сверка операций. Общая глобальная область с journal.js.
+// Журнал записи: «Отправить графики в YClients» и сверка операций. Общая глобальная область с journal.js.
 async function jrReviewPending() {
   if (!jrCanEditJournal()) return false;
   const request = ++journal.modalRequest;
@@ -19,7 +19,7 @@ async function jrReviewPending() {
   } catch (e) { if (request === journal.modalRequest) jrMessage(e.message); }
 }
 
-// «Отправить в YClients»: journal changes wait locally; this sends the records
+// «Отправить графики в YClients»: journal changes wait locally; this sends the records
 // whose visit falls into the chosen period (all their waiting changes).
 function jrUpdateDispatchButton(unsent) {
   const button = jrEl('jrDispatch');

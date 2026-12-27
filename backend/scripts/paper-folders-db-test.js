@@ -96,6 +96,40 @@ async function main() {
     module,exports:module.exports,Date,require:id=>{assert.ok(Object.hasOwn(allowed,id),`Unexpected dependency ${id}`);return allowed[id];}
   },{filename:sourceFile});
   svc = module.exports;
+  await test('capacity migration upgrades existing 2000 check and preserves assignments',async()=>{
+    const c=await client();
+    await query('ALTER TABLE paper_folders DROP CONSTRAINT paper_folders_number_capacity3000_check');
+    await query('ALTER TABLE paper_folders ADD CONSTRAINT paper_folders_number_check CHECK(number BETWEEN 1 AND 2000)');
+    await query('INSERT INTO paper_folders(salon_id,client_id,number) VALUES(1,$1,2000)',[c.id]);
+    await assert.rejects(query('UPDATE paper_folders SET number=2001 WHERE salon_id=1'),{code:'23514'});
+    await query(PAPER_FOLDERS_DDL);await query(PAPER_FOLDERS_DDL);
+    assert.equal((await folder(c)).number,2000);
+    await query('UPDATE paper_folders SET number=3000 WHERE salon_id=1');
+    await assert.rejects(query('UPDATE paper_folders SET number=3001 WHERE salon_id=1'),{code:'23514'});
+  });
+  await test('backfill external YClients selection includes missing history and isolates tenant',async()=>{
+    const {run}=require('./paper-folders-backfill');
+    const a=await client(1,{yc:88001}),b=await client(1,{yc:88002}),foreign=await client(2,{yc:88003});
+    const selection={salonId:1,source:'yclients-attended-records-and-current-clients',at:new Date().toISOString(),clients:[{ycId:88001,name:'Я синтетический'},{ycId:88002,name:'А синтетический'}]};
+    const q=await pool.connect();try{
+      assert.equal((await run(q,1)).eligible,0);
+      assert.equal((await run(q,1,{selection})).eligible,2);
+      assert.equal((await svc.get(1,b.id)).number,null);
+      const backup=path.join(root,'external-backfill.json');
+      await run(q,1,{selection,write:true,backup});
+      assert.equal((await svc.get(1,b.id)).number,1);
+      assert.equal((await svc.get(1,a.id)).number,2);
+      assert.equal((await svc.get(2,foreign.id)).number,null);
+      const n=Number((await one('SELECT count(*) n FROM paper_folder_events')).n);
+      assert.equal((await run(q,1,{selection,write:true,backup})).changed,0);
+      assert.equal(Number((await one('SELECT count(*) n FROM paper_folder_events')).n),n);
+      await assert.rejects(run(q,2,{selection}),/Invalid or stale/);
+      await assert.rejects(run(q,1,{selection:{...selection,at:'2000-01-01'}}),/Invalid or stale/);
+      await assert.rejects(run(q,1,{selection:{...selection,clients:[...selection.clients,{ycId:88003,name:'Foreign synthetic'}]}}),/unmatched/);
+      await assert.rejects(run(q,1,{selection:{...selection,clients:[selection.clients[0],selection.clients[0]]}}),/Invalid selection/);
+      assert.equal(JSON.parse(fs.readFileSync(backup)).selectionDigest.length,64);
+    }finally{q.release();}
+  });
   await test('backfill alphabet, attended only, reserves, tenants, dry run and repeat',async()=>{
     const {run,plan}=require('./paper-folders-backfill');
     const a=await client(1,{yc:80001}),b=await client(1,{yc:80002}),cancelled=await client(),future=await client(),foreign=await client(2);
@@ -121,12 +155,12 @@ async function main() {
       const count=Number((await one('SELECT count(*) n FROM paper_folder_events')).n);
       assert.equal((await run(q,1,{write:true,backup})).changed,0);
       assert.equal(Number((await one('SELECT count(*) n FROM paper_folder_events')).n),count);
-      assert.throws(()=>plan(Array.from({length:2001},(_,id)=>({id,name:'Synthetic'})),[]),/capacity/);
+      assert.throws(()=>plan(Array.from({length:3001},(_,id)=>({id,name:'Synthetic'})),[]),/capacity/);
       assert.throws(()=>plan([], [{archived:true}]),/Archived/);
     }finally{q.release();}
   });
-  await test('concurrent allocations cover 1..2000, exhaustion has no 2001, archive frees smallest slot',async()=>{
-    await query(`INSERT INTO clients(salon_id,name) SELECT 1,'Synthetic capacity fixture' FROM generate_series(1,2001)`);
+  await test('concurrent allocations cover 1..3000, exhaustion has no 3001, archive frees smallest slot',async()=>{
+    await query(`INSERT INTO clients(salon_id,name) SELECT 1,'Synthetic capacity fixture' FROM generate_series(1,3001)`);
     const ids = (await query('SELECT id FROM clients ORDER BY id')).rows.map(r=>r.id);
     // bookingCreated requires a provider id; reconcile uses real persisted tomorrow appointments.
     await query(`INSERT INTO records(salon_id,client_id,yclients_record_id,visit_date,visit_datetime,status,raw_payload)
@@ -135,7 +169,7 @@ async function main() {
     const allocations=await Promise.allSettled(Array.from({length:24},async()=>{ while(index<ids.length){const id=ids[index++];await svc.reconcile(1,id);} }));
     for(const allocation of allocations)if(allocation.status==='rejected')throw allocation.reason;
     const summary=await one('SELECT count(number)::int n,min(number) lo,max(number) hi,count(DISTINCT number)::int unique_n FROM paper_folders');
-    assert.deepEqual(summary,{n:2000,lo:1,hi:2000,unique_n:2000});
+    assert.deepEqual(summary,{n:3000,lo:1,hi:3000,unique_n:3000});
     const full=await svc.day(1,tomorrow);assert.equal(full.free,0);assert.equal(full.items.filter(i=>i.number==null).length,1);
     const waiting=await one('SELECT client_id FROM paper_folders WHERE number IS NULL');
     await query('UPDATE clients SET visits_count=3 WHERE id=$1',[waiting.client_id]);
@@ -390,16 +424,17 @@ async function main() {
       assert.equal(item.task,entry.task,`number=${entry.number} archived=${entry.archived} prepared=${entry.prepared} committed=${entry.committed}`);
       assert.equal(item.number,entry.number);assert.equal(item.archived,entry.archived);assert.equal(item.prepared,entry.prepared);
       assert.equal(item.needsNumber,entry.number===null);
+      assert.equal(item.isPrimary,!entry.committed);
     }
     assert.deepEqual((await query('SELECT * FROM paper_folders ORDER BY id')).rows,before);
     assert.equal(Number((await one('SELECT count(*) n FROM paper_folder_events')).n),0);
   });
-  await test('manual 2000 accepted, same-tenant collision rejected, other tenant independent',async()=>{
+  await test('manual 3000 accepted, same-tenant collision rejected, other tenant independent',async()=>{
     const a=await client(),b=await client(),other=await client(2);
-    assert.equal((await svc.update(1,a.id,null,{number:2000})).number,2000);
-    await assert.rejects(svc.update(1,b.id,null,{number:2000}),{status:409});
-    assert.equal((await svc.update(2,other.id,null,{number:2000})).number,2000);
-    for(const number of [0,2001,1.5,'1'])await assert.rejects(svc.update(1,b.id,null,{number}),{status:400});
+    assert.equal((await svc.update(1,a.id,null,{number:3000})).number,3000);
+    await assert.rejects(svc.update(1,b.id,null,{number:3000}),{status:409});
+    assert.equal((await svc.update(2,other.id,null,{number:3000})).number,3000);
+    for(const number of [0,3001,1.5,'1'])await assert.rejects(svc.update(1,b.id,null,{number}),{status:400});
     await assert.rejects(svc.update(1,a.id,null,{archived:false}),{status:409});
     await assert.rejects(svc.update(1,a.id,null,{prepared:false}),{status:409});
   });

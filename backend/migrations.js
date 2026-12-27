@@ -50,6 +50,27 @@ async function runMigrations(client) {
   await client.query(JOURNAL_LOCAL_DDL);
   await client.query(JOURNAL_PREFS_DDL);
   await client.query(JOURNAL_HISTORY_INDEX_DDL);
+  // New deliveries only. No replay or backfill of historical webhook_logs.
+  await client.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS webhook_logs_salon_log_uq ON webhook_logs (salon_id, id);
+    CREATE TABLE IF NOT EXISTS webhook_work (
+      company_id TEXT NOT NULL,
+      salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+      log_id BIGINT NOT NULL,
+      FOREIGN KEY (salon_id, log_id) REFERENCES webhook_logs(salon_id, id) ON DELETE CASCADE,
+      remaining TEXT[] NOT NULL,
+      review TEXT[] NOT NULL DEFAULT '{}',
+      recovery_attempted BOOLEAN NOT NULL DEFAULT FALSE,
+      state TEXT NOT NULL DEFAULT 'running' CHECK (state IN ('running','review','done','failed')),
+      lease_owner UUID NOT NULL,
+      lease_until TIMESTAMPTZ NOT NULL DEFAULT now() + interval '5 minutes',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (salon_id, log_id)
+    );
+    CREATE INDEX IF NOT EXISTS webhook_work_open_idx
+      ON webhook_work (salon_id, state, lease_until, log_id) WHERE state <> 'done';
+  `);
+
   // Unified money/bonus ledger (12.11.2026): additive, written only by services/finance-ops.js.
   await client.query(FINANCE_OPS_DDL);
 
@@ -90,6 +111,9 @@ async function runMigrations(client) {
       ADD COLUMN IF NOT EXISTS cashback_amount NUMERIC DEFAULT 0
   `).catch(() => {});
 
+  // Independent of the legacy global claim. No backfill or writer switch.
+  await client.query(CASHBACK_OPERATIONS_DDL);
+
   // ── Staff analytics tables ─────────────────────────────────────
   await client.query(`
     CREATE TABLE IF NOT EXISTS staff_members (
@@ -106,13 +130,14 @@ async function runMigrations(client) {
   `).catch(() => {});
 
   await client.query(SERVICE_STAFF_ASSIGNMENTS_DDL);
+  // Local manual finance documents; staff_members must exist before its tenant FK.
   await client.query(FINANCE_MANUAL_DDL);
   await client.query(FINANCE_EXTERNAL_DDL);
   await client.query(FINANCE_CASHBOX_DDL);
   await client.query(FINANCE_SETTINGS_DDL);
-  await client.query(STAFF_PERMISSIONS_DDL);
   await client.query(FINANCE_EXCHANGE_DDL);
   await client.query(PAYROLL_ABONEMENT_DDL);
+  await client.query(ABONEMENTS_DDL);
   await client.query(SERVICE_CATEGORY_PHOTOS_DDL);
 
   await client.query(`
@@ -210,6 +235,9 @@ async function runMigrations(client) {
   await client.query(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE
   `).catch(() => {});
+
+  // The staff permission trigger references both users.role and users.is_active.
+  await client.query(STAFF_PERMISSIONS_DDL);
 
   await client.query(`
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE
@@ -3130,7 +3158,7 @@ const STOCK_DDL = [
     yclients_txn_id BIGINT,
     source TEXT NOT NULL CHECK (source IN ('webhook','reconcile','backfill','loyalpro','opening','inventory')),
     occurred_at TIMESTAMPTZ NOT NULL, recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    deleted_at TIMESTAMPTZ, comment TEXT
+    deleted_at TIMESTAMPTZ, comment TEXT, consumable_auto boolean NOT NULL DEFAULT false
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS stock_movements_txn_uq ON stock_movements (salon_id, yclients_txn_id) WHERE yclients_txn_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS stock_movements_good ON stock_movements (salon_id, good_row_id, storage_id) WHERE deleted_at IS NULL`,
@@ -3410,6 +3438,64 @@ const STOCK_CATALOG_COLUMNS = [
   'comment TEXT', 'local_note TEXT', 'loyalty_abonement_type_id BIGINT', 'loyalty_certificate_type_id BIGINT',
   'yc_last_change_date TIMESTAMPTZ', 'stock_active BOOLEAN NOT NULL DEFAULT TRUE',
 ];
+const CASHBACK_OPERATIONS_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS uq_clients_salon_id_id ON clients(salon_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_lct_cashback_posting
+  ON loyalty_card_transactions(salon_id,client_id,id,amount);
+CREATE TABLE IF NOT EXISTS cashback_operations (
+  salon_id INTEGER NOT NULL REFERENCES salons(id),
+  yclients_record_id BIGINT NOT NULL CHECK (yclients_record_id > 0),
+  cycle INTEGER NOT NULL CHECK (cycle > 0),
+  kind TEXT NOT NULL CHECK (kind IN ('accrual','reversal')),
+  client_id INTEGER NOT NULL,
+  yclients_card_id BIGINT,
+  amount NUMERIC(12,2) NOT NULL,
+  state TEXT NOT NULL CHECK (state IN
+    ('pending','sending','external_confirmed','confirmed','rejected','unknown','review')),
+  loyalty_txn_id INTEGER,
+  source_client_id INTEGER,
+  source_loyalty_txn_id INTEGER,
+  source_amount NUMERIC(12,2),
+  source_kind TEXT GENERATED ALWAYS AS
+    (CASE WHEN kind='reversal' THEN 'accrual' ELSE 'reversal' END) STORED,
+  source_cycle INTEGER GENERATED ALWAYS AS
+    (CASE WHEN kind='reversal' THEN cycle ELSE cycle-1 END) STORED,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (salon_id,yclients_record_id,cycle,kind),
+  UNIQUE (salon_id,loyalty_txn_id),
+  UNIQUE (salon_id,yclients_record_id,cycle,kind,client_id,loyalty_txn_id,amount),
+  CHECK (amount <> 'NaN'::numeric AND
+    ((kind='accrual' AND amount > 0) OR (kind='reversal' AND amount < 0))),
+  CHECK ((state='confirmed') = (loyalty_txn_id IS NOT NULL)),
+  FOREIGN KEY (salon_id,client_id) REFERENCES clients(salon_id,id),
+  FOREIGN KEY (salon_id,client_id,loyalty_txn_id,amount)
+    REFERENCES loyalty_card_transactions(salon_id,client_id,id,amount),
+  -- Only the first accrual has no predecessor. A reversal must identify its
+  -- original recipient. A new cycle may have a different recipient.
+  CHECK (CASE WHEN kind='accrual' AND cycle=1
+    THEN source_client_id IS NULL AND source_loyalty_txn_id IS NULL AND source_amount IS NULL
+    ELSE source_client_id IS NOT NULL AND source_loyalty_txn_id IS NOT NULL AND source_amount IS NOT NULL END),
+  CHECK (kind <> 'reversal' OR (client_id=source_client_id AND -amount <= source_amount)),
+  FOREIGN KEY (salon_id,yclients_record_id,source_cycle,source_kind,source_client_id,source_loyalty_txn_id,source_amount)
+    REFERENCES cashback_operations(salon_id,yclients_record_id,cycle,kind,client_id,loyalty_txn_id,amount)
+);
+-- A confirmed provider response must be recoverable without another card write.
+ALTER TABLE cashback_operations
+  ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'card' CHECK(channel IN ('local','card','observed')),
+  ADD COLUMN IF NOT EXISTS provider_company_id TEXT,
+  ADD COLUMN IF NOT EXISTS visit_id BIGINT,
+  ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS paid_amount NUMERIC NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS cashback_pct NUMERIC,
+  ADD COLUMN IF NOT EXISTS level_key TEXT,
+  ADD COLUMN IF NOT EXISTS count_visit BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS reversal_requested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE records ADD COLUMN IF NOT EXISTS cashback_counters_imported BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS cashback_operations_unresolved ON cashback_operations(salon_id,client_id,state)
+  WHERE state NOT IN ('confirmed','rejected') OR reversal_requested;
+`;
+
 const FINANCE_OPS_DDL = `
 CREATE TABLE IF NOT EXISTS finance_operations (
  id BIGSERIAL PRIMARY KEY,
@@ -3775,6 +3861,7 @@ DO $$ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS finance_manual_date ON finance_manual_documents(salon_id,occurred_at);
 `;
+module.exports.CASHBACK_OPERATIONS_DDL = CASHBACK_OPERATIONS_DDL;
 module.exports.FINANCE_MANUAL_DDL = FINANCE_MANUAL_DDL;
 
 // Complete external cash mirror, independent of positive-only revenue reports.
@@ -3809,89 +3896,7 @@ CREATE INDEX IF NOT EXISTS finance_external_observed ON finance_external_operati
 `;
 module.exports.FINANCE_EXTERNAL_DDL = FINANCE_EXTERNAL_DDL;
 
-// Messenger connection monitoring: no backfill; sending remains opt-in.
-const MESSENGER_HEALTH_DDL = `
-CREATE UNIQUE INDEX IF NOT EXISTS messenger_accounts_salon_id_id_uq ON messenger_accounts(salon_id,id);
-CREATE TABLE IF NOT EXISTS messenger_health_settings (
-  salon_id integer PRIMARY KEY REFERENCES salons(id),
-  enabled boolean NOT NULL DEFAULT false,
-  channels text[] NOT NULL DEFAULT ARRAY['tdlib','whatsapp','max'],
-  sender_account_id integer,
-  group_id text, topic_id integer,
-  backup_enabled boolean NOT NULL DEFAULT false,
-  version bigint NOT NULL DEFAULT 1,
-  destination_version bigint NOT NULL DEFAULT 1,
-  verified_at timestamptz, test_delivered_at timestamptz, backup_test_delivered_at timestamptz,
-  lease_token uuid, lease_until timestamptz, next_check_at timestamptz, heartbeat_at timestamptz,
-  manual_check_at timestamptz, manual_test_at timestamptz,
-  FOREIGN KEY(salon_id,sender_account_id) REFERENCES messenger_accounts(salon_id,id)
-);
-CREATE TABLE IF NOT EXISTS messenger_health_states (
-  salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
-  channel text NOT NULL, account_id integer, provider text,
-  status text, reason_code text, source text, auth_state text, connection_state text,
-  checked_at timestamptz, last_success_at timestamptz,
-  sample_at timestamptz, sample_account_id integer, sample_provider text, first_failure_at timestamptz, failures integer NOT NULL DEFAULT 0, successes integer NOT NULL DEFAULT 0,
-  paused_until timestamptz, PRIMARY KEY(salon_id,channel)
-);
-CREATE TABLE IF NOT EXISTS messenger_health_incidents (
-  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
-  channel text NOT NULL, reason_code text NOT NULL, affected_channels text[] NOT NULL DEFAULT '{}',
-  opened_at timestamptz NOT NULL, closed_at timestamptz, next_reminder_at timestamptz,
-  reminder_number integer NOT NULL DEFAULT 0, PRIMARY KEY(salon_id,id)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS messenger_health_open_uq ON messenger_health_incidents(salon_id,channel) WHERE closed_at IS NULL;
-CREATE TABLE IF NOT EXISTS messenger_health_outbox (
-  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
-  incident_id bigint, kind text NOT NULL, reminder_number integer NOT NULL DEFAULT 0,
-  destination_version bigint NOT NULL, sender_account_id integer NOT NULL, group_id text NOT NULL, topic_id integer,
-  route text NOT NULL DEFAULT 'mila', status text NOT NULL DEFAULT 'pending', reason_code text,
-  attempts integer NOT NULL DEFAULT 0, poll_count integer NOT NULL DEFAULT 0, delivery_id text,
-  lease_token uuid, lease_until timestamptz, due_at timestamptz NOT NULL DEFAULT now(),
-  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY(salon_id,id), FOREIGN KEY(salon_id,incident_id) REFERENCES messenger_health_incidents(salon_id,id),
-  FOREIGN KEY(salon_id,sender_account_id) REFERENCES messenger_accounts(salon_id,id),
-  UNIQUE(salon_id,incident_id,kind,reminder_number,destination_version)
-);
-CREATE INDEX IF NOT EXISTS messenger_health_due_idx ON messenger_health_outbox(salon_id,due_at,id) WHERE status IN ('pending','accepted','sending');
-CREATE TABLE IF NOT EXISTS messenger_health_pause_audit (
-  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
-  channel text NOT NULL, actor_id integer NOT NULL, paused_until timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(salon_id,id)
-);`;
-module.exports.MESSENGER_HEALTH_DDL = MESSENGER_HEALTH_DDL;
-
-const PAYROLL_ABONEMENT_DDL = `
-CREATE TABLE IF NOT EXISTS payroll_abonement_checks (
-  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
-  record_id BIGINT NOT NULL,
-  document_id BIGINT NOT NULL,
-  source_fingerprint TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('complete', 'failed', 'unsupported')),
-  service_ids BIGINT[] NOT NULL DEFAULT '{}',
-  attempted_at TIMESTAMPTZ NOT NULL,
-  checked_at TIMESTAMPTZ,
-  revision BIGINT NOT NULL DEFAULT 1,
-  PRIMARY KEY (salon_id, record_id, document_id)
-);
-CREATE TABLE IF NOT EXISTS payroll_abonement_usage (
-  salon_id INTEGER NOT NULL,
-  yclients_txn_id BIGINT NOT NULL,
-  record_id BIGINT NOT NULL,
-  document_id BIGINT NOT NULL,
-  sale_item_id BIGINT NOT NULL,
-  service_id BIGINT NOT NULL,
-  status_id INTEGER NOT NULL CHECK (status_id = 1),
-  amount NUMERIC(16,2) NOT NULL CHECK (amount >= 0),
-  PRIMARY KEY (salon_id, yclients_txn_id),
-  FOREIGN KEY (salon_id, record_id, document_id)
-    REFERENCES payroll_abonement_checks (salon_id, record_id, document_id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS payroll_abonement_usage_check_idx
-  ON payroll_abonement_usage (salon_id, record_id, document_id);
-`;
-module.exports.PAYROLL_ABONEMENT_DDL = PAYROLL_ABONEMENT_DDL;
-
+// Signed IDs distinguish local cashboxes from established YClients account IDs.
 const FINANCE_CASHBOX_DDL = `
 CREATE SEQUENCE IF NOT EXISTS finance_local_cashbox_ids AS BIGINT MAXVALUE 999999999999999;
 CREATE TABLE IF NOT EXISTS finance_cashboxes (
@@ -3990,6 +3995,169 @@ END $$;
 `;
 module.exports.FINANCE_CASHBOX_DDL = FINANCE_CASHBOX_DDL;
 
+const FINANCE_REFUND_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS stock_documents_salon_id_uq ON stock_documents(salon_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS stock_movements_salon_id_uq ON stock_movements(salon_id,id);
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_documents'::regclass AND conname='stock_documents_kind_with_return') THEN
+   ALTER TABLE stock_documents DROP CONSTRAINT IF EXISTS stock_documents_kind_check,
+     ADD CONSTRAINT stock_documents_kind_with_return CHECK(kind IN ('receipt','writeoff','sale','move','inventory','consumable','opening','return')) NOT VALID;
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS finance_refunds (
+ id BIGSERIAL PRIMARY KEY,
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ source_id BIGINT NOT NULL,
+ operation_id BIGINT NOT NULL,
+ source_document_id BIGINT,
+ return_document_id BIGINT,
+ request_key UUID NOT NULL,
+ request_hash TEXT NOT NULL,
+ amount NUMERIC(14,2) NOT NULL CHECK(amount>0),
+ UNIQUE(salon_id,id), UNIQUE(salon_id,request_key), UNIQUE(salon_id,operation_id),
+ FOREIGN KEY(salon_id,source_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,operation_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,source_document_id) REFERENCES stock_documents(salon_id,id),
+ FOREIGN KEY(salon_id,return_document_id) REFERENCES stock_documents(salon_id,id),
+ CHECK((source_document_id IS NULL)=(return_document_id IS NULL)),
+ CHECK(source_id<>operation_id)
+);
+CREATE INDEX IF NOT EXISTS finance_refunds_source_idx ON finance_refunds(salon_id,source_id,id);
+CREATE INDEX IF NOT EXISTS finance_refunds_stock_idx ON finance_refunds(salon_id,source_document_id) WHERE source_document_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS finance_refund_lines (
+ salon_id INTEGER NOT NULL,
+ refund_id BIGINT NOT NULL,
+ movement_id BIGINT NOT NULL,
+ qty NUMERIC(14,4) NOT NULL CHECK(qty>0),
+ PRIMARY KEY(salon_id,refund_id,movement_id),
+ FOREIGN KEY(salon_id,refund_id) REFERENCES finance_refunds(salon_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(salon_id,movement_id) REFERENCES stock_movements(salon_id,id)
+);
+CREATE TABLE IF NOT EXISTS finance_external_refund_requests (
+ id BIGSERIAL PRIMARY KEY,
+ salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+ source_id BIGINT NOT NULL,
+ reversal_id BIGINT,
+ request_key UUID NOT NULL,
+ amount NUMERIC(14,2) NOT NULL CHECK(amount>0),
+ reason VARCHAR(500) NOT NULL,
+ opened_by INTEGER NOT NULL,
+ verified_by INTEGER,
+ voucher_before NUMERIC(14,4),
+ voucher_remaining NUMERIC(14,4),
+ voucher_unit TEXT CHECK(voucher_unit IN ('money','sessions')),
+ evidence VARCHAR(500),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ verified_at TIMESTAMPTZ,
+ UNIQUE(salon_id,request_key), UNIQUE(salon_id,reversal_id),
+ FOREIGN KEY(salon_id,source_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,reversal_id) REFERENCES finance_operations(salon_id,id),
+ FOREIGN KEY(salon_id,opened_by) REFERENCES users(salon_id,id),
+ FOREIGN KEY(salon_id,verified_by) REFERENCES users(salon_id,id),
+ CHECK(source_id IS DISTINCT FROM reversal_id),
+ CHECK(voucher_remaining IS NULL OR (voucher_remaining>=0 AND voucher_before>=voucher_remaining))
+);
+CREATE INDEX IF NOT EXISTS finance_external_refund_source_idx ON finance_external_refund_requests(salon_id,source_id,id);
+ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS closed_by INTEGER;
+ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS prior_verifications JSONB NOT NULL DEFAULT '[]';
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_external_refund_requests'::regclass
+   AND conname='finance_external_refund_closed_actor_fk') THEN
+   ALTER TABLE finance_external_refund_requests ADD CONSTRAINT finance_external_refund_closed_actor_fk
+     FOREIGN KEY(salon_id,closed_by) REFERENCES users(salon_id,id) NOT VALID;
+ END IF;
+END $$;
+`;
+module.exports.FINANCE_REFUND_DDL = FINANCE_REFUND_DDL;
+module.exports.STOCK_DDL = STOCK_DDL;
+module.exports.STOCK_CONSUMABLE_STATE_DDL = STOCK_CONSUMABLE_STATE_DDL;
+module.exports.STOCK_CONSUMABLE_MIRROR_DDL = STOCK_CONSUMABLE_MIRROR_DDL;
+
+// Historical service compensation only. Never import sale state or client fields.
+const PAYROLL_ABONEMENT_DDL = `
+CREATE TABLE IF NOT EXISTS payroll_abonement_checks (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  record_id BIGINT NOT NULL,
+  document_id BIGINT NOT NULL,
+  source_fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('complete', 'failed', 'unsupported')),
+  service_ids BIGINT[] NOT NULL DEFAULT '{}',
+  attempted_at TIMESTAMPTZ NOT NULL,
+  checked_at TIMESTAMPTZ,
+  revision BIGINT NOT NULL DEFAULT 1,
+  PRIMARY KEY (salon_id, record_id, document_id)
+);
+CREATE TABLE IF NOT EXISTS payroll_abonement_usage (
+  salon_id INTEGER NOT NULL,
+  yclients_txn_id BIGINT NOT NULL,
+  record_id BIGINT NOT NULL,
+  document_id BIGINT NOT NULL,
+  sale_item_id BIGINT NOT NULL,
+  service_id BIGINT NOT NULL,
+  status_id INTEGER NOT NULL CHECK (status_id = 1),
+  amount NUMERIC(16,2) NOT NULL CHECK (amount >= 0),
+  PRIMARY KEY (salon_id, yclients_txn_id),
+  FOREIGN KEY (salon_id, record_id, document_id)
+    REFERENCES payroll_abonement_checks (salon_id, record_id, document_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS payroll_abonement_usage_check_idx
+  ON payroll_abonement_usage (salon_id, record_id, document_id);
+`;
+module.exports.PAYROLL_ABONEMENT_DDL = PAYROLL_ABONEMENT_DDL;
+
+// Messenger connection monitoring: no backfill; sending remains opt-in.
+const MESSENGER_HEALTH_DDL = `
+CREATE UNIQUE INDEX IF NOT EXISTS messenger_accounts_salon_id_id_uq ON messenger_accounts(salon_id,id);
+CREATE TABLE IF NOT EXISTS messenger_health_settings (
+  salon_id integer PRIMARY KEY REFERENCES salons(id),
+  enabled boolean NOT NULL DEFAULT false,
+  channels text[] NOT NULL DEFAULT ARRAY['tdlib','whatsapp','max'],
+  sender_account_id integer,
+  group_id text, topic_id integer,
+  backup_enabled boolean NOT NULL DEFAULT false,
+  version bigint NOT NULL DEFAULT 1,
+  destination_version bigint NOT NULL DEFAULT 1,
+  verified_at timestamptz, test_delivered_at timestamptz, backup_test_delivered_at timestamptz,
+  lease_token uuid, lease_until timestamptz, next_check_at timestamptz, heartbeat_at timestamptz,
+  manual_check_at timestamptz, manual_test_at timestamptz,
+  FOREIGN KEY(salon_id,sender_account_id) REFERENCES messenger_accounts(salon_id,id)
+);
+CREATE TABLE IF NOT EXISTS messenger_health_states (
+  salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  channel text NOT NULL, account_id integer, provider text,
+  status text, reason_code text, source text, auth_state text, connection_state text,
+  checked_at timestamptz, last_success_at timestamptz,
+  sample_at timestamptz, sample_account_id integer, sample_provider text, first_failure_at timestamptz, failures integer NOT NULL DEFAULT 0, successes integer NOT NULL DEFAULT 0,
+  paused_until timestamptz, PRIMARY KEY(salon_id,channel)
+);
+CREATE TABLE IF NOT EXISTS messenger_health_incidents (
+  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  channel text NOT NULL, reason_code text NOT NULL, affected_channels text[] NOT NULL DEFAULT '{}',
+  opened_at timestamptz NOT NULL, closed_at timestamptz, next_reminder_at timestamptz,
+  reminder_number integer NOT NULL DEFAULT 0, PRIMARY KEY(salon_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS messenger_health_open_uq ON messenger_health_incidents(salon_id,channel) WHERE closed_at IS NULL;
+CREATE TABLE IF NOT EXISTS messenger_health_outbox (
+  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  incident_id bigint, kind text NOT NULL, reminder_number integer NOT NULL DEFAULT 0,
+  destination_version bigint NOT NULL, sender_account_id integer NOT NULL, group_id text NOT NULL, topic_id integer,
+  route text NOT NULL DEFAULT 'mila', status text NOT NULL DEFAULT 'pending', reason_code text,
+  attempts integer NOT NULL DEFAULT 0, poll_count integer NOT NULL DEFAULT 0, delivery_id text,
+  lease_token uuid, lease_until timestamptz, due_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(salon_id,id), FOREIGN KEY(salon_id,incident_id) REFERENCES messenger_health_incidents(salon_id,id),
+  FOREIGN KEY(salon_id,sender_account_id) REFERENCES messenger_accounts(salon_id,id),
+  UNIQUE(salon_id,incident_id,kind,reminder_number,destination_version)
+);
+CREATE INDEX IF NOT EXISTS messenger_health_due_idx ON messenger_health_outbox(salon_id,due_at,id) WHERE status IN ('pending','accepted','sending');
+CREATE TABLE IF NOT EXISTS messenger_health_pause_audit (
+  id bigserial, salon_id integer NOT NULL REFERENCES messenger_health_settings(salon_id),
+  channel text NOT NULL, actor_id integer NOT NULL, paused_until timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(salon_id,id)
+);`;
+module.exports.MESSENGER_HEALTH_DDL = MESSENGER_HEALTH_DDL;
+
 const FINANCE_SETTINGS_DDL = `
 CREATE TABLE IF NOT EXISTS finance_fiscal_commands (
   salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
@@ -4017,6 +4185,58 @@ CREATE TABLE IF NOT EXISTS finance_receipt_settings (
   settings JSONB NOT NULL
 );`;
 module.exports.FINANCE_SETTINGS_DDL = FINANCE_SETTINGS_DDL;
+
+// Effective financial access stays in finance_user_permissions. No backfill is required.
+const STAFF_PERMISSIONS_DDL = `
+CREATE TABLE IF NOT EXISTS staff_permission_templates (
+  id SERIAL,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  name VARCHAR(100) NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
+  policy JSONB NOT NULL,
+  PRIMARY KEY(salon_id,id),
+  UNIQUE(salon_id,name)
+);
+CREATE TABLE IF NOT EXISTS staff_permission_assignments (
+  salon_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  version INTEGER NOT NULL CHECK(version > 0),
+  baseline JSONB,
+  source JSONB,
+  PRIMARY KEY(salon_id,user_id),
+  FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id) ON DELETE CASCADE
+);
+ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS appointment_actions TEXT[];
+CREATE OR REPLACE FUNCTION bump_staff_permission_role_version() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  INSERT INTO staff_permission_assignments(salon_id,user_id,version)
+  VALUES(NEW.salon_id,NEW.id,1)
+  ON CONFLICT(salon_id,user_id) DO UPDATE SET version=staff_permission_assignments.version+1;
+  RETURN NEW;
+END; $fn$;
+DO $ddl$
+BEGIN
+  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='users'::regclass
+                AND tgname='staff_permission_role_changed') THEN
+    CREATE TRIGGER staff_permission_role_changed AFTER UPDATE OF role,is_active ON users
+    FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role OR OLD.is_active IS DISTINCT FROM NEW.is_active)
+    EXECUTE FUNCTION bump_staff_permission_role_version();
+  END IF;
+END; $ddl$;
+CREATE TABLE IF NOT EXISTS staff_permission_audit (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  id BIGSERIAL,
+  actor_id INTEGER NOT NULL,
+  subject_type TEXT NOT NULL CHECK(subject_type IN ('user','template')),
+  subject_id INTEGER NOT NULL,
+  event TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  changed_keys TEXT[] NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(salon_id,id)
+);`;
+module.exports.STAFF_PERMISSIONS_DDL = STAFF_PERMISSIONS_DDL;
 
 const FINANCE_EXCHANGE_DDL = `
 CREATE TABLE IF NOT EXISTS finance_exchange_files (
@@ -4117,137 +4337,6 @@ CREATE INDEX IF NOT EXISTS finance_exchange_rows_document_idx
 `;
 module.exports.FINANCE_EXCHANGE_DDL = FINANCE_EXCHANGE_DDL;
 
-const FINANCE_REFUND_DDL = `
-CREATE UNIQUE INDEX IF NOT EXISTS stock_documents_salon_id_uq ON stock_documents(salon_id,id);
-CREATE UNIQUE INDEX IF NOT EXISTS stock_movements_salon_id_uq ON stock_movements(salon_id,id);
-DO $$ BEGIN
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='stock_documents'::regclass AND conname='stock_documents_kind_with_return') THEN
-   ALTER TABLE stock_documents DROP CONSTRAINT IF EXISTS stock_documents_kind_check,
-     ADD CONSTRAINT stock_documents_kind_with_return CHECK(kind IN ('receipt','writeoff','sale','move','inventory','consumable','opening','return')) NOT VALID;
- END IF;
-END $$;
-CREATE TABLE IF NOT EXISTS finance_refunds (
- id BIGSERIAL PRIMARY KEY,
- salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
- source_id BIGINT NOT NULL,
- operation_id BIGINT NOT NULL,
- source_document_id BIGINT,
- return_document_id BIGINT,
- request_key UUID NOT NULL,
- request_hash TEXT NOT NULL,
- amount NUMERIC(14,2) NOT NULL CHECK(amount>0),
- UNIQUE(salon_id,id), UNIQUE(salon_id,request_key), UNIQUE(salon_id,operation_id),
- FOREIGN KEY(salon_id,source_id) REFERENCES finance_operations(salon_id,id),
- FOREIGN KEY(salon_id,operation_id) REFERENCES finance_operations(salon_id,id),
- FOREIGN KEY(salon_id,source_document_id) REFERENCES stock_documents(salon_id,id),
- FOREIGN KEY(salon_id,return_document_id) REFERENCES stock_documents(salon_id,id),
- CHECK((source_document_id IS NULL)=(return_document_id IS NULL)),
- CHECK(source_id<>operation_id)
-);
-CREATE INDEX IF NOT EXISTS finance_refunds_source_idx ON finance_refunds(salon_id,source_id,id);
-CREATE INDEX IF NOT EXISTS finance_refunds_stock_idx ON finance_refunds(salon_id,source_document_id) WHERE source_document_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS finance_refund_lines (
- salon_id INTEGER NOT NULL,
- refund_id BIGINT NOT NULL,
- movement_id BIGINT NOT NULL,
- qty NUMERIC(14,4) NOT NULL CHECK(qty>0),
- PRIMARY KEY(salon_id,refund_id,movement_id),
- FOREIGN KEY(salon_id,refund_id) REFERENCES finance_refunds(salon_id,id) ON DELETE CASCADE,
- FOREIGN KEY(salon_id,movement_id) REFERENCES stock_movements(salon_id,id)
-);
-CREATE TABLE IF NOT EXISTS finance_external_refund_requests (
- id BIGSERIAL PRIMARY KEY,
- salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
- source_id BIGINT NOT NULL,
- reversal_id BIGINT,
- request_key UUID NOT NULL,
- amount NUMERIC(14,2) NOT NULL CHECK(amount>0),
- reason VARCHAR(500) NOT NULL,
- opened_by INTEGER NOT NULL,
- verified_by INTEGER,
- voucher_before NUMERIC(14,4),
- voucher_remaining NUMERIC(14,4),
- voucher_unit TEXT CHECK(voucher_unit IN ('money','sessions')),
- evidence VARCHAR(500),
- created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
- verified_at TIMESTAMPTZ,
- UNIQUE(salon_id,request_key), UNIQUE(salon_id,reversal_id),
- FOREIGN KEY(salon_id,source_id) REFERENCES finance_operations(salon_id,id),
- FOREIGN KEY(salon_id,reversal_id) REFERENCES finance_operations(salon_id,id),
- FOREIGN KEY(salon_id,opened_by) REFERENCES users(salon_id,id),
- FOREIGN KEY(salon_id,verified_by) REFERENCES users(salon_id,id),
- CHECK(source_id IS DISTINCT FROM reversal_id),
- CHECK(voucher_remaining IS NULL OR (voucher_remaining>=0 AND voucher_before>=voucher_remaining))
-);
-CREATE INDEX IF NOT EXISTS finance_external_refund_source_idx ON finance_external_refund_requests(salon_id,source_id,id);
-ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
-ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS closed_by INTEGER;
-ALTER TABLE finance_external_refund_requests ADD COLUMN IF NOT EXISTS prior_verifications JSONB NOT NULL DEFAULT '[]';
-DO $$ BEGIN
- IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='finance_external_refund_requests'::regclass
-   AND conname='finance_external_refund_closed_actor_fk') THEN
-   ALTER TABLE finance_external_refund_requests ADD CONSTRAINT finance_external_refund_closed_actor_fk
-     FOREIGN KEY(salon_id,closed_by) REFERENCES users(salon_id,id) NOT VALID;
- END IF;
-END $$;
-`;
-module.exports.FINANCE_REFUND_DDL = FINANCE_REFUND_DDL;
-
-module.exports.STOCK_DDL = STOCK_DDL;
-module.exports.STOCK_CONSUMABLE_MIRROR_DDL = STOCK_CONSUMABLE_MIRROR_DDL;
-module.exports.STOCK_CONSUMABLE_STATE_DDL = STOCK_CONSUMABLE_STATE_DDL;
-
-const STAFF_PERMISSIONS_DDL = `
-CREATE TABLE IF NOT EXISTS staff_permission_templates (
-  id SERIAL,
-  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
-  name VARCHAR(100) NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
-  policy JSONB NOT NULL,
-  PRIMARY KEY(salon_id,id),
-  UNIQUE(salon_id,name)
-);
-CREATE TABLE IF NOT EXISTS staff_permission_assignments (
-  salon_id INTEGER NOT NULL,
-  user_id INTEGER NOT NULL,
-  version INTEGER NOT NULL CHECK(version > 0),
-  baseline JSONB,
-  source JSONB,
-  PRIMARY KEY(salon_id,user_id),
-  FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id) ON DELETE CASCADE
-);
-ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS appointment_actions TEXT[];
-CREATE OR REPLACE FUNCTION bump_staff_permission_role_version() RETURNS trigger
-LANGUAGE plpgsql AS $fn$
-BEGIN
-  INSERT INTO staff_permission_assignments(salon_id,user_id,version)
-  VALUES(NEW.salon_id,NEW.id,1)
-  ON CONFLICT(salon_id,user_id) DO UPDATE SET version=staff_permission_assignments.version+1;
-  RETURN NEW;
-END; $fn$;
-DO $ddl$
-BEGIN
-  IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='users'::regclass
-                AND tgname='staff_permission_role_changed') THEN
-    CREATE TRIGGER staff_permission_role_changed AFTER UPDATE OF role,is_active ON users
-    FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role OR OLD.is_active IS DISTINCT FROM NEW.is_active)
-    EXECUTE FUNCTION bump_staff_permission_role_version();
-  END IF;
-END; $ddl$;
-CREATE TABLE IF NOT EXISTS staff_permission_audit (
-  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
-  id BIGSERIAL,
-  actor_id INTEGER NOT NULL,
-  subject_type TEXT NOT NULL CHECK(subject_type IN ('user','template')),
-  subject_id INTEGER NOT NULL,
-  event TEXT NOT NULL,
-  version INTEGER NOT NULL,
-  changed_keys TEXT[] NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY(salon_id,id)
-);`;
-module.exports.STAFF_PERMISSIONS_DDL = STAFF_PERMISSIONS_DDL;
-
 // Unedited rows keep NULL. Keep each locally edited value and the upstream
 // value separately, including when a later import refreshes the source field.
 const LOCAL_CLIENT_PROFILE_DDL = `
@@ -4276,3 +4365,35 @@ const LOCAL_CLIENT_PROFILE_DDL = `
     END IF;
   END $$;`;
 module.exports.LOCAL_CLIENT_PROFILE_DDL = LOCAL_CLIENT_PROFILE_DDL;
+
+const ABONEMENTS_DDL = `
+CREATE TABLE IF NOT EXISTS abonement_groups (
+ salon_id INTEGER NOT NULL REFERENCES salons(id), id SERIAL, title TEXT NOT NULL,
+ archived BOOLEAN NOT NULL DEFAULT FALSE, PRIMARY KEY(salon_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS abonement_group_name ON abonement_groups(salon_id,lower(title)) WHERE NOT archived;
+CREATE TABLE IF NOT EXISTS abonement_types (
+ salon_id INTEGER NOT NULL REFERENCES salons(id), id SERIAL, group_id INTEGER,
+ definition JSONB NOT NULL, archived BOOLEAN NOT NULL DEFAULT FALSE,
+ PRIMARY KEY(salon_id,id), FOREIGN KEY(salon_id,group_id) REFERENCES abonement_groups(salon_id,id)
+);
+CREATE TABLE IF NOT EXISTS abonement_passes (
+ salon_id INTEGER NOT NULL REFERENCES salons(id), id SERIAL, client_id INTEGER NOT NULL,
+ type_id INTEGER, number TEXT NOT NULL, state JSONB NOT NULL,
+ external_id TEXT, source_hash TEXT, PRIMARY KEY(salon_id,id),
+ UNIQUE(salon_id,number), UNIQUE(salon_id,external_id),
+ CHECK ((external_id IS NULL) = (source_hash IS NULL)),
+ FOREIGN KEY(salon_id,type_id) REFERENCES abonement_types(salon_id,id),
+ FOREIGN KEY(salon_id,client_id) REFERENCES clients(salon_id,id)
+);
+CREATE INDEX IF NOT EXISTS abonement_client ON abonement_passes(salon_id,client_id,id);
+CREATE TABLE IF NOT EXISTS abonement_events (
+ salon_id INTEGER NOT NULL, id BIGSERIAL, pass_id INTEGER NOT NULL,
+ actor_id INTEGER, occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+ request_id UUID, external_id TEXT, payload JSONB NOT NULL,
+ PRIMARY KEY(salon_id,id), FOREIGN KEY(salon_id,pass_id) REFERENCES abonement_passes(salon_id,id),
+ UNIQUE(salon_id,request_id), UNIQUE(salon_id,pass_id,external_id)
+);
+CREATE INDEX IF NOT EXISTS abonement_history ON abonement_events(salon_id,pass_id,occurred_at DESC,id DESC);
+`;
+module.exports.ABONEMENTS_DDL = ABONEMENTS_DDL;

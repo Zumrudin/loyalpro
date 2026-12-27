@@ -1,6 +1,13 @@
 'use strict';
 
+jest.mock('./config', () => ({ LLM_PAID_ENABLED: true }));
+jest.mock('./db', () => ({ withTransaction: fn => fn({ query: mockCounter }) }));
+const mockCounter = jest.fn();
 const kb = require('./services/kb-assistant');
+
+beforeEach(() => {
+  mockCounter.mockReset().mockResolvedValue({ rows: [{ calls: 1 }] });
+});
 
 function fakeFetch(payload, ok = true, status = 200) {
   return async () => ({ ok, status, json: async () => payload });
@@ -31,6 +38,8 @@ describe('embedTextDirect', () => {
     const vec = await kb.embedTextDirect('x', { free: 'F', paid: 'P', model: 'm', fetchFn });
     expect(vec).toEqual([1, 2]);
     expect(calls).toBe(2);
+    expect(mockCounter.mock.calls.map(([, params]) => params[1]))
+      .toEqual(['global_day', 'global_day', 'paid_day']);
   });
 });
 

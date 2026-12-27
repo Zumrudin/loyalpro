@@ -63,7 +63,7 @@ async function main() {
           { key: 'pending:synthetic', clientId: null, outboxId: 12, isPrimary: true, name: 'Новый пациент из очереди', number: 3, time: '10:00', prepared: false, task: 'Создать пакет документов' },
           { key: 'pending:synthetic', clientId: null, outboxId: 13, name: 'Повторная запись из очереди', number: 3, time: '15:00', prepared: false },
         ];
-        return send({ date: url.searchParams.get('date'), capacity: 2000, updatedAt: '2030-01-02T09:30:00Z', occupied: listMode === 'full' ? 2000 : 2, free: listMode === 'full' ? 0 : 1998, items });
+        return send({ date: url.searchParams.get('date'), capacity: 3000, updatedAt: '2030-01-02T09:30:00Z', occupied: listMode === 'full' ? 3000 : 2, free: listMode === 'full' ? 0 : 2998, items });
       }
       if (url.pathname === '/api/clients/7') return send({ client: { id: 7, name: 'Синтетический пациент', bonus_balance: 0, total_spent: 0, visits_count: 0, paper_folder: folder }, history: [], records: [] });
       if (url.pathname === '/api/clients/7/card-transactions') return send({ local: [], yclients: [] });
@@ -150,17 +150,17 @@ async function main() {
     folder = { number: null, archived: false, prepared: false, archivedAt: null };
     await page.evaluate(() => openCD(7));
     await page.click('#cdPaperFolder summary');
-    await page.type('#cdPaperNumber', '2001');
+    await page.type('#cdPaperNumber', '3001');
     writesBefore = writes.length;
     await page.click('#cdPaperNumberSave');
     assert.equal(writes.length, writesBefore);
-    await page.$eval('#cdPaperNumber', element => { element.value = '2000'; });
+    await page.$eval('#cdPaperNumber', element => { element.value = '3000'; });
     await page.click('#cdPaperNumberSave');
-    await page.waitForFunction(() => document.querySelector('#cdPaperFolder .ct').textContent.includes('2000'));
-    assert.deepEqual(writes.at(-1).body, { number: 2000 });
-    assert.equal(folder.number, 2000);
+    await page.waitForFunction(() => document.querySelector('#cdPaperFolder .ct').textContent.includes('3000'));
+    assert.deepEqual(writes.at(-1).body, { number: 3000 });
+    assert.equal(folder.number, 3000);
 
-    folder = { number: 2000, archived: true, prepared: true, archivedAt: '2030-01-01T09:00:00Z' };
+    folder = { number: 3000, archived: true, prepared: true, archivedAt: '2030-01-01T09:00:00Z' };
     await page.evaluate(() => openCD(7));
     assert.equal(await page.$eval('#cdPaperArchive', element => element.disabled), true);
     assert((await page.$eval('#cdPaperFolder', element => element.textContent)).includes('полностью оплаченного визита'));
@@ -192,7 +192,7 @@ async function main() {
     assert(await page.$eval('#page-workday .g32', element => element.firstElementChild.id === 'wdFolders'));
     assert.deepEqual(errors, []);
     assert(writes.every(write => write.method === 'PATCH' && (/^\/api\/clients\/\d+\/paper-folder$/.test(write.path) || /^\/api\/paper-folders\/outbox\/\d+$/.test(write.path))));
-    console.log(`PASS (${role}): actual index/assets; renamed folder panel replaces records card in first grid column; tomorrow Moscow, numeric order, client/provisional patient deduplication and preparation, refreshed time, archived preparation, full pool/error isolation, ${role === 'admin_cashier' ? 'cashier startup and Care restriction' : 'archive cancel/failure/success, number bounds/2000, archived package return'}, desktop/mobile; all API effects synthetic.`);
+    console.log(`PASS (${role}): actual index/assets; renamed folder panel replaces records card in first grid column; tomorrow Moscow, numeric order, client/provisional patient deduplication and preparation, refreshed time, archived preparation, full pool/error isolation, ${role === 'admin_cashier' ? 'cashier startup and Care restriction' : 'archive cancel/failure/success, number bounds/3000, archived package return'}, desktop/mobile; all API effects synthetic.`);
   } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));

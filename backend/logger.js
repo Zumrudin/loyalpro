@@ -18,9 +18,14 @@ function reportFailure(kind) {
   process.stderr.write(`loyalpro-logging: ${kind}; console logging remains active\n`);
 }
 
+// Sync processes untrusted CRM payloads. Only event codes and aggregate
+// counters may reach either transport, never an exception's message or stack.
+const syncEvent = /^loyalty_[a-z_]+(?: (?:page|attempt|records|clients|orphans|total|new)=\d+)*$/;
 const lineFormat = printf(({ level, message, timestamp, module, stack }) => {
   const mod = module ? `[${module}]` : '';
-  const msg = stack || message;
+  const msg = module === 'Sync'
+    ? (typeof message === 'string' && syncEvent.test(message) ? message : 'loyalty_redacted')
+    : stack || message;
   return `${timestamp} [${level.toUpperCase().padEnd(5)}] ${mod} ${msg}`;
 });
 

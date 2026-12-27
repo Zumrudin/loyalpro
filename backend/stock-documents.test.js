@@ -16,7 +16,7 @@ const body = () => ({ kind: 'receipt', storageId: 1, docDate: now, lines: [{ goo
 beforeEach(() => {
   jest.resetAllMocks();
   store.listDocumentPayments.mockResolvedValue([]);
-  query.mockResolvedValue({ rows: [{ now }] });
+  query.mockImplementation(async sql => ({ rows: /FROM finance_refunds/.test(sql) ? [] : [{ now }] }));
   pool.connect.mockResolvedValue({ query, release });
   store.listStorages.mockResolvedValue([{ id: 1, is_active: true, for_service: true, for_sale: false }, { id: 2, is_active: false }]);
   store.listGoods.mockResolvedValue([{ id: 10, stock_active: true, unit_equals: 5, category_path: [{ id: 7 }], local_category: 'test' }]);
@@ -228,7 +228,6 @@ test.each(['opening'])('generic cancellation cannot partially undo %s', async ki
 test('sale cancellation cancels finance operations in the movement transaction', async () => {
   const fin = require('./services/finance-ops');
   store.documentById.mockResolvedValue({ id: 30, kind: 'sale', origin: 'loyalpro', status: 'posted' });
-  query.mockImplementation(async sql => ({ rows: sql.includes('finance_refunds') ? [] : [{ id: 1 }] }));
   await docs.cancel(1, 9, 30, 'test');
   const tx = store.cancelDocument.mock.calls[0][0];
   expect(store.softDeleteDocumentMovements).toHaveBeenCalledWith(tx, 1, 30);
@@ -290,4 +289,34 @@ test('detail includes supplier and only current receipt lines',async()=>{
   store.supplierById.mockResolvedValue({title:'Synthetic supplier'});
   store.listMovementsByDocument.mockResolvedValue([{qty:2},{qty:1,deleted_at:now}]);
   expect(await docs.detail(1,30)).toMatchObject({supplier_title:'Synthetic supplier',is_paid:true,paid_at:now,lines:[{qty:2}]});
+});
+
+test('paid receipt validates tenant account, rolls both ledgers back on failure, and replays by key', async () => {
+  const request = { ...body(), isPaid: true, accountId: 7, requestId: '00000000-0000-4000-8000-000000000001' };
+  const ops = require('./services/finance-ops');
+  await expect(docs.create(1, 9, request)).rejects.toMatchObject({ status: 400 });
+  expect(query).toHaveBeenCalledWith('ROLLBACK');
+  expect(ops.recordStockPurchase).not.toHaveBeenCalled();
+  query.mockImplementation(async sql => ({ rows: sql.includes('journal_reference_cache')
+    ? [{ payload: [{ id: 7, title: 'Касса', type_slug: 'cash' }] }] : [] }));
+  ops.recordStockPurchase.mockRejectedValueOnce(new Error('finance failed'));
+  await expect(docs.create(1, 9, request)).rejects.toThrow('finance failed');
+  expect(query).toHaveBeenCalledWith('ROLLBACK');
+  await docs.create(1, 9, request);
+  const input = store.insertDocument.mock.calls.at(-1)[2];
+  store.documentByRequestId.mockResolvedValue({ id: 30, request_hash: input.requestHash });
+  await docs.create(1, 9, request);
+  expect(ops.recordStockPurchase).toHaveBeenCalledTimes(2);
+  expect(ops.recordStockPurchase).toHaveBeenLastCalledWith(expect.any(Function),1,{ id: 30 },
+    { id: 7, title: 'Касса', method: 'cash' },9);
+});
+test('receipt payment cancellation preserves the posted inventory movements', async () => {
+  store.documentById.mockResolvedValue({ id: 30, kind: 'receipt', origin: 'loyalpro', status: 'posted' });
+  store.listDocumentPayments.mockResolvedValue([{ id: 8, status: 'posted' }]);
+  await expect(docs.cancelReceiptPayment(1,30,7)).rejects.toMatchObject({ status: 404 });
+  expect(require('./services/finance-ops').cancelByStockDocument).not.toHaveBeenCalled();
+  await docs.cancelReceiptPayment(1,30,8);
+  expect(require('./services/finance-ops').cancelByStockDocument).toHaveBeenCalledWith(expect.any(Function),1,30);
+  expect(store.softDeleteDocumentMovements).not.toHaveBeenCalled();
+  expect(store.cancelDocument).not.toHaveBeenCalled();
 });

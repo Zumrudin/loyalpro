@@ -452,6 +452,9 @@ pool.connect()
       startBroadcastWorker();
       require('./services/broadcast-messengers/worker').start();
       startNotificationWorker();
+      if (process.env.YCLIENTS_WEBHOOK_RECOVERY !== 'false') {
+        cron.schedule('* * * * *', require('./services/webhook-recovery').tick, { timezone: 'Europe/Moscow' });
+      }
       if (config.MESSENGER_HEALTH.enabled) {
         cron.schedule('* * * * *', async () => {
           try { await require('./services/messenger-health').tick(); }

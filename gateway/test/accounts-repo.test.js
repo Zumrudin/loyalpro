@@ -6,7 +6,7 @@ const dbPath = require.resolve('../db');
 const calls = [];
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { db: {
   oneOrNone: async (sql, p) => { calls.push([sql, p]); return sql.includes('gateway_contacts') ? { phone: '79001112233' } : null; },
-  any: async (sql, p) => { calls.push([sql, p]); return []; },
+  any: async (sql, p) => { calls.push([sql, p]); return sql.includes('gateway_contacts') ? [{ phone: '79001112233' }] : []; },
   query: async (sql, p) => { calls.push([sql, p]); },
 } } };
 const repo = require('../lib/accounts-repo');
@@ -16,7 +16,7 @@ test('listActive: все три канала шлюза, статусы active|p
   assert.match(calls.at(-1)[0], /channel IN \('tdlib','whatsapp','max'\)/);
   assert.match(calls.at(-1)[0], /status IN \('active','pending'\)/);
 });
-test('phoneByUserId — тот же запрос, что phoneByLid (user_id = id пользователя MAX)', async () => {
+test('phoneByUserId reads the account scoped MAX binding', async () => {
   assert.equal(await repo.phoneByUserId(9, '11478793'), '79001112233');
   assert.match(calls.at(-1)[0], /FROM gateway_contacts WHERE account_id=\$1 AND user_id=\$2/);
   assert.deepEqual(calls.at(-1)[1], [9, '11478793']);

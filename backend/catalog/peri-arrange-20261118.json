@@ -1,0 +1,376 @@
+{
+  "sourceKey": "peri-catalog-arrange-20261118",
+  "nodes": [
+    {
+      "key": "lipolytics",
+      "title": "Липолитические коктейли",
+      "parent": "root-2"
+    },
+    {
+      "key": "longidaza",
+      "title": "Лонгидаза",
+      "parent": "root-2"
+    },
+    {
+      "key": "exosomes",
+      "title": "Экзосомы",
+      "parent": "root-2"
+    },
+    {
+      "key": "injections",
+      "title": "Введение лекарственных препаратов",
+      "parent": "root-2"
+    },
+    {
+      "key": "piercing",
+      "title": "Прокалывание ушей",
+      "parent": "root-3"
+    },
+    {
+      "key": "epilation-extras",
+      "title": "Подготовка и расходные материалы",
+      "parent": "price-laser-epilation"
+    },
+    {
+      "key": "complexes",
+      "title": "Комплексы",
+      "parent": "root-4"
+    },
+    {
+      "key": "technical",
+      "title": "Технические услуги",
+      "parent": "root-4"
+    },
+    {
+      "key": "needs-review",
+      "title": "Требуют уточнения",
+      "parent": "root-4"
+    },
+    {
+      "key": "diagnostics",
+      "title": "Диагностика",
+      "parent": "root-0"
+    },
+    {
+      "key": "droppers-subscription",
+      "title": "По абонементам",
+      "parent": "price-droppers"
+    },
+    {
+      "key": "rsl-subscription",
+      "title": "По абонементам",
+      "parent": "price-beautylizer"
+    },
+    {
+      "key": "heleo-subscription",
+      "title": "По абонементам",
+      "parent": "price-heleo"
+    },
+    {
+      "key": "hair-subscription",
+      "title": "По абонементам",
+      "parent": "price-additional-333"
+    },
+    {
+      "key": "tesla-subscription",
+      "title": "По абонементам",
+      "parent": "price-tesla-former"
+    }
+  ],
+  "services": [
+    {
+      "yclientsId": "9536674",
+      "title": "Биоревитализация",
+      "from": "other-9536366",
+      "to": "price-mezoterapiya-i-biorevitalizaciya"
+    },
+    {
+      "yclientsId": "9536695",
+      "title": "Липолитический коктейль MPX 5 ml ( 30 минут )",
+      "from": "other-9536366",
+      "to": "lipolytics"
+    },
+    {
+      "yclientsId": "9536698",
+      "title": "Липолитический коктейль Slim Body 5 ml ( 30 минут )",
+      "from": "other-9536366",
+      "to": "lipolytics"
+    },
+    {
+      "yclientsId": "9536699",
+      "title": "Лонгидаза 1 доза",
+      "from": "other-9536366",
+      "to": "longidaza"
+    },
+    {
+      "yclientsId": "9536713",
+      "title": "Увеличение губ",
+      "from": "other-9536366",
+      "to": "price-konturnaya-plastika"
+    },
+    {
+      "yclientsId": "15394041",
+      "title": "STYLAGE S",
+      "from": "other-9536366",
+      "to": "price-konturnaya-plastika"
+    },
+    {
+      "yclientsId": "30628767",
+      "title": "Контурная пластика",
+      "from": "other-9536366",
+      "to": "price-konturnaya-plastika"
+    },
+    {
+      "yclientsId": "24857550",
+      "title": "экзосомы",
+      "from": "other-9536366",
+      "to": "exosomes"
+    },
+    {
+      "yclientsId": "9536787",
+      "title": "Прокалывание ушей",
+      "from": "other-9536371",
+      "to": "piercing"
+    },
+    {
+      "yclientsId": "9536790",
+      "title": "Уход Forever Young (уход с лифтинг массажем)",
+      "from": "other-9536371",
+      "to": "price-uhodovye-procedury"
+    },
+    {
+      "yclientsId": "15394087",
+      "title": "Восстанавливающая пептидная маска",
+      "from": "other-9536371",
+      "to": "price-uhodovye-procedury"
+    },
+    {
+      "yclientsId": "32814594",
+      "title": "Комбинированная чистка лица + peach peel",
+      "from": "other-9536371",
+      "to": "price-kosmetologicheskie-chistki"
+    },
+    {
+      "yclientsId": "15394132",
+      "title": "Morpheus 8 - тело: руки",
+      "from": "other-15394116",
+      "to": "price-rf-lifting-inmode"
+    },
+    {
+      "yclientsId": "9536729",
+      "title": "Бедра 1 зона",
+      "from": "other-9536369",
+      "to": "price-laser-epilation"
+    },
+    {
+      "yclientsId": "9536757",
+      "title": "Стопа",
+      "from": "other-9536369",
+      "to": "price-laser-epilation"
+    },
+    {
+      "yclientsId": "9536732",
+      "title": "Бритье малой зоны",
+      "from": "other-9536369",
+      "to": "epilation-extras"
+    },
+    {
+      "yclientsId": "9536747",
+      "title": "Одноразовая бритва 1шт",
+      "from": "other-9536369",
+      "to": "epilation-extras"
+    },
+    {
+      "yclientsId": "15394201",
+      "title": "Анти акне",
+      "from": "other-15394165",
+      "to": "complexes"
+    },
+    {
+      "yclientsId": "15394202",
+      "title": "Безоперационное омоложение",
+      "from": "other-15394165",
+      "to": "complexes"
+    },
+    {
+      "yclientsId": "15394203",
+      "title": "Идеальный силуэт",
+      "from": "other-15394165",
+      "to": "complexes"
+    },
+    {
+      "yclientsId": "15394204",
+      "title": "Сила и длина",
+      "from": "other-15394165",
+      "to": "complexes"
+    },
+    {
+      "yclientsId": "15394205",
+      "title": "Фотошоп в жизни",
+      "from": "other-15394165",
+      "to": "complexes"
+    },
+    {
+      "yclientsId": "11818817",
+      "title": "Запрет на отправку",
+      "from": "other-15394166",
+      "to": "technical"
+    },
+    {
+      "yclientsId": "15394076",
+      "title": "Дерматоскопия",
+      "from": "other-9536368",
+      "to": "diagnostics"
+    },
+    {
+      "yclientsId": "15394079",
+      "title": "Трихоскопия",
+      "from": "other-9536368",
+      "to": "diagnostics"
+    },
+    {
+      "yclientsId": "9536716",
+      "title": "Введение в/в лекарства",
+      "from": "other-9536367",
+      "to": "injections"
+    },
+    {
+      "yclientsId": "9536717",
+      "title": "Введение в/м и в/п лекарств",
+      "from": "other-9536367",
+      "to": "injections"
+    },
+    {
+      "yclientsId": "9536720",
+      "title": "Плацентарная \"Лаеннек\" 2/4 ml",
+      "from": "other-9536367",
+      "to": "price-droppers"
+    },
+    {
+      "yclientsId": "12496008",
+      "title": "Лаеннек 4 ml",
+      "from": "other-9536367",
+      "to": "price-droppers"
+    },
+    {
+      "yclientsId": "15393796",
+      "title": "Антистресс по Аб",
+      "from": "other-17803670",
+      "to": "droppers-subscription"
+    },
+    {
+      "yclientsId": "15393797",
+      "title": "Бодрость по Аб",
+      "from": "other-17803670",
+      "to": "droppers-subscription"
+    },
+    {
+      "yclientsId": "15393799",
+      "title": "Детокс по Аб",
+      "from": "other-17803670",
+      "to": "droppers-subscription"
+    },
+    {
+      "yclientsId": "15393800",
+      "title": "Жел леди по Аб",
+      "from": "other-17803670",
+      "to": "droppers-subscription"
+    },
+    {
+      "yclientsId": "15393801",
+      "title": "Золушка по Аб",
+      "from": "other-17803670",
+      "to": "droppers-subscription"
+    },
+    {
+      "yclientsId": "15393802",
+      "title": "Красивые волосы по Аб",
+      "from": "other-17803670",
+      "to": "droppers-subscription"
+    },
+    {
+      "yclientsId": "15393803",
+      "title": "Стройное тело по Аб",
+      "from": "other-17803670",
+      "to": "droppers-subscription"
+    },
+    {
+      "yclientsId": "15393806",
+      "title": "RSL 10",
+      "from": "other-17803670",
+      "to": "rsl-subscription"
+    },
+    {
+      "yclientsId": "15393807",
+      "title": "RSL 12",
+      "from": "other-17803670",
+      "to": "rsl-subscription"
+    },
+    {
+      "yclientsId": "15393808",
+      "title": "RSL 6",
+      "from": "other-17803670",
+      "to": "rsl-subscription"
+    },
+    {
+      "yclientsId": "15393814",
+      "title": "HELEO Спина по Аб",
+      "from": "other-17803670",
+      "to": "heleo-subscription"
+    },
+    {
+      "yclientsId": "15393815",
+      "title": "HELEO4 Лицо по Аб",
+      "from": "other-17803670",
+      "to": "heleo-subscription"
+    },
+    {
+      "yclientsId": "15393816",
+      "title": "HELEO4 Лицо\\Шея\\Декольте по Аб",
+      "from": "other-17803670",
+      "to": "heleo-subscription"
+    },
+    {
+      "yclientsId": "17479858",
+      "title": "Мезотерапия волос Аб 10",
+      "from": "other-17803670",
+      "to": "hair-subscription"
+    },
+    {
+      "yclientsId": "17803675",
+      "title": "Tesla former Аб",
+      "from": "other-17803670",
+      "to": "tesla-subscription"
+    },
+    {
+      "yclientsId": "9536782",
+      "title": "Микротоковая Лифтинг 40 минут",
+      "from": "other-28566429",
+      "to": "price-mikrotokovaya-terapiya"
+    },
+    {
+      "yclientsId": "9472356",
+      "title": "еуые",
+      "from": "other-9472350",
+      "to": "needs-review"
+    }
+  ],
+  "archive": {
+    "other": "root-4",
+    "other-9536366": "root-2",
+    "other-9536371": "root-3",
+    "other-15394116": "price-rf-lifting-inmode",
+    "other-9536369": "price-laser-epilation",
+    "other-15394165": "complexes",
+    "other-15394166": "technical",
+    "other-9536368": "diagnostics",
+    "other-9536367": "price-droppers",
+    "other-17803670": "root-4",
+    "other-28566429": "price-mikrotokovaya-terapiya",
+    "other-9472350": "needs-review"
+  },
+  "rename": {
+    "price-additional-273": "Консультации специалистов",
+    "price-additional-226": "Расходные материалы и анестезия"
+  }
+}

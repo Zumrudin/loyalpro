@@ -64,6 +64,15 @@ function local(salon) {
     staff: ref('staff'), services: ref('services'), resources: ref('resources'), accounts: ref('accounts'),
     // Labels are decoration: a cold cache is an empty list, not an error.
     labels: () => localLabels(salon.id),
+    // A single snapshot for both choosing the first working employee and rendering the grid.
+    async schedules(staffIds, from, to) {
+      const [cached, rows] = await Promise.all([reference.getSchedules(salon.id, staffIds, from, to), outbox()]);
+      const index = new Map();
+      for (const day of scheduleOverlay.applyMany(cached, rows)) {
+        index.set(scheduleOverlay.keyOf(day.staff_id, day.date), [day]);
+      }
+      return (staffId, date) => index.get(scheduleOverlay.keyOf(staffId, date)) || [];
+    },
     // Cache plus local full-day overlays (a miss without an overlay is null,
     // never a YClients call): for scans over many masters/days.
     async cachedSchedule(staffId, date) {

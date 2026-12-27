@@ -286,3 +286,19 @@ test.each(['single_record', 'separate_records', 'anchored'])('semantic consent c
   expect(d.createBooking).toHaveBeenCalledTimes(mode === 'separate_records' ? 2 : 1);
   if (mode === 'anchored') expect(d.createBooking.mock.calls[0][1].service_yc_id).toBe(102);
 });
+
+test.each(['single_record', 'separate_records'])('%s stops immediately on an unverified creation', async mode => {
+  offers.remember(1, 'dlg', { review: { booking_mode: mode, chain: [
+    LINK(101, 7, '2026-07-30T14:00:00+03:00'), LINK(102, 7, '2026-07-30T15:00:00+03:00'),
+    LINK(103, 7, '2026-07-30T16:00:00+03:00'),
+  ] } });
+  const d = deps();
+  if (mode === 'separate_records') d.createBooking.mockResolvedValueOnce({ created: true, record_id: 555 });
+  d.createBooking.mockResolvedValue({ created: false, review_required: true, error: 'unverified' });
+  const result = await bookChain.run(1, { option_id: 'review' }, CTX, d);
+  expect(result).toMatchObject({ booked_all: false, review_required: true, partial: mode === 'separate_records' });
+  expect(result.records).toHaveLength(mode === 'separate_records' ? 1 : 0);
+  expect(result.hint).toBeUndefined();
+  expect(d.modifyServices).not.toHaveBeenCalled();
+  expect(d.createBooking).toHaveBeenCalledTimes(mode === 'separate_records' ? 2 : 1);
+});

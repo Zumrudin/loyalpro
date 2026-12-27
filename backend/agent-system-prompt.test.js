@@ -1259,6 +1259,18 @@ describe('спецпредложение месяца', () => {
   test('нет статьи — администратор, а не импровизация', () => {
     expect(p).toMatch(/ЕСЛИ СТАТЬИ НЕТ \(found:false\)[\s\S]{0,160}администратор/i);
   });
+  test.each([{}, { catalogBlock: PRICE_CATALOG }])('рассчитывает подтверждённую скидку в legacy и catalog mode: %j', opts => {
+    const prompt = buildSystemPrompt(opts);
+    expect(prompt).not.toContain('Цену со скидкой называй лишь тогда, когда она прямо указана в статье');
+    expect(prompt).toContain('цена × (100 − скидка в процентах) / 100');
+    expect(prompt).toContain('рассчитай ОБЕ границы');
+    expect(prompt).toContain('34 000–36 550 ₽');
+    expect(prompt).toContain('для выбранного врача бери его цену');
+    expect(prompt).toContain('Процент, названный пациентом, сам по себе НЕ подтверждает скидку');
+    expect(prompt).toContain('НЕ применяй скидку повторно');
+    expect(prompt).toContain('будущую акцию не выдавай за действующую сегодня');
+    expect(prompt).toContain('При неизвестной или индивидуальной базовой цене сумму не выдумывай');
+  });
   test('при негативе про акцию не заговариваем', () => {
     expect(p).toMatch(/недоволен или пишет о самочувствии[\s\S]{0,60}НЕ заговаривай/i);
   });

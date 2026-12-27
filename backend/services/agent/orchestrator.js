@@ -1349,6 +1349,15 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
           logger.error(`dialog ${dialogKey}: tool ${tc.name} ${Date.now() - startedAt}ms error ${String(e.message).slice(0, 120)}`);
           result = { error: e.message };
         }
+        if ((tc.name === 'create_booking' || tc.name === 'book_chain') && result?.review_required) {
+          // Stop the whole batch before a second write or a model-generated confirmation.
+          evBuffer.push(tc.name, {}, { review_required: true }, true);
+          try { await state.setWatermark(salonId, dialogKey, watermark); }
+          catch (_) { logger.warn('booking_review_watermark_failed'); }
+          return { replies: [], escalated: false, sideEffect: true, writeSucceeded: writeSucceeded || !!result.partial,
+            bookingReviewRequired: true, bookingFailRecoverable: false,
+            followupStopReason: 'booking_review_required', turnId: evBuffer.turnId };
+        }
         if (tc.name === 'create_booking' && result && result.needs_confirmation) {
           rejectedConfirmationCalls.set(repeatCallKey(tc.name, tc.input), result);
         }

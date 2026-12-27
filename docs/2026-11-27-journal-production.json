@@ -1,0 +1,85 @@
+{
+  "manifest": [
+    {
+      "path": "backend/routes/home-care.js",
+      "before": "1ae2199fff07bd5615b10ca5b8f20fd29763873128aa14fadc712272eb4a8f98",
+      "after": "d06efe25026759f8210234db7eb37708e4208f44607e1b4eab21c98d380fb3e7"
+    },
+    {
+      "path": "frontend/index.html",
+      "before": "ff1fb21ecaa1f644261de7a92ccfdc7f78fc2b4c5c338547dc16ced650fbae3e",
+      "after": "7ee9f4bfb1c643195af2065b3314cdb0596e8018662a4f66531c86222008a9d3"
+    },
+    {
+      "path": "frontend/css/journal.css",
+      "before": "10515fd4bbd582154cc5f05a7924683d81edf86538ca624ff55c30cd3bc6d521",
+      "after": "964b2f3de34f07fa5d3cf6e7af49e5c3f8a0d197b14cff76a4851f6e069a19d0"
+    },
+    {
+      "path": "frontend/js/core/dynamic-events.js",
+      "before": "fefee91ee3ece54d68d9f1c22565e3ac5268b63be389862c6a95a53fd1a3610a",
+      "after": "d665df9734ae6e37ca4a4a0b2228c84a15eb587076faa99d10e3e0a48f84b78d"
+    },
+    {
+      "path": "frontend/js/pages/home-care.js",
+      "before": "45cb26776f12b9ff6a163200b73642962dcfe84edb75fa84ce38c910ca5cf913",
+      "after": "c0ae59f403fac9b2eabb3ac842d2666fd12dea95e408be1a9f6b1a0c35c85460"
+    },
+    {
+      "path": "frontend/js/pages/journal.js",
+      "before": "fcf17d3386b1a0bb6c3adb61d3c1760fdf7d392a02aa22fafc058fe7555c6c7e",
+      "after": "51c0d2d9f4ca5474dd2609ba75a7bf0fc76e783d7e0ea1adc6bda91081f1f8ff"
+    },
+    {
+      "path": "frontend/js/pages/journal-card.js",
+      "before": "fe2267dc1d3cb5feca1da2cbf669087dce2bd72ee39d5be3e211caf648300898",
+      "after": "718e6ebbd5f8b3f5505edc1ddea980177c2545ac9082bc6b7881984bd08026a7"
+    },
+    {
+      "path": "frontend/js/pages/journal-prescriptions.js",
+      "before": null,
+      "after": "f3a20fbf1be06d70d26595a7cb085e1aa95d29958898eb00c670bab7987fdb57"
+    }
+  ],
+  "verification": {
+    "release": "/srv/loyalpro/releases/journal-20261127",
+    "status": "online",
+    "cwd": "/srv/loyalpro/releases/journal-20261127/backend",
+    "hashesMatched": 8,
+    "staticHttps": {
+      "frontend/index.html": 200,
+      "frontend/css/journal.css": 200,
+      "frontend/js/core/dynamic-events.js": 200,
+      "frontend/js/pages/home-care.js": 200,
+      "frontend/js/pages/journal.js": 200,
+      "frontend/js/pages/journal-card.js": 200,
+      "frontend/js/pages/journal-prescriptions.js": 200
+    },
+    "unauthenticated": {
+      "/api/journal/day": 401,
+      "/api/home-care/journal-context?record_id=1": 401,
+      "/api/home-care?client_id=1&current_record_id=1": 401
+    },
+    "logs": {
+      "loyalpro-out.log": {
+        "bytes": 1064,
+        "errorLines": 0
+      },
+      "loyalpro-error.log": {
+        "bytes": 199,
+        "errorLines": 0
+      }
+    },
+    "logPaths": [
+      "/srv/loyalpro/.pm2/logs/loyalpro-out.log",
+      "/srv/loyalpro/.pm2/logs/loyalpro-error.log"
+    ]
+  },
+  "tests": {
+    "jestSuites": 42,
+    "jestTests": 991,
+    "nodeTests": 9,
+    "browserSections": "PASS",
+    "browserRoles": "PASS"
+  }
+}

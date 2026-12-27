@@ -74,6 +74,15 @@ async function getSchedule(salonId, staffId, date) {
   return [{ date: row.date, is_working: row.is_working ? 1 : 0, slots: row.slots }];
 }
 
+async function getSchedules(salonId, staffIds, from, to) {
+  if (!staffIds.length) return [];
+  return db.any(
+    `SELECT staff_id, to_char(date,'YYYY-MM-DD') AS date, is_working, slots
+       FROM journal_staff_schedule
+      WHERE salon_id=$1 AND staff_id=ANY($2::bigint[]) AND date BETWEEN $3 AND $4`,
+    [salonId, staffIds, from, to]);
+}
+
 async function storeSchedule(salonId, schedule) {
   await db.query(UPSERT_DAY, [salonId, schedule.staffId, schedule.date, schedule.slots.length > 0, JSON.stringify(schedule.slots)]);
 }
@@ -97,4 +106,4 @@ async function learnBonusPercent(salonId, sale) {
   }
 }
 
-module.exports = { KINDS, refreshReference, refreshSchedules, getReference, getSchedule, storeSchedule, getBonusPercent, learnBonusPercent };
+module.exports = { KINDS, refreshReference, refreshSchedules, getReference, getSchedule, getSchedules, storeSchedule, getBonusPercent, learnBonusPercent };

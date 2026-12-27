@@ -24,8 +24,8 @@ const bonusLedger = require('./bonus-ledger');
 // Этап 3: после любого изменения бонусной строки — пересчёт баланса клиента из журнала
 // (без BONUS_LEDGER_PRIMARY recompute ничего не делает).
 async function touchBonus(q, rows) {
-  const list = (Array.isArray(rows) ? rows : [rows]).filter(r => r && r.method === 'bonus' && r.client_id != null).map(r => r.client_id);
-  if (list.length) await bonusLedger.recompute(list, { q });
+  const entries = (Array.isArray(rows) ? rows : [rows]).filter(r => r && r.method === 'bonus' && r.client_id != null);
+  if (entries.length) await bonusLedger.recompute(entries.map(r => r.client_id), { q, salonId: entries[0].salon_id });
 }
 
 const KINDS = ['visit_payment', 'payment_reversal', 'bonus_redemption', 'bonus_accrual', 'bonus_adjustment',
@@ -255,12 +255,12 @@ async function resolveClient(row, opts) {
 
 // ── связывание с нашими оплатами журнала ────────────────────────────
 
-async function linkRow(q, id, fields) {
-  const sets = [], params = [id];
+async function linkRow(q, salonId, id, fields) {
+  const sets = [], params = [id, salonId];
   for (const [col, val] of Object.entries(fields)) {
     params.push(val); sets.push(`${col}=COALESCE(${col},$${params.length})`);
   }
-  const r = await q(`UPDATE finance_operations SET ${sets.join(',')}, updated_at=NOW() WHERE id=$1 RETURNING *`, params);
+  const r = await q(`UPDATE finance_operations SET ${sets.join(',')}, updated_at=NOW() WHERE id=$1 AND salon_id=$2 RETURNING *`, params);
   await touchBonus(q, r.rows[0]);
   return r.rows[0] || null;
 }
@@ -295,11 +295,12 @@ async function absorbStandalone(q, row) {
     dup = (await q(`SELECT id, loyalty_txn_id AS link FROM finance_operations WHERE salon_id=$1 AND step_op_id IS NULL
       AND loyalty_txn_id IS NOT NULL AND method='bonus' AND amount=$2 AND yclients_record_id=$3 AND id<>$4
       AND kind IN ('bonus_redemption','payment_reversal','bonus_accrual','bonus_adjustment')
+      AND NOT EXISTS (SELECT 1 FROM cashback_operations co WHERE co.salon_id=$1 AND co.loyalty_txn_id=finance_operations.loyalty_txn_id)
       AND ($5::int IS NULL OR client_id IS NULL OR client_id=$5) ORDER BY occurred_at, id LIMIT 1`,
     [row.salon_id, row.amount, row.yclients_record_id, row.id, row.client_id])).rows[0];
     if (!dup) return null;
-    await q('DELETE FROM finance_operations WHERE id=$1', [dup.id]);
-    return linkRow(q, row.id, { loyalty_txn_id: dup.link });
+    await q('DELETE FROM finance_operations WHERE id=$1 AND salon_id=$2', [dup.id, row.salon_id]);
+    return linkRow(q, row.salon_id, row.id, { loyalty_txn_id: dup.link });
   }
   if (row.kind === 'visit_payment' && row.revenue_operation_id == null && row.yclients_record_id != null && ['cash', 'card'].includes(row.method)) {
     dup = (await q(`SELECT id, revenue_operation_id AS link, yclients_operation_id AS yc FROM finance_operations
@@ -308,8 +309,8 @@ async function absorbStandalone(q, row) {
       ORDER BY occurred_at, id LIMIT 1`,
     [row.salon_id, row.method, row.amount, row.yclients_record_id, row.id, mskDate(row.occurred_at)])).rows[0];
     if (!dup) return null;
-    await q('DELETE FROM finance_operations WHERE id=$1', [dup.id]);
-    return linkRow(q, row.id, { revenue_operation_id: dup.link, yclients_operation_id: dup.yc });
+    await q('DELETE FROM finance_operations WHERE id=$1 AND salon_id=$2', [dup.id, row.salon_id]);
+    return linkRow(q, row.salon_id, row.id, { revenue_operation_id: dup.link, yclients_operation_id: dup.yc });
   }
   return null;
 }
@@ -360,13 +361,13 @@ async function markStep(salonId, stepOpId, status, extra = {}) {
   if (status === 'confirmed') {
     if (row.client_id == null && row.yclients_record_id != null) {
       const rec = (await q('SELECT client_id, yclients_client_id FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, row.yclients_record_id])).rows[0];
-      if (rec?.client_id) row = (await linkRow(q, row.id, { client_id: rec.client_id, yclients_client_id: rec.yclients_client_id })) || row;
+      if (rec?.client_id) row = (await linkRow(q, row.salon_id, row.id, { client_id: rec.client_id, yclients_client_id: rec.yclients_client_id })) || row;
     }
     row = (await absorbStandalone(q, row)) || row;
     // Бонусная оплата/возврат журнала прошла в карту YClients. Если проводка из вебхука уже
     // связана (loyalty_txn_id), показание карты обновило само чтение — второй раз не сдвигаем.
     if (firstConfirm && row.method === 'bonus' && row.origin === 'journal' && row.loyalty_txn_id == null && row.client_id != null) {
-      await bonusLedger.bumpCardReading(row.client_id, Number(row.amount), { q });
+      await bonusLedger.bumpCardReading(row.client_id, Number(row.amount), { q, salonId });
     }
   }
   return row;
@@ -380,7 +381,7 @@ async function markOutbox(salonId, outboxIds, status, opts) {
   if (!ids.length || !FROM_STATUS[status]) return 0;
   const q = qOf(opts);
   const r = await q(`UPDATE finance_operations SET status=$3, updated_at=NOW()
-    WHERE salon_id=$1 AND outbox_id = ANY($2::bigint[]) AND status = ANY($4::text[]) RETURNING client_id, method`,
+    WHERE salon_id=$1 AND outbox_id = ANY($2::bigint[]) AND status = ANY($4::text[]) RETURNING salon_id, client_id, method`,
   [salonId, ids, status, FROM_STATUS[status]]);
   await touchBonus(q, r.rows);
   return r.rowCount || 0;
@@ -392,7 +393,7 @@ async function syncCancelledOutbox(salonId, opts) {
   const q = qOf(opts);
   const r = await q(`UPDATE finance_operations SET status='cancelled', updated_at=NOW()
     WHERE salon_id=$1 AND status IN ('queued','sending','failed') AND outbox_id IN
-      (SELECT id FROM journal_outbox WHERE salon_id=$1 AND status='cancelled') RETURNING client_id, method`, [salonId]);
+      (SELECT id FROM journal_outbox WHERE salon_id=$1 AND status='cancelled') RETURNING salon_id, client_id, method`, [salonId]);
   await touchBonus(q, r.rows);
   return r.rowCount || 0;
 }
@@ -401,7 +402,7 @@ async function syncCancelledOutbox(salonId, opts) {
 async function rekeyStep(salonId, oldOpId, newOpId, opts) {
   const q = qOf(opts);
   const r = await q(`UPDATE finance_operations SET step_op_id=$3, status='sending', updated_at=NOW()
-    WHERE salon_id=$1 AND step_op_id=$2 AND status<>'confirmed' RETURNING id, client_id, method`, [salonId, oldOpId, newOpId]);
+    WHERE salon_id=$1 AND step_op_id=$2 AND status<>'confirmed' RETURNING id, salon_id, client_id, method`, [salonId, oldOpId, newOpId]);
   await touchBonus(q, r.rows);
   return r.rowCount || 0;
 }
@@ -416,7 +417,7 @@ async function recordRevenueOp(rev, opts = {}) {
   if (!known) {
     const journalId = await findJournalForRevenue(q, op);
     if (journalId) {
-      const row = await linkRow(q, journalId, { revenue_operation_id: op.revenue_operation_id, yclients_operation_id: op.yclients_operation_id,
+      const row = await linkRow(q, op.salon_id, journalId, { revenue_operation_id: op.revenue_operation_id, yclients_operation_id: op.yclients_operation_id,
         client_id: op.client_id, yclients_client_id: op.yclients_client_id });
       return { action: 'linked', row };
     }
@@ -443,19 +444,25 @@ async function recordLoyaltyTxn(lct, hints = {}, opts = {}) {
   const ctx = {};
   if (lct.record_id != null) {
     const rec = (await q('SELECT yclients_record_id FROM records WHERE salon_id=$1 AND id=$2', [lct.salon_id, lct.record_id])).rows[0];
-    ctx.yclients_record_id = rec?.yclients_record_id != null ? Number(rec.yclients_record_id) : null;
+    if (!rec) throw new Error('loyalty_record_scope_mismatch');
+    ctx.yclients_record_id = Number(rec.yclients_record_id);
   }
   if (lct.client_id != null) {
-    const c = (await q('SELECT yclients_client_id FROM clients WHERE id=$1', [lct.client_id])).rows[0];
-    ctx.yclients_client_id = c?.yclients_client_id != null ? Number(c.yclients_client_id) : null;
+    const c = (await q(`SELECT yclients_client_id FROM clients WHERE id=$1 AND salon_id=$2
+      AND EXISTS (SELECT 1 FROM loyalty_card_transactions t
+        WHERE t.salon_id=$2 AND t.id=$3 AND t.client_id=$1 AND t.amount=$4
+          AND t.record_id::text IS NOT DISTINCT FROM $5::text)`,
+    [lct.client_id, lct.salon_id, lct.id, lct.amount, lct.record_id ?? null])).rows[0];
+    if (!c) throw new Error('loyalty_posting_scope_mismatch');
+    ctx.yclients_client_id = c.yclients_client_id != null ? Number(c.yclients_client_id) : null;
   }
   const op = buildLoyaltyOp(lct, hints, ctx);
   if (!op) return null;
   const known = (await q('SELECT id FROM finance_operations WHERE salon_id=$1 AND loyalty_txn_id=$2', [op.salon_id, op.loyalty_txn_id])).rows[0];
-  if (!known) {
+  if (!known && !hints.cashback) {
     const journalId = await findJournalForLoyalty(q, op);
     if (journalId) {
-      const row = await linkRow(q, journalId, { loyalty_txn_id: op.loyalty_txn_id, client_id: op.client_id, yclients_client_id: op.yclients_client_id });
+      const row = await linkRow(q, op.salon_id, journalId, { loyalty_txn_id: op.loyalty_txn_id, client_id: op.client_id, yclients_client_id: op.yclients_client_id });
       return { action: 'linked', row };
     }
   }
@@ -490,7 +497,7 @@ async function syncSources(salonId, { since = null, origin = null, q = null, onR
   }
   // 2. аудит оплат журнала (в т.ч. старые, до очереди): ключ тот же opId шага
   const jft = (await query(`SELECT f.*, c.yclients_client_id AS yc_client FROM journal_financial_transactions f
-    LEFT JOIN clients c ON c.id=f.client_id WHERE f.salon_id=$1 AND f.state IN ('confirmed','pending')
+    LEFT JOIN clients c ON c.id=f.client_id AND c.salon_id=f.salon_id WHERE f.salon_id=$1 AND f.state IN ('confirmed','pending')
     AND ($2::timestamptz IS NULL OR f.created_at >= $2 OR f.updated_at >= $2) ORDER BY f.created_at`, [salonId, since])).rows;
   for (const f of jft) {
     await guard('journal', async () => {

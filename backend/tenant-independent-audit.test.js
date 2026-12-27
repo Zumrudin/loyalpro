@@ -7,7 +7,7 @@ const mockSecondaryPool = { query: jest.fn(), connect: jest.fn() };
 let mockPoolNumber = 0;
 jest.mock('pg', () => ({ Pool: jest.fn(() => (++mockPoolNumber === 1 ? mockPrimaryPool : mockSecondaryPool)) }));
 const mockPost = jest.fn();
-jest.mock('./middleware/auth', () => ({ auth: (_req, _res, next) => next() }));
+jest.mock('./middleware/auth', () => ({ ...jest.requireActual('./middleware/auth'), auth: (_req, _res, next) => next() }));
 jest.mock('axios', () => ({ post: mockPost }));
 jest.mock('puppeteer', () => ({ launch: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycGet: jest.fn(), getTreeCache: jest.fn(), setTreeCache: jest.fn() }));
@@ -122,7 +122,7 @@ test('failed item insert rolls back/releases and never starts push', async () =>
 test('successful PUT validates and writes in one committed transaction', async () => {
   const client = transaction(async sql => {
     if (sql === 'BEGIN' || sql === 'COMMIT') return { rows: [] };
-    if (sql.startsWith('SELECT id FROM home_care_prescriptions')) return { rows: [{ id: 501 }] };
+    if (sql.startsWith('SELECT id, record_id FROM home_care_prescriptions')) return { rows: [{ id: 501, record_id: null }] };
     if (sql.startsWith('SELECT id FROM clients')) return { rows: [{ id: 42 }] };
     return { rows: [] };
   });

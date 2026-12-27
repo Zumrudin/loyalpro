@@ -2,6 +2,9 @@
 // Explicit opt-in only, using an isolated Unix-socket PostgreSQL cluster.
 // Never imports application DB/config or accepts DATABASE_URL.
 const { Client } = require('pg');
+jest.mock('./db', () => ({ db: { any: jest.fn() } }));
+const { db: adapter } = require('./db');
+const { adherenceDays } = require('./services/home-care-adherence');
 const { HOME_CARE_TENANT_INTEGRITY_DDL: ddl } = require('./migrations');
 const socket = process.env.HOME_CARE_AUDIT_PG_SOCKET;
 const integration = socket ? describe : describe.skip;
@@ -35,6 +38,24 @@ integration('home-care tenant constraints on isolated PostgreSQL', () => {
     await db.query(ddl);
   });
   afterEach(async () => { await db.query('ROLLBACK'); });
+
+  test('daily history requires the same salon and recipient, including nullable assignments', async () => {
+    await db.query(`
+      INSERT INTO home_care_prescriptions VALUES (1,1,11,NULL,NULL),(2,2,22,NULL,NULL),(3,1,NULL,NULL,NULL);
+      CREATE TABLE home_care_items(id int, prescription_id int, time_of_day text, days_of_week int[]);
+      CREATE TABLE home_care_completions(item_id int, client_id int, completion_date date);
+      INSERT INTO home_care_items VALUES (1,1,'morning',NULL),(2,1,'evening','{0}'),(3,2,'morning','{}');
+      INSERT INTO home_care_completions VALUES (1,11,'2024-01-01'),(1,22,'2024-01-01'),(3,22,'2024-01-01');
+    `);
+    adapter.any.mockImplementation(async (sql, args) => (await db.query(sql, args)).rows);
+    const sheet = { id: 1, start_date: '2024-01-01', end_date: '2024-01-02' };
+    expect(await adherenceDays(sheet, 1, 11)).toMatchObject([
+      { expected: 2, completed: 1 }, { expected: 1, completed: 0 },
+    ]);
+    expect(await adherenceDays(sheet, 2, 11)).toEqual([]);
+    expect(await adherenceDays(sheet, 1, 22)).toEqual([]);
+    expect(await adherenceDays({ ...sheet, id: 3 }, 1, null)).toHaveLength(2);
+  });
 
   test('DDL is idempotent; valid and nullable links remain writable', async () => {
     await db.query(ddl);

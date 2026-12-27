@@ -13,7 +13,7 @@ async function main() {
   const start = index.indexOf('<div class="page" id="page-journal">');
   const end = index.indexOf('<!-- ── RECORDS', start);
   assert(start > 0 && end > start);
-  const scripts = [...index.matchAll(/<script src="(js\/pages\/journal[^"?]*\.js)[^"]*"><\/script>/g)].map(m => m[1]);
+  const scripts = ['js/core/static-events.js', 'js/core/ui-events.js', 'js/core/dynamic-events.js', ...[...index.matchAll(/<script src="(js\/pages\/journal[^"?]*\.js)[^"]*"><\/script>/g)].map(m => m[1])];
   const styles = ['css/journal.css', 'css/base.css', 'css/features.css', 'css/ivory-brass.css'];
   const html = `<!doctype html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(f => `<link rel="stylesheet" href="/${f}">`).join('')}</head><body data-page="journal"><main style="padding:12px">${index.slice(start, end)}</main><script>const TOKEN='synthetic';const ME={role:'owner'};function notify(){};</script>${scripts.map(f => `<script src="/${f}"></script>`).join('')}<style>#page-journal{display:block!important}body{margin:0}</style></body></html>`;
   const date = '2030-04-02';
@@ -63,8 +63,8 @@ async function main() {
     await page.click('#jrScaleBtn');
     await page.screenshot({ path: '/tmp/journal-toolbar-scale.png' });
     await page.click('[data-jr-step][value="5"]');
-    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 24);
-    assert.equal(await page.$eval('.jr-visit', el => Math.round(el.getBoundingClientRect().height)), 286);
+    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 16);
+    assert.equal(await page.$eval('.jr-visit', el => Math.round(el.getBoundingClientRect().height)), 190);
     await page.click('#jrStatusBtn');
     await page.screenshot({ path: '/tmp/journal-toolbar-status.png' });
     await page.click('[data-jr-status][value="0"]');
@@ -83,7 +83,7 @@ async function main() {
     await page.waitForFunction(() => !!document.querySelector('.jr-week'));
     await page.evaluate(() => jrSetGridStep(10));
     assert.equal(await page.$$eval('.jr-week .jr-column', nodes => nodes.length), 7);
-    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 24);
+    assert.equal(await page.$eval('.jr-cell', el => Math.round(el.getBoundingClientRect().height)), 16);
     await page.evaluate(() => jrSetView('day'));
     await page.waitForFunction(() => !!document.querySelector('.jr-calendar:not(.jr-week)'));
     await page.evaluate(() => { jrEl('jrSearch').value=''; journal.statusFilter = new Set([0, 1, -1, 2]); jrSetGridStep(15); });

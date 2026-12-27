@@ -1,10 +1,10 @@
 const router    = require('express').Router();
 const path      = require('path');
 const fs        = require('fs');
-const multer    = require('multer');
 const puppeteer = require('puppeteer');
 const axios     = require('axios');
 const { db, withTransaction } = require('../db');
+const { adherenceDays } = require('../services/home-care-adherence');
 const { auth, requireRole } = require('../middleware/auth');
 const { ycGet } = require('../services/yclients');
 const { getTreeCache, setTreeCache } = require('../services/yclients');
@@ -64,19 +64,6 @@ async function sendPrescriptionPush(salonId, clientId, prescriptionId) {
     logger.error('Failed to send prescription push:', e.message);
   }
 }
-
-// ── Multer upload (for template images) ──────────────────────
-const { imageFileFilter, validateImageBuffer } = require('../utils/upload-validator');
-
-const uploadsDir = path.join(__dirname, '../../frontend/uploads');
-if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
-
-// memoryStorage so we validate buffer before disk write. SVG removed (XSS vector).
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: imageFileFilter,
-});
 
 // ── Helpers ───────────────────────────────────────────────────
 function toAbsUrl(relUrl) {
@@ -559,6 +546,9 @@ router.post('/:id/send', auth, editSheet, async (req, res) => {
   }
 });
 
+// Register the legacy static path first, retaining its sheet permissions.
+require('./home-care-template-settings').registerSettings(router, '/template-settings', [viewSheet], [editSheet]);
+
 router.get('/:id', auth, viewSheet, async (req, res) => {
   try {
     const p = await db.oneOrNone(
@@ -707,62 +697,6 @@ router.delete('/:id', auth, editSheet, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// ── Template Settings ─────────────────────────────────────────
-router.get('/template-settings', auth, async (req, res) => {
-  try {
-    res.json(await db.oneOrNone(
-      `SELECT template_logo_url, template_wm_url, template_accent_color, template_bg_color,
-              template_text_color, template_logo_line1, template_logo_line2, template_subtitle,
-              template_contact_phone, template_contact_web, template_contact_social
-       FROM salons WHERE id=$1`, [req.user.salonId]
-    ) || {});
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-router.put('/template-settings', auth, async (req, res) => {
-  try {
-    const { template_accent_color, template_bg_color, template_text_color,
-            template_logo_line1, template_logo_line2, template_subtitle,
-            template_contact_phone, template_contact_web, template_contact_social } = req.body;
-    await db.query(
-      `UPDATE salons SET template_accent_color=$1,template_bg_color=$2,template_text_color=$3,
-       template_logo_line1=$4,template_logo_line2=$5,template_subtitle=$6,
-       template_contact_phone=$7,template_contact_web=$8,template_contact_social=$9 WHERE id=$10`,
-      [template_accent_color, template_bg_color, template_text_color,
-       template_logo_line1, template_logo_line2, template_subtitle,
-       template_contact_phone, template_contact_web, template_contact_social, req.user.salonId]
-    );
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-router.post('/template-settings/upload/:type', auth, (req, res) => {
-  upload.single('file')(req, res, async (err) => {
-    if (err) return res.status(400).json({ error: err.message });
-    if (!req.file) return res.status(400).json({ error: 'Файл не загружен' });
-
-    const type = req.params.type;
-    if (!['logo', 'wm'].includes(type)) return res.status(400).json({ error: 'Invalid type' });
-
-    const v = validateImageBuffer(req.file.buffer, req.file.originalname);
-    if (!v.ok) return res.status(400).json({ error: v.error });
-
-    const col = type === 'logo' ? 'template_logo_url' : 'template_wm_url';
-    let absPath = null;
-    try {
-      const filename = `salon_${req.user.salonId}_${type}_${Date.now()}${v.ext}`;
-      absPath = path.join(uploadsDir, filename);
-      fs.writeFileSync(absPath, req.file.buffer);
-      const url = `/uploads/${filename}`;
-      await db.query(`UPDATE salons SET ${col}=$1 WHERE id=$2`, [url, req.user.salonId]);
-      res.json({ ok: true, url });
-    } catch (e) {
-      if (absPath) { try { fs.unlinkSync(absPath); } catch (_) {} }
-      res.status(500).json({ error: e.message });
-    }
-  });
-});
-
 // GET /api/home-care/:id/adherence-history[?date=YYYY-MM-DD]
 // Heatmap data for admin: per-day expected/completed for the course range.
 // If `date` query is given, also returns items_for_day for that date.
@@ -777,42 +711,14 @@ router.get('/:id/adherence-history', auth, viewSheet, async (req, res) => {
     if (!presc) return res.status(404).json({ error: 'Назначение не найдено' });
 
     const itemsCount = await db.one(
-      `SELECT COUNT(*)::int AS n FROM home_care_items
-        WHERE prescription_id = $1
+      `SELECT COUNT(*)::int AS n FROM home_care_items i
+         JOIN home_care_prescriptions p ON p.id=i.prescription_id AND p.salon_id=$2
+        WHERE i.prescription_id = $1
           AND time_of_day IN ('morning','evening','additional')`,
-      [presc.id]
+      [presc.id, req.user.salonId]
     );
 
-    const days = await db.any(
-      `WITH days AS (
-         SELECT generate_series(
-           $1::date,
-           LEAST(COALESCE($2::date, CURRENT_DATE), CURRENT_DATE),
-           '1 day'::interval
-         )::date AS d
-       )
-       SELECT
-         d.d AS date,
-         (
-           SELECT COUNT(*)::int FROM home_care_items i
-            WHERE i.prescription_id = $3
-              AND i.time_of_day IN ('morning','evening','additional')
-              AND (i.days_of_week IS NULL
-                   OR cardinality(i.days_of_week) = 0
-                   OR (EXTRACT(ISODOW FROM d.d)::int - 1) = ANY(i.days_of_week))
-         ) AS expected,
-         (
-           SELECT COUNT(*)::int FROM home_care_completions c
-            JOIN home_care_items i ON i.id = c.item_id
-            WHERE i.prescription_id = $3
-              AND c.client_id      = $4
-              AND c.completion_date = d.d
-              AND i.time_of_day IN ('morning','evening','additional')
-         ) AS completed
-       FROM days d
-       ORDER BY d.d`,
-      [presc.start_date, presc.end_date, presc.id, presc.client_id]
-    );
+    const days = await adherenceDays(presc, req.user.salonId, presc.client_id);
 
     const response = {
       prescription: {
@@ -839,6 +745,7 @@ router.get('/:id/adherence-history', auth, viewSheet, async (req, res) => {
            CASE WHEN c.id IS NOT NULL THEN true ELSE false END AS completed,
            c.completed_at
          FROM home_care_items i
+         JOIN home_care_prescriptions p ON p.id=i.prescription_id AND p.salon_id=$4
          LEFT JOIN home_care_completions c
                 ON c.item_id  = i.id
                AND c.client_id = $1
@@ -855,7 +762,7 @@ router.get('/:id/adherence-history', auth, viewSheet, async (req, res) => {
              WHEN 'additional' THEN 3
            END,
            i.sort_order`,
-        [presc.client_id, dateStr, presc.id]
+        [presc.client_id, dateStr, presc.id, req.user.salonId]
       );
     }
 
