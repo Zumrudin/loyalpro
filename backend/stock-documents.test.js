@@ -3,7 +3,7 @@ jest.mock('./services/stock/store');
 jest.mock('./services/finance-ops', () => ({ recordStockPurchase: jest.fn(), cancelByStockDocument: jest.fn() }));
 jest.mock('./services/stock/ledger', () => ({ postDocument: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycGet: jest.fn() }));
-jest.mock('./db', () => ({ pool: { connect: jest.fn() }, db: { oneOrNone: jest.fn() } }));
+jest.mock('./db', () => ({ pool: { connect: jest.fn() }, db: { oneOrNone: jest.fn(), query: async () => ({ rows: [] }) } }));
 const store = require('./services/stock/store');
 const ledger = require('./services/stock/ledger');
 const { pool } = require('./db');
@@ -16,7 +16,7 @@ const body = () => ({ kind: 'receipt', storageId: 1, docDate: now, lines: [{ goo
 beforeEach(() => {
   jest.resetAllMocks();
   store.listDocumentPayments.mockResolvedValue([]);
-  query.mockImplementation(async sql => ({ rows: /FROM finance_refunds/.test(sql) ? [] : [{ now }] }));
+  query.mockImplementation(async sql => ({ rows: /FROM (finance_refunds|stock_sale_abonements)/.test(sql) ? [] : [{ now }] }));
   pool.connect.mockResolvedValue({ query, release });
   store.listStorages.mockResolvedValue([{ id: 1, is_active: true, for_service: true, for_sale: false }, { id: 2, is_active: false }]);
   store.listGoods.mockResolvedValue([{ id: 10, stock_active: true, unit_equals: 5, category_path: [{ id: 7 }], local_category: 'test' }]);

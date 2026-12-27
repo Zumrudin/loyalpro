@@ -821,3 +821,22 @@ test.each([{ duration_minutes: -5 }, { duration_minutes: 721 }, { duration_minut
   { duration_minutes: '60' }, { technicalBreak: -60 }, { confirm_overlap: 'true' }])('rejects invalid create timing %j', fields => {
   expect(() => parse({ create: { ...CREATE, ...fields } })).toThrow(expect.objectContaining({ status: 400 }));
 });
+
+describe('расчёт абонементом',()=>{
+  const pass = {id:12,number:'TEST',client_id:55,mapping:[{id:7,external:900}],
+    state:require('./services/abonements/rules').issue({title:'Курс',price:3000,mode:'shared',limit:1,
+      services:[{id:7,title:'А'}],duration:null,unit:'day',activation:'sale'},'2025-01-01')};
+  test('preview discounts the line and validates remaining cash without debiting',async()=>{
+    db.any.mockImplementation(async sql=>sql.includes('abonement_passes')?[pass]:[]);
+    const opts=await require('./services/journal/payments-local').localPaymentOptions(3,42,true);
+    const draft=parse({recordId:42,abonements:opts.abonements});
+    const result=await s.validate(3,draft);
+    expect(result.options.summary).toMatchObject({gross:3000,discount:3000,due:0});
+    expect(result.overlay.patch.services[0]).toMatchObject({cost:0,discount:100,abonementTitle:'Курс'});
+    expect(pass.state.remaining.shared).toBe(1);
+    expect(withTransaction).not.toHaveBeenCalled();
+    await expect(s.validate(3,{...draft,payments:[pay('account',10,1)]})).rejects.toMatchObject({status:409});
+    await expect(s.validate(3,draft,{editDiscount:false})).rejects.toMatchObject({status:403});
+    expect(()=>parse({recordId:42,abonements:opts.abonements,status:'cancel'})).toThrow();
+  });
+});

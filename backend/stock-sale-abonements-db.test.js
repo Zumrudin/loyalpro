@@ -1,0 +1,210 @@
+'use strict';
+
+const { Pool } = require('pg');
+const socket = process.env.STOCK_CONSUMABLES_TEST_SOCKET;
+if (socket && !/^\/tmp\/loyalpro-stock-consumables-pg\.[A-Za-z0-9]+$/.test(socket))
+  throw new Error('Disposable Unix socket required');
+const schema = `stock_sale_abonements_test_${process.pid}`;
+const mockPool = socket ? new Pool({ host: socket, port: 55437, database: 'postgres',
+  user: 'postgres', options: `-c search_path=${schema}`, connectionTimeoutMillis: 3000 }) : null;
+jest.mock('./db', () => {
+  const query = (...args) => mockPool.query(...args);
+  const any = async (...args) => (await query(...args)).rows;
+  return { pool: mockPool, db: { query, any, oneOrNone: async (...args) => (await any(...args))[0] ?? null } };
+});
+
+const { ABONEMENTS_DDL, ABONEMENT_VISIT_DDL, STOCK_DDL, STOCK_RECEIPT_DDL, STOCK_TENANT_INTEGRITY_DDL, STOCK_SALE_ABONEMENTS_DDL,
+  FINANCE_OPS_DDL, FINANCE_REFUND_DDL, APPOINTMENT_GOODS_DDL } = require('./migrations');
+const passes = require('./services/abonements/store');
+const sales = require('./services/stock/sales');
+const docs = require('./services/stock/documents');
+const stock = require('./services/stock/store');
+const { listOperations } = require('./services/stock/operations');
+
+const isolated = socket ? describe : describe.skip;
+isolated('stock abonement sales on disposable PostgreSQL', () => {
+  const { randomUUID } = require('crypto');
+  const phone = ['+7', '000', '000', '00', '00'].join('');
+  const type = { title: 'Test pass', price: 250, mode: 'shared', limit: 3,
+    services: [{ id: 8, title: 'Test service' }], duration: 30, unit: 'day', activation: 'sale', freezeDays: 0 };
+  const draft = (extra = {}) => ({ phone, clientId: 7, masterStaffYcId: 14, requestId: randomUUID(),
+    abonements: [{ typeId: 9, qty: 1, expectedPrice: 250 }], docDate: '2026-12-27T00:00:00+03:00',
+    payments: [{ method: 'cash', amount: 250 }], ...extra });
+
+  beforeAll(async () => {
+    await mockPool.query(`CREATE SCHEMA ${schema}`);
+    await mockPool.query(`
+      CREATE TABLE salons(id INTEGER PRIMARY KEY,yclients_company_id bigint);
+      CREATE TABLE users(id INTEGER PRIMARY KEY,salon_id INTEGER,UNIQUE(salon_id,id));
+      CREATE TABLE clients(id INTEGER PRIMARY KEY,salon_id INTEGER,name TEXT,phone TEXT,yclients_client_id BIGINT,UNIQUE(salon_id,id));
+      CREATE TABLE service_categories(id INTEGER,salon_id INTEGER,title TEXT);
+      CREATE TABLE service_catalog(id INTEGER,salon_id INTEGER,title TEXT,category_id INTEGER,active BOOLEAN DEFAULT TRUE,yclients_id bigint,yclients_company_id bigint);
+      CREATE TABLE records(salon_id INTEGER,yclients_record_id BIGINT,visit_datetime TIMESTAMPTZ,client_id INTEGER,yclients_client_id BIGINT);
+      CREATE TABLE journal_reference_cache(salon_id INTEGER,kind TEXT,payload JSONB);
+      CREATE TABLE finance_payment_defaults(salon_id INTEGER,settings JSONB);
+      CREATE TABLE yclients_goods_catalog(id BIGINT PRIMARY KEY,salon_id INTEGER NOT NULL,yclients_good_id BIGINT,title TEXT,
+        unit TEXT,service_unit TEXT,unit_equals NUMERIC,stock_active BOOLEAN,source TEXT,local_sale_price NUMERIC,sale_price NUMERIC,
+        category_path JSONB,local_category TEXT,category_title TEXT,unit_id INTEGER,service_unit_id INTEGER,critical_amount NUMERIC,
+        barcode TEXT,article TEXT,comment TEXT,local_note TEXT,actual_cost NUMERIC,unit_actual_cost NUMERIC,
+        loyalty_abonement_type_id INTEGER,loyalty_certificate_type_id INTEGER);
+      INSERT INTO salons VALUES(1),(2);
+      INSERT INTO users VALUES(4,1),(5,2);
+      INSERT INTO service_catalog(id,salon_id,title) VALUES(8,1,'Test service'),(8,2,'Other tenant service');
+      INSERT INTO journal_reference_cache VALUES(1,'staff','[{"id":14}]'),(2,'staff','[{"id":15}]');
+      INSERT INTO yclients_goods_catalog(id,salon_id,title,unit,service_unit,unit_equals,stock_active,source)
+        VALUES(3,1,'Test goods','pc','pc',1,true,'loyalpro');`);
+    await mockPool.query('INSERT INTO clients VALUES(7,1,$1,$2,70),(17,2,$3,$2,170)',
+      ['Synthetic client', phone, 'Other tenant']);
+    await mockPool.query(STOCK_DDL.join(';\n'));
+    await mockPool.query(STOCK_RECEIPT_DDL);
+    await mockPool.query(STOCK_TENANT_INTEGRITY_DDL);
+    await mockPool.query(ABONEMENTS_DDL);
+    await mockPool.query(ABONEMENT_VISIT_DDL);
+    await mockPool.query(STOCK_SALE_ABONEMENTS_DDL);
+    await mockPool.query(STOCK_SALE_ABONEMENTS_DDL);
+    await mockPool.query(FINANCE_OPS_DDL);
+    await mockPool.query(`ALTER TABLE finance_operations ADD UNIQUE(salon_id,id),
+      ADD stock_document_id BIGINT, ADD acquiring_source_id BIGINT`);
+    await mockPool.query(FINANCE_REFUND_DDL);
+    await mockPool.query(APPOINTMENT_GOODS_DDL.join(';\n'));
+    await mockPool.query('INSERT INTO stock_storages(id,salon_id,title,for_sale) VALUES(2,1,$1,true)', ['Test storage']);
+    await mockPool.query('INSERT INTO abonement_types(salon_id,id,definition) VALUES(1,9,$1),(2,9,$1)', [type]);
+  });
+
+  afterAll(async () => {
+    try { await mockPool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+    finally { await mockPool.end(); }
+  });
+
+  test('mixed sale retries concurrently and appears in journal and purchases with both line totals', async () => {
+    const request = draft({ storageId: 2, lines: [{ goodRowId: 3, qty: 1, unitType: 1, costPerUnit: 15 }],
+      payments: [{ method: 'cash', amount: 265 }] });
+    const [first, retry] = await Promise.all([sales.create(1, 4, request), sales.create(1, 4, request)]);
+    expect(retry.id).toBe(first.id);
+    expect(retry.abonements).toEqual(first.abonements);
+    expect(first).toMatchObject({ master_staff_yc_id: '14', paymentStatus: 'paid',
+      abonements: [{ passId: expect.any(Number), number: expect.stringMatching(/^LP-/) }] });
+    expect((await stock.listPurchasesByClient(1, 7)).find(row => row.id === first.id)).toMatchObject({
+      lines: [{ title: 'Test goods', cost: 15 }, { title: 'Test pass', cost: 250 }],
+    });
+    expect((await stock.listDocuments(1, { kind: 'sale' })).documents.find(row => row.id === first.id).lines_count).toBe(2);
+    const { operations } = await listOperations(1, { documentNumber: first.id });
+    expect(operations.filter(row => row.document_id === first.id)).toEqual([
+      expect.objectContaining({ good_title: 'Test goods', cost: '15.00', abonement_type_id: null }),
+      expect.objectContaining({ good_title: 'Test pass', cost: '250.00', abonement_type_id: 9, payment_status: 'paid' }),
+    ]);
+    expect((await listOperations(1, { search: 'Test pass', documentNumber: first.id })).total).toBe(1);
+    await expect(docs.detail(2, first.id)).rejects.toMatchObject({ status: 404 });
+    await expect(mockPool.query(`INSERT INTO stock_sale_abonements(salon_id,document_id,line_no,type_id,type_snapshot,cost)
+      VALUES(2,$1,1,9,$2,250)`, [first.id, type])).rejects.toMatchObject({ code: '23503' });
+    const payments = (await mockPool.query('SELECT kind,amount FROM finance_operations WHERE salon_id=1 AND stock_document_id=$1', [first.id])).rows;
+    expect(payments).toEqual([{ kind: 'abonement_sale', amount: '265.00' }]);
+  });
+
+  test('pending sale survives catalog changes, and only the final concurrent payment issues passes', async () => {
+    const request = draft({ abonements: [{ typeId: 9, qty: 2, expectedPrice: 250 }], payments: [], unpaid: true });
+    const doc = await sales.create(1, 4, request);
+    expect(doc).toMatchObject({ outstandingAmount: 500, storage_id: null,
+      abonements: [{ passId: null, number: null }, { passId: null, number: null }] });
+    await mockPool.query('UPDATE abonement_types SET archived=true,definition=$1 WHERE salon_id=1 AND id=9',
+      [{ ...type, title: 'Changed description', price: 300 }]);
+    try {
+      await expect(sales.create(1, 4, request)).resolves.toMatchObject({ id: doc.id, outstandingAmount: 500 });
+      await expect(sales.addPayment(1, 4, doc.id, { paymentId: randomUUID(), method: 'cash', amount: 100 }))
+        .resolves.toMatchObject({ outstandingAmount: 400, abonements: [{ passId: null }, { passId: null }] });
+      const last = { paymentId: randomUUID(), method: 'card', amount: 400 };
+      const [paid, replay] = await Promise.all([sales.addPayment(1, 4, doc.id, last), sales.addPayment(1, 4, doc.id, last)]);
+      expect(paid.abonements).toEqual(replay.abonements);
+      expect(new Set(paid.abonements.map(a => a.number)).size).toBe(2);
+      expect(paid.abonements).toEqual(Array(2).fill(expect.objectContaining({ title: 'Test pass', cost: 250, passId: expect.any(Number) })));
+      const cancelled = await docs.cancel(1, 4, doc.id, 'Test cancellation');
+      expect(cancelled.status).toBe('cancelled');
+      const stored = await mockPool.query('SELECT state FROM abonement_passes WHERE salon_id=1 AND id=ANY($1)', [paid.abonements.map(a => a.passId)]);
+      expect(stored.rows.map(row => row.state.cancelled)).toEqual([true, true]);
+      expect((await mockPool.query('SELECT status FROM finance_operations WHERE salon_id=1 AND stock_document_id=$1', [doc.id])).rows)
+        .toEqual([{ status: 'cancelled' }, { status: 'cancelled' }]);
+    } finally {
+      await mockPool.query('UPDATE abonement_types SET archived=false,definition=$1 WHERE salon_id=1 AND id=9', [type]);
+    }
+  });
+
+  test('a consumed pass prevents cancellation and mismatched tenant client never receives a pass', async () => {
+    await expect(sales.create(1, 4, draft({ clientId: 17 }))).rejects.toMatchObject({ code: 'client_phone_mismatch' });
+    const doc = await sales.create(1, 4, draft());
+    await passes.mutate(mockPool, 1, 4, doc.abonements[0].passId, {
+      kind: 'use', serviceId: 8, quantity: 1, requestId: randomUUID(),
+    });
+    await expect(docs.cancel(1, 4, doc.id, 'Test cancellation')).rejects.toMatchObject({ code: 'abonement_already_used' });
+    await expect(docs.detail(1, doc.id)).resolves.toMatchObject({ status: 'posted', paymentStatus: 'paid' });
+  });
+
+  test('a formatted phone resolves inside the tenant and an unpaid mixed sale rolls back a failed issue', async () => {
+    const doc = await sales.create(1, 4, draft({ clientId: null, phone: ['8', '(000)', '000', '00', '00'].join(' '),
+      storageId: 2, lines: [{ goodRowId: 3, qty: 1, unitType: 1, costPerUnit: 15 }], payments: [], unpaid: true }));
+    expect(doc).toMatchObject({ client_id: 7, outstandingAmount: 265, abonements: [{ passId: null }] });
+    const finalPayment = { paymentId: randomUUID(), method: 'cash', amount: 265 };
+    await mockPool.query(`ALTER TABLE abonement_events ADD CONSTRAINT test_issue_rollback
+      CHECK(actor_id <> 99) NOT VALID`);
+    try {
+      await expect(sales.addPayment(1, 99, doc.id, finalPayment)).rejects.toMatchObject({ code: '23514' });
+      await expect(docs.detail(1, doc.id)).resolves.toMatchObject({
+        outstandingAmount: 265, payments: [], abonements: [{ passId: null, number: null }],
+      });
+    } finally {
+      await mockPool.query('ALTER TABLE abonement_events DROP CONSTRAINT test_issue_rollback');
+    }
+    await expect(sales.addPayment(1, 4, doc.id, finalPayment)).resolves.toMatchObject({
+      outstandingAmount: 0, abonements: [{ passId: expect.any(Number) }],
+    });
+  });
+
+  test('a concurrent visit use commits before a waiting cancellation inspects history', async () => {
+    const doc = await sales.create(1, 4, draft());
+    const client = await mockPool.connect();
+    try {
+      await client.query('BEGIN');
+      await passes.mutate(client, 1, 4, doc.abonements[0].passId, {
+        kind: 'use', serviceId: 8, quantity: 1, requestId: randomUUID(),
+      });
+      const cancellation = docs.cancel(1, 4, doc.id, 'Test cancellation').catch(error => error);
+      let blocked;
+      for (let attempt = 0; attempt < 50 && !blocked; attempt++) {
+        const { rows } = await mockPool.query(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock'
+          AND query LIKE '%FOR UPDATE OF p%' AND $1::int=ANY(pg_blocking_pids(pid))`, [client.processID]);
+        blocked = rows.length > 0;
+        if (!blocked) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      await client.query('COMMIT');
+      expect(blocked).toBe(true);
+      expect(await cancellation).toMatchObject({ code: 'abonement_already_used' });
+      await expect(docs.detail(1, doc.id)).resolves.toMatchObject({ status: 'posted', paymentStatus: 'paid' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+  test('a paid sale supplies an eligible pass for its owner and service, redeeming creates no new revenue', async()=>{
+    const visit = require('./services/abonements/visit');
+    const doc = await sales.create(1,4,draft());
+    const ctx = {recordId:-10,record:{client:{localId:7},datetime:'2026-12-27T12:00:00+03:00',staff_id:14,
+      services:[{id:-8,title:'Test service',amount:2,cost:130,first_cost:150}]}};
+    const options = await visit.preview(1,ctx,[],130);
+    const choice = options.available.find(a=>a.passId===doc.abonements[0].passId);
+    expect(choice).toMatchObject({serviceId:8,amount:130,quantity:2,remaining:3,number:doc.abonements[0].number});
+    const plan = await visit.preview(1,ctx,[choice],130);
+    const client = await mockPool.connect();
+    try {
+      await client.query('BEGIN');
+      await visit.commit(client,1,4,-10,11,plan);
+      await client.query('COMMIT');
+    } catch(e) {await client.query('ROLLBACK');throw e;}
+    finally {client.release();}
+    const {rows:[result]} = await mockPool.query(`SELECT p.state->'remaining'->'shared' AS remaining, a.amount,
+      (SELECT sum(f.amount) FROM finance_operations f WHERE f.salon_id=p.salon_id AND f.stock_document_id=$3) AS revenue
+      FROM abonement_passes p JOIN abonement_visit_uses a ON a.salon_id=p.salon_id AND a.pass_id=p.id
+      WHERE p.salon_id=$1 AND p.id=$2`,[1,choice.passId,doc.id]);
+    expect(result).toEqual({remaining:1,amount:'130.00',revenue:'250.00'});
+    await expect(docs.cancel(1,4,doc.id,'Test')).rejects.toMatchObject({code:'abonement_already_used'});
+  });
+
+});

@@ -48,7 +48,8 @@ WHERE target.salon_id = $1 AND target.id = ANY($2::bigint[])`;
 
 async function enrichOperations(salonId, rows, query = db.any) {
   if (!rows.length) return rows;
-  const values = await query(VALUES_SQL, [salonId, rows.map(r => r.id)]);
+  const movementIds = rows.filter(row => row.abonement_type_id == null).map(row => row.id);
+  const values = movementIds.length ? await query(VALUES_SQL, [salonId, movementIds]) : [];
   const byId = new Map(values.map(r => [String(r.id), r]));
   return rows.map(row => {
     const v = byId.get(String(row.id));

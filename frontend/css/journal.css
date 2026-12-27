@@ -1401,9 +1401,18 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 #jrModal.jr-dialog-payment h3{font-family:inherit;font-size:1.13em;font-weight:600;line-height:1.35}
 #jrModal.jr-dialog-payment .jr-pay-method{font:inherit}
 #jrModal.jr-dialog-payment #jrPayDone{background:#ffcb00;border-color:#ffcb00;color:var(--t1)}
+.jr-pay-abonements{display:grid;gap:8px;margin:12px 0 16px}
+.jr-pay-abonements :is(h4,p,ul){margin:0}
+.jr-pay-abonements ul{display:grid;gap:8px;padding:0;list-style:none}
+.jr-pay-abonements li{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--bd);border-radius:10px;padding:12px}
+.jr-pay-abonements li div{display:grid;gap:4px;min-width:0}
+.jr-pay-abonements li :is(span,small){color:var(--t2)}
+.jr-pay-abonements li .btn{flex:none}
+.jr-pay-abonements>button{justify-self:start;white-space:normal}
 @media(max-width:700px){
   #jrModal.jr-dialog-payment .jr-payment-layout{grid-template-columns:minmax(0,1fr);gap:9px}
   #jrModal.jr-dialog-payment :is(.jr-payment-bill,.jr-payment-content){border:0;border-radius:22px;padding:17px 15px}
+  #jrModal.jr-dialog-payment .jr-pay-abonements .btn{min-height:44px}
 }
 
 .jr-client-lookup {position:relative}

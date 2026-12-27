@@ -20,7 +20,8 @@ jest.mock('./db', () => {
   return { pool: mockPool, db: { query, any, oneOrNone: async (...args) => (await any(...args))[0] ?? null } };
 });
 
-const { STOCK_DDL, STOCK_RECEIPT_DDL, STOCK_CONSUMABLE_STATE_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
+const { ABONEMENTS_DDL, STOCK_DDL, STOCK_RECEIPT_DDL, STOCK_TENANT_INTEGRITY_DDL, STOCK_SALE_ABONEMENTS_DDL,
+  STOCK_CONSUMABLE_STATE_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
 const consumables = require('./services/stock/consumables');
 const store = require('./services/stock/store');
 const isolated = socket ? describe : describe.skip;
@@ -31,7 +32,7 @@ isolated('visit consumables on PostgreSQL', () => {
     await mockPool.query(`
       CREATE TABLE salons(id INTEGER PRIMARY KEY, yclients_company_id BIGINT);
       CREATE TABLE service_catalog(id BIGINT PRIMARY KEY, salon_id INTEGER, title TEXT, active BOOLEAN DEFAULT TRUE, yclients_id BIGINT, economics_yc_id BIGINT, yclients_company_id BIGINT);
-      CREATE TABLE clients(id INTEGER PRIMARY KEY);
+      CREATE TABLE clients(id INTEGER PRIMARY KEY,salon_id INTEGER NOT NULL,UNIQUE(salon_id,id));
       CREATE TABLE records(salon_id INTEGER, yclients_record_id BIGINT, raw_payload JSONB,
         services JSONB, staff JSONB, visit_date DATE, status TEXT, PRIMARY KEY(salon_id,yclients_record_id));
       CREATE TABLE journal_outbox(id BIGINT PRIMARY KEY, salon_id INTEGER, yclients_record_id BIGINT,
@@ -58,6 +59,9 @@ isolated('visit consumables on PostgreSQL', () => {
     `);
     await mockPool.query(STOCK_DDL.join(';\n'));
     await mockPool.query(STOCK_RECEIPT_DDL);
+    await mockPool.query(STOCK_TENANT_INTEGRITY_DDL);
+    await mockPool.query(ABONEMENTS_DDL);
+    await mockPool.query(STOCK_SALE_ABONEMENTS_DDL);
     await mockPool.query(STOCK_CONSUMABLE_MIRROR_DDL);
     await mockPool.query(STOCK_CONSUMABLE_STATE_DDL);
     await mockPool.query(STOCK_CONSUMABLE_STATE_DDL);
@@ -73,7 +77,7 @@ isolated('visit consumables on PostgreSQL', () => {
 
   beforeEach(async () => {
     await mockPool.query(`
-      TRUNCATE stock_movements, stock_documents, stock_consumable_service_state, stock_inventory_lines, journal_outbox;
+      TRUNCATE stock_sale_abonements, stock_movements, stock_documents, stock_consumable_service_state, stock_inventory_lines, journal_outbox;
       UPDATE stock_settings SET default_service_storage_id = 101 WHERE salon_id = 1;
     `);
     store.invalidateBalances(1);

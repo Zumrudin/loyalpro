@@ -74,3 +74,8 @@ test('receipt uses authenticated salon, paid document and configured VAT; reject
   });
   await expect(fiscalReceipt(user, 'sale', { documentId: 2 }, { ...cfg, goodsVat: {} })).rejects.toThrow();
 });
+test('pass lines cannot use goods taxation by accident',async()=>{
+  stock.detail.mockResolvedValue({origin:'loyalpro',status:'posted',kind:'sale',paymentStatus:'paid',
+    doc_date:'2026-09-10',lines:[],abonements:[{title:'Курс',cost:10}]});
+  await expect(fiscalReceipt(user,'sale',{documentId:2},cfg)).rejects.toThrow(/абонемент/i);
+});

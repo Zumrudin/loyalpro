@@ -2395,6 +2395,8 @@ async function runMigrations(client) {
   await client.query(STOCK_CONSUMABLE_MIRROR_DDL);
   await client.query(STOCK_RECEIPT_DDL);
   await client.query(STOCK_TENANT_INTEGRITY_DDL);
+  await client.query(STOCK_SALE_ABONEMENTS_DDL);
+  await client.query(ABONEMENT_VISIT_DDL);
   await client.query(FINANCE_REFUND_DDL);
   // Inline journal goods: additive tables only. Codes are globally unique by
   // normalized_code, while every read/write remains tenant scoped by salon_id.
@@ -4397,3 +4399,30 @@ CREATE TABLE IF NOT EXISTS abonement_events (
 CREATE INDEX IF NOT EXISTS abonement_history ON abonement_events(salon_id,pass_id,occurred_at DESC,id DESC);
 `;
 module.exports.ABONEMENTS_DDL = ABONEMENTS_DDL;
+
+const STOCK_SALE_ABONEMENTS_DDL = `
+CREATE TABLE IF NOT EXISTS stock_sale_abonements (
+ salon_id INTEGER NOT NULL, document_id BIGINT NOT NULL, line_no INTEGER NOT NULL CHECK(line_no>0),
+ type_id INTEGER NOT NULL, type_snapshot JSONB NOT NULL, cost NUMERIC(14,2) NOT NULL CHECK(cost>=0),
+ pass_id INTEGER, PRIMARY KEY(salon_id,document_id,line_no), UNIQUE(salon_id,pass_id),
+ FOREIGN KEY(document_id,salon_id) REFERENCES stock_documents(id,salon_id),
+ FOREIGN KEY(salon_id,type_id) REFERENCES abonement_types(salon_id,id),
+ FOREIGN KEY(salon_id,pass_id) REFERENCES abonement_passes(salon_id,id)
+);`;
+module.exports.STOCK_SALE_ABONEMENTS_DDL = STOCK_SALE_ABONEMENTS_DDL;
+
+const ABONEMENT_VISIT_DDL = `
+CREATE TABLE IF NOT EXISTS abonement_visit_uses (
+ salon_id INTEGER NOT NULL, record_id BIGINT NOT NULL CHECK(record_id<>0),
+ service_id INTEGER NOT NULL, pass_id INTEGER NOT NULL, event_id BIGINT NOT NULL,
+ outbox_id BIGINT NOT NULL, visit_at TIMESTAMPTZ NOT NULL, staff_yc_id BIGINT,
+ quantity INTEGER NOT NULL CHECK(quantity>0),
+ amount NUMERIC(14,2) NOT NULL CHECK(amount>0), op_date DATE NOT NULL,
+ PRIMARY KEY(salon_id,record_id,service_id), UNIQUE(salon_id,event_id),
+ FOREIGN KEY(salon_id,pass_id) REFERENCES abonement_passes(salon_id,id),
+ FOREIGN KEY(salon_id,event_id) REFERENCES abonement_events(salon_id,id)
+);
+CREATE INDEX IF NOT EXISTS abonement_uses_date ON abonement_visit_uses(salon_id,op_date);
+CREATE INDEX IF NOT EXISTS abonement_uses_visit ON abonement_visit_uses(salon_id,visit_at);
+`;
+module.exports.ABONEMENT_VISIT_DDL = ABONEMENT_VISIT_DDL;

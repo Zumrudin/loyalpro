@@ -181,3 +181,13 @@ test('previous clients use the staff salon and require both lookup rights', asyn
   }
   expect(previous).toHaveBeenCalledTimes(1);
 });
+
+test('phone masking preserves only payment option revisions and still masks text', () => {
+  const version = 'a'.repeat(54) + '0'.repeat(10);
+  const item = {version, title:version};
+  const data = access.present({version, abonements:[item], options:{appliedAbonements:[item]}}, 'admin', {viewPhone:false});
+  expect(data.abonements[0].version).toBe(version);
+  expect(data.options.appliedAbonements[0].version).toBe(version);
+  expect(data.abonements[0].title).not.toBe(version);
+  expect(data.version).not.toBe(version);
+});

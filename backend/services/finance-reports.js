@@ -171,8 +171,18 @@ async function documents(salon, f, {
   };
   let stockWhere = "sd.salon_id=$1 AND (sd.doc_date AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date";
   if(f.documentNumber)stockWhere+=" AND ('ST-'||sd.id::text) ILIKE "+add('%'+likeEscape(f.documentNumber)+'%');
-  if(f.contents)stockWhere+=' AND EXISTS(SELECT 1 FROM stock_movements sm JOIN yclients_goods_catalog gc ON gc.id=sm.good_row_id AND gc.salon_id=sm.salon_id WHERE sm.salon_id=sd.salon_id AND sm.document_id=sd.id AND gc.title ILIKE '+add('%'+likeEscape(f.contents)+'%')+')';
-  if (f.kind) stockWhere += ' AND sd.kind=' + add(f.kind === 'goods_sale' ? 'sale' : f.kind);
+  if (f.contents) {
+    const term = add('%'+likeEscape(f.contents)+'%');
+    stockWhere += ` AND (EXISTS(SELECT 1 FROM stock_movements sm JOIN yclients_goods_catalog gc
+      ON gc.id=sm.good_row_id AND gc.salon_id=sm.salon_id WHERE sm.salon_id=sd.salon_id
+      AND sm.document_id=sd.id AND gc.title ILIKE ${term}) OR EXISTS(SELECT 1 FROM stock_sale_abonements a
+      WHERE a.salon_id=sd.salon_id AND a.document_id=sd.id AND a.type_snapshot->>'title' ILIKE ${term}))`;
+  }
+  if (f.kind==='abonement_sale') stockWhere += " AND sd.kind='sale' AND EXISTS(SELECT 1 FROM stock_sale_abonements a WHERE a.salon_id=sd.salon_id AND a.document_id=sd.id)";
+  else if (f.kind==='goods_sale') stockWhere += ` AND sd.kind='sale' AND (
+    NOT EXISTS(SELECT 1 FROM stock_sale_abonements a WHERE a.salon_id=sd.salon_id AND a.document_id=sd.id)
+    OR EXISTS(SELECT 1 FROM stock_movements sm WHERE sm.salon_id=sd.salon_id AND sm.document_id=sd.id))`;
+  else if (f.kind) stockWhere += ' AND sd.kind=' + add(f.kind);
   if (f.staffIds.length) stockWhere += ' AND EXISTS(SELECT 1 FROM staff_members ss WHERE ss.salon_id=sd.salon_id AND ss.yclients_staff_id=sd.master_staff_yc_id AND ss.id=ANY(' + add(f.staffIds) + '::bigint[]))';
   if (f.goodIds.length) stockWhere += ' AND EXISTS(SELECT 1 FROM stock_movements sm WHERE sm.salon_id=sd.salon_id AND sm.document_id=sd.id AND sm.good_row_id=ANY(' + add(f.goodIds) + '::bigint[]))';
   if (restrictedAccess(f.access) || f.accounts.length || f.method || f.article || f.counterpartyId || f.serviceIds.length || f.category) stockWhere += ' AND EXISTS(SELECT 1 ' + read.FROM_SQL + ' WHERE ' + w.sql + ' AND f.stock_document_id=sd.id)';
@@ -181,7 +191,7 @@ async function documents(salon, f, {
     ${read.FROM_SQL} WHERE ${w.sql} AND f.stock_document_id IS NULL`;
   const stockSelect = `SELECT 'ST-'||sd.id::text AS row_id,sd.id,sd.doc_date AS sort_at,to_char(sd.doc_date AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS date,sd.kind,NULL::text AS method,sd.status,sd.total_cost AS amount,NULL::text AS account_title,sd.comment,sd.record_id AS yclients_record_id,u.name AS user_name,
     'ST-'||sd.id::text AS document_number,NULL::text AS article_code,sd.kind AS article_title,NULL::text AS recipient_type,sd.client_id AS recipient_id,c.name AS recipient_name,st.id AS staff_id,st.name AS staff_name,NULL::timestamptz AS visit_at,
-    COALESCE((SELECT jsonb_agg(jsonb_build_object('type','goods','id',sm.good_row_id,'title',gc.title,'quantity',sm.qty,'amount',sm.cost)) FROM stock_movements sm JOIN yclients_goods_catalog gc ON gc.id=sm.good_row_id AND gc.salon_id=sm.salon_id WHERE sm.salon_id=sd.salon_id AND sm.document_id=sd.id AND sm.deleted_at IS NULL),'[]'::jsonb) AS items
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('type','goods','id',sm.good_row_id,'title',gc.title,'quantity',sm.qty,'amount',sm.cost)) FROM stock_movements sm JOIN yclients_goods_catalog gc ON gc.id=sm.good_row_id AND gc.salon_id=sm.salon_id WHERE sm.salon_id=sd.salon_id AND sm.document_id=sd.id AND sm.deleted_at IS NULL),'[]'::jsonb) || ${read.PASS_ITEMS} AS items
     FROM stock_documents sd LEFT JOIN clients c ON c.salon_id=sd.salon_id AND c.id=sd.client_id LEFT JOIN users u ON u.salon_id=sd.salon_id AND u.id=sd.created_by LEFT JOIN staff_members st ON st.salon_id=sd.salon_id AND st.yclients_staff_id=sd.master_staff_yc_id WHERE ${stockWhere}`;
   const cte = `WITH docs AS (${ledgerSelect} UNION ALL ${stockSelect})`;
   const [count, rows] = await Promise.all([db.oneOrNone(cte + ' SELECT count(*)::int AS total FROM docs', params), db.any(cte + ` SELECT * FROM docs ORDER BY sort_at DESC,row_id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, exportAll ? LIMIT : f.limit, exportAll ? 0 : f.offset])]);

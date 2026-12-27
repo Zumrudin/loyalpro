@@ -113,6 +113,7 @@ function nonNegSeconds(v) {
 const countOf = v => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
 const truthy = v => v === true || v === 1 || v === '1';
 function normalizeRecord(r, opts = {}) {
+  const hasPass = Array.isArray(r.services) && r.services.some(s=>s.abonementTitle);
   const at = moscowParts(r.datetime || r.date);
   return {
     id: Number(r.id), staffId: Number(r.staff_id || r.staff?.id),
@@ -121,9 +122,9 @@ function normalizeRecord(r, opts = {}) {
     clientName: r._clientDisplayName || buildClientFio(r.client, 'Без имени'),
     services: (Array.isArray(r.services) ? r.services : []).map(s => ({ id: Number(s.id), title: String(s.title || ''), cost: Number(s.cost) || 0, quantity: Number(s.amount) || 1, unitPrice: Number(s.cost_per_unit ?? (Number(s.first_cost ?? s.cost) / (Number(s.amount) || 1))) || 0 })),
     attendance: Number(r.attendance) || 0, deleted: !!r.deleted,
-    paid: Number(r.paid_full) === 1 || Number(r.paid_amount) > 0,
+    paid: hasPass || Number(r.paid_full) === 1 || Number(r.paid_amount) > 0,
     // YClients colours a came visit orange only when it is paid in full (paid_full=1), yellow otherwise.
-    paidFull: Number(r.paid_full) === 1,
+    paidFull: Number(r.paid_full) === 1 || (hasPass && r.services.every(s=>Number(s.cost)===0)),
     // Parity fields (12.11.2026).
     online: truthy(r.online), isNew: truthy(r.client?.is_new),
     comment: String(r.comment || ''),

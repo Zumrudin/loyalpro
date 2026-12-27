@@ -30,7 +30,9 @@ const socket = process.env.FINANCE_TEST_SOCKET;
     await client.query('CREATE SCHEMA ' + schema);
     await client.query('SET search_path TO ' + schema);
     await client.query(`
-      CREATE TABLE journal_outbox(id bigint,salon_id int,status text,updated_at timestamptz,yclients_record_id bigint);
+      CREATE TABLE abonement_visit_uses(salon_id int,record_id bigint,amount numeric,op_date date,outbox_id bigint,visit_at timestamptz,staff_yc_id bigint,pass_id int);
+      CREATE TABLE abonement_passes(salon_id int,id int,client_id int);
+      CREATE TABLE journal_outbox(overlay jsonb,create_outbox_id bigint,id bigint,salon_id int,status text,updated_at timestamptz,yclients_record_id bigint);
       CREATE TABLE salons(id int PRIMARY KEY,yclients_company_id bigint);
       CREATE TABLE service_catalog(id int PRIMARY KEY,salon_id int,yclients_id bigint,yclients_company_id bigint,title text,active boolean,category_id bigint);
       CREATE TABLE finance_branch_openings(salon_id int PRIMARY KEY,starts_at timestamptz,amount numeric);
@@ -50,6 +52,7 @@ const socket = process.env.FINANCE_TEST_SOCKET;
       CREATE TABLE records(id bigint PRIMARY KEY,salon_id int,yclients_record_id bigint,visit_datetime timestamptz,
         raw_payload jsonb,services jsonb,staff jsonb,visit_date date,status text);
       CREATE TABLE staff_members(id int PRIMARY KEY,salon_id int,yclients_staff_id bigint,name text,specialization text,UNIQUE(salon_id,yclients_staff_id));
+      CREATE TABLE stock_sale_abonements(salon_id int,document_id bigint,type_id int,line_no int,type_snapshot jsonb,cost numeric);
       CREATE TABLE stock_movements(id bigint PRIMARY KEY,salon_id int,document_id bigint,good_row_id bigint,qty numeric,cost numeric,deleted_at timestamptz);
       CREATE TABLE yclients_goods_catalog(id bigint PRIMARY KEY,salon_id int,yclients_good_id bigint,title text,UNIQUE(salon_id,yclients_good_id));
       CREATE TABLE goods_transactions(id bigint PRIMARY KEY,salon_id int,yclients_txn_id bigint,good_id bigint,good_title text,deleted_at timestamptz);
@@ -222,5 +225,32 @@ const socket = process.env.FINANCE_TEST_SOCKET;
     expect((await visits.load(1, scoped, r.where(1, scoped))).total).toBe(0);
   });
   test('document number and content filters execute without widening the query',async()=>{expect((await r.documents(1,f({documentNumber:'ST-31'}))).total).toBe(1);expect((await r.documents(1,f({documentNumber:"' OR TRUE --"}))).total).toBe(0);expect((await r.documents(1,f({contents:"' OR TRUE --"}))).total).toBe(0);});
+
+  test('local pass settlement counts once as loyalty and never as cash',async()=>{
+    await client.query('BEGIN');
+    try {
+      await client.query(`INSERT INTO clients(id,salon_id,name) VALUES(19,1,'Test');
+        INSERT INTO abonement_passes VALUES(1,9,19);
+        INSERT INTO journal_outbox(id,salon_id,overlay) VALUES(77,1,'{"patch":{"services":[{"title":"Test","first_cost":180,"cost":0}]}}');
+        INSERT INTO abonement_visit_uses VALUES
+          (1,-5,100,'2026-12-01',77,'2026-12-01T10:00+03',1,9),
+          (2,-5,999,'2026-12-01',77,'2026-12-01T10:00+03',1,9);`);
+      const q=f();
+      const d=await require('./services/finance-report-visits').load(1,q,r.where(1,q));
+      expect(d.rows.find(row=>row.id===-5)).toMatchObject({loyalty:100,paid:0,discount:180,payable:0,method:'Абонемент'});
+      expect((await r.day(1,q)).journalDaily.loyaltyAmount).toBe(130);
+      await client.query("UPDATE abonement_visit_uses SET op_date='2026-12-02' WHERE salon_id=1 AND record_id=-5");
+      const nextDay=await require('./services/finance-report-visits').load(1,q,r.where(1,q));
+      expect(nextDay.rows.find(row=>row.id===-5).loyalty).toBe(100);
+      expect((await r.day(1,q)).journalDaily.loyaltyAmount).toBe(30);
+      await client.query(`INSERT INTO stock_documents(id,salon_id,kind,status,doc_date,total_cost)
+        VALUES(81,1,'sale','posted','2026-12-01T10:00+03',1200);
+        INSERT INTO stock_sale_abonements VALUES(1,81,3,1,'{"title":"Course"}',1200)`);
+      const docs=await r.documents(1,f({kind:'abonement_sale',contents:'Course'}));
+      expect((await r.documents(1,f({kind:'goods_sale',contents:'Course'}))).total).toBe(0);
+      expect(docs.total).toBe(1);
+      expect(docs.rows[0].items).toEqual([{id:3,type:'abonement',title:'Course',quantity:1,amount:1200}]);
+    } finally {await client.query('ROLLBACK');}
+  });
 
 });

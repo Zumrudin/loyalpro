@@ -27,6 +27,7 @@ async function fiscalReceipt(user, action, body, cfg) {
     unavailable('Документ предшествует началу фискализации в LoyalPro.');
   if (!Number.isInteger(cfg.taxVariant) || cfg.taxVariant < 0 || cfg.taxVariant > 5)
     unavailable('Не настроена система налогообложения кассы.');
+  if (doc.abonements?.length) unavailable('ККМ-Сервер в LoyalPro пока поддерживает фискальные чеки только для товаров. В документе есть абонемент.');
   const lines = doc.lines.filter((l) => !l.deleted_at);
   if (!lines.length || lines.length > 100) unavailable('Проверьте состав документа.');
   const registers = lines.map((l) => {

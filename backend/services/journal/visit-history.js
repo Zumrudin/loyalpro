@@ -57,7 +57,10 @@ const STOCK_PURCHASES_SQL = `SELECT d.id, d.doc_date, d.status, d.total_cost, d.
     COALESCE((SELECT jsonb_agg(jsonb_build_object('title', g.title, 'qty', m.qty,
       'unit', CASE WHEN m.unit_type=1 THEN g.unit ELSE g.service_unit END, 'cost', m.cost) ORDER BY m.id)
       FROM stock_movements m JOIN yclients_goods_catalog g ON g.id=m.good_row_id AND g.salon_id=m.salon_id
-      WHERE m.salon_id=d.salon_id AND m.document_id=d.id), '[]'::jsonb) AS lines
+      WHERE m.salon_id=d.salon_id AND m.document_id=d.id), '[]'::jsonb) ||
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('type','abonement','title',a.type_snapshot->>'title',
+      'qty',1,'unit','шт.','cost',a.cost) ORDER BY a.line_no)
+      FROM stock_sale_abonements a WHERE a.salon_id=d.salon_id AND a.document_id=d.id),'[]'::jsonb) AS lines
   FROM stock_documents d WHERE d.salon_id=$1 AND d.kind='sale' AND d.origin='loyalpro'
     AND d.status = 'posted'
     AND (($2::int IS NOT NULL AND d.client_id=$2) OR ($3::bigint IS NOT NULL AND d.yclients_client_id=$3))
@@ -111,12 +114,15 @@ function build({ records, ops, consumables, stockPurchases = [], outboxOf = new 
   const stockIds = new Set(stockPurchases.map(d => String(d.id)));
   ops = dropUnlinkedTwins(ops || []).filter(op => !stockIds.has(String(op.stock_document_id)));
   // One purchase per document even with several payment methods; gifts have no finance row.
-  ops = ops.concat(stockPurchases.map(d => ({ kind: 'goods_sale', stock_document_id: d.id,
-    occurred_at: d.doc_date, status: d.status, amount: d.paid != null ? Number(d.paid) : d.total_cost, gift: kop(d.paid != null ? d.paid : d.total_cost) === 0,
+  ops = ops.concat(stockPurchases.map(d => {
+    const hasPass = d.lines.some(l=>l.type==='abonement');
+    return { kind: hasPass ? 'abonement_sale' : 'goods_sale', stock_document_id: d.id,
+    occurred_at: d.doc_date, status: d.status, amount: d.paid != null ? Number(d.paid) : d.total_cost, gift: kop(hasPass ? d.total_cost : (d.paid ?? d.total_cost)) === 0,
     yclients_record_id: d.record_id, staff_yc_id: d.master_staff_yc_id,
     good_title: d.lines.map(l => l.title).join(', ') || 'Косметика',
     qty: d.lines.length === 1 ? d.lines[0].qty : null,
-    unit_title: d.lines.length === 1 ? d.lines[0].unit : null })));
+    unit_title: d.lines.length === 1 ? d.lines[0].unit : null };
+  }));
   const visits = new Map();
   for (const r of records) {
     const at = m.moscowParts(r.datetime || r.date);

@@ -1038,6 +1038,27 @@
 #stockSaleModal #stockSaleGoodsList { max-height: 180px; overflow: auto; }
 #stockSaleModal #stockSaleGoodsList button { display: block; width: 100%; padding: 8px; text-align: left; border: 0; background: var(--card); color: var(--t1); }
 #stockSaleModal #stockSaleGoodsList button:hover { background: var(--bg); }
+#stockSaleModal .stock-sale-abonement-picker {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px;
+  padding: 12px; margin: 8px 0; border: 1px solid var(--sale-border); border-radius: 8px;
+}
+#stockSaleModal .stock-sale-abonement-picker label { margin: 0; }
+#stockSaleModal #stockSaleAbonementStatus { grid-column: 1 / -1; margin: 0; font-size: 13px; }
+#stockSaleModal #stockSaleAbonementStatus:empty { display: none; }
+#stockSaleModal .stock-sale-abonement-title { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+#stockSaleModal .stock-sale-abonement-title small { display: block; color: var(--sale-muted); }
+.stock-sale-abonement-numbers h4 { margin: 0 0 6px; }
+.stock-sale-abonement-numbers ul { margin: 0; padding: 0; list-style: none; }
+.stock-sale-abonement-numbers li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  #stockSaleModal .stock-sale-abonement-title { grid-column: 1 / -1; }
+  #stockSaleModal .stock-sale-abonement-discount { display: none; }
+  #stockSaleModal .stock-sale-abonement-line > label:first-of-type { grid-column: auto; }
+  #stockSaleModal .stock-sale-abonement-line > label:first-of-type::before { content: 'Цена, ₽'; }
+  #stockSaleModal .stock-sale-abonement-line > label:nth-of-type(2)::before { content: 'Количество'; }
+  #stockSaleModal .stock-sale-abonement-line [data-stock-line-total] { grid-column: auto; align-self: end; }
+  #stockSaleModal .stock-sale-abonement-line > button { grid-column: 3; }
+}
 
 #stockSaleModal .stock-sale-grid label { font-size: 0; gap: 0; }
 #stockSaleModal .stock-sale-add { align-items: center; }

@@ -48,17 +48,25 @@ router.post('/operations/review', requireRole('owner'), handle(req => {
   if (req.body?.checkedInYclients !== true || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.operationId || '')) m.fail('Подтвердите сверку операции в YClients.');
   return service.review(req.user.salonId, req.user.userId || req.user.id, req.body.operationId);
 }));
-router.get('/payments/:id', handle(req => paymentsLocal.localPaymentOptions(req.user.salonId, m.nonZeroId(req.params.id))));
+const canRedeem = req => ['owner','admin'].includes(req.user.role) && req.appointmentAccess.editDiscount === true;
+function paymentSession(req) {
+  if (req.body?.abonements?.length && !canRedeem(req)) m.fail('Нет права применять абонементы.',403);
+  return sessions.parseSession(req.body);
+}
+router.get('/payments/:id', handle(req => {
+  const id = m.nonZeroId(req.params.id);
+  return paymentsLocal.localPaymentOptions(req.user.salonId,id,canRedeem(req));
+}));
 const localSessionsOnly = handle(() => m.fail('Сохраните изменения через форму журнала LoyalPro.', 410, 'local_sessions_only'));
 router.post('/payments', localSessionsOnly);
 router.post('/payments/review', requireRole('owner'), handle(req => payments.review(req.user.salonId, req.user.userId || req.user.id, req.body)));
 // Appointment sessions use local data.
 router.post('/sessions/validate', handle(async req => {
-  const { options, overlay } = await sessions.validate(req.user.salonId, sessions.parseSession(req.body), req.appointmentAccess);
+  const { options, overlay } = await sessions.validate(req.user.salonId, paymentSession(req), req.appointmentAccess, canRedeem(req));
   return req.user.role === 'specialist' ? { ok: true } : { ok: true, options, overlay };
 }));
 // Appointment sessions are excluded from dispatch.
-router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, sessions.parseSession(req.body), req.appointmentAccess)));
+router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, paymentSession(req), req.appointmentAccess)));
 // Saved locally only; explicit dispatch executes the stored full-day snapshot.
 router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
 for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), handle(req =>

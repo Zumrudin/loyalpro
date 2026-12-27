@@ -387,7 +387,7 @@ function jrShowModal(title, wide = false) {
 const jrNewSession = extra => ({ sessionId: crypto.randomUUID(), ...extra });
 function jrSessionPending() {
   const s = journal.session;
-  return !!(s?.edit || (journal.payment && s && (s.create || s.payments?.length || s.removePayments?.length || s.dropPayments?.length)));
+  return !!(s?.edit || (journal.payment && s && (s.create || s.abonements?.length || s.payments?.length || s.removePayments?.length || s.dropPayments?.length)));
 }
 function jrMessage(message) { jrEl('jrModalError').textContent = message; }
 async function jrWithBusy(message, fn) {
@@ -408,6 +408,7 @@ function jrSessionBody() {
   const s = journal.session, body = { sessionId: s.sessionId };
   if (s.create) body.create = s.create; else body.recordId = s.recordId;
   if (s.edit) body.edit = { ...s.edit, ...(s.servicesVersion ? { servicesVersion: s.servicesVersion } : {}) };
+  if (s.abonements?.length) body.abonements = s.abonements.map(a => ({ ...a }));
   if (s.payments?.length) body.payments = s.payments.map(p => ({ ...p }));
   if (s.removePayments?.length) body.removePayments = s.removePayments.map(p => ({ ...p }));
   if (s.dropPayments?.length) body.dropPayments = s.dropPayments.map(p => ({ outboxId: p.outboxId, opId: p.opId }));
@@ -460,7 +461,7 @@ async function jrSave(body) {
     const session = journal.session;
     const hasGoods = () => jrCanEditJournal() && typeof jrStockHasDirtyGoods === 'function' && jrStockHasDirtyGoods();
     try {
-      const needsJournal = !!(body.create || body.edit || body.status || body.move || body.payments?.length || body.removePayments?.length || body.dropPayments?.length);
+      const needsJournal = !!(body.create || body.edit || body.status || body.move || body.abonements?.length || body.payments?.length || body.removePayments?.length || body.dropPayments?.length);
       const signature = JSON.stringify({ ...body, sessionId: undefined });
       if (needsJournal) {
         if (session?.acceptedJournal?.signature === signature) {
@@ -499,6 +500,10 @@ async function jrSave(body) {
       const prefix = stage === 'goods' && session?.acceptedJournal
         ? 'Изменения записи сохранены, товары пока не сохранены. ' : '';
       jrMessage(prefix + e.message);
+      if (stage === 'journal' && e.code === 'abonement_changed' && journal.payment && body.abonements?.length) {
+        journal.payment.abonementRefresh = true;
+        jrRenderPayment();
+      }
       // A stock rejection must not rotate the acknowledged journal key.
       if (stage === 'journal' && e.status >= 400 && e.status < 500 && session?.sessionId === body.sessionId)
         session.sessionId = crypto.randomUUID();

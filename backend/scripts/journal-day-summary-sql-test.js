@@ -14,7 +14,9 @@ async function main() {
   await client.connect();
   try {
     await client.query('BEGIN');
-    await client.query(`CREATE TEMP TABLE finance_operations(salon_id integer,op_date date,amount numeric(14,2),method text,status text,kind text);
+    await client.query(`CREATE TEMP TABLE abonement_visit_uses(salon_id int,amount numeric,op_date date);
+      INSERT INTO abonement_visit_uses VALUES (7,40,'2030-04-02'),(8,999,'2030-04-02');
+      CREATE TEMP TABLE finance_operations(salon_id integer,op_date date,amount numeric(14,2),method text,status text,kind text);
       CREATE TEMP TABLE records(salon_id integer,visit_date date,yclients_record_id bigint,status text,raw_payload jsonb);
       CREATE TEMP TABLE journal_outbox(id bigint,salon_id integer,status text,updated_at timestamptz,yclients_record_id bigint,overlay jsonb);`);
     await client.query(`INSERT INTO finance_operations VALUES
@@ -44,7 +46,7 @@ async function main() {
     load(name => name === '../../db' ? {db:{oneOrNone:async (sql,params) => (await client.query(sql,params)).rows[0]}} : serviceRequire(name),module);
     const result = await module.exports.load(7,'2030-04-02');
     assert.deepEqual(result, {date:'2030-04-02',clientCount:1,total:165,cash:110,cashless:50,otherAmount:5,
-      completedAmount:123.45,bookedAmount:123.45,loyaltyAmount:20,goodsAmount:20,pendingCount:2});
+      completedAmount:123.45,bookedAmount:123.45,loyaltyAmount:60,goodsAmount:20,pendingCount:2});
     const empty = await module.exports.load(7,'2030-04-03');
     assert.equal(empty.total,0); assert.equal(empty.clientCount,0); assert.equal(empty.bookedAmount,0);
     console.log('PASS: actual SQL — money, reversals, bonuses, goods, pending/failed/cancelled, tenant isolation, distant move, empty day.');

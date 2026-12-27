@@ -42,3 +42,9 @@ test('paid visit uses tenant-specific items and suppresses client label by defau
   expect(result.items[0]).toMatchObject({ qty: 2, lineTotal: 14 });
   expect(result.meta).toHaveLength(1);
 });
+test('mixed sale receipt includes each sold pass at its snapshot price', async()=>{
+  stock.detail.mockResolvedValue({kind:'sale',status:'posted',paymentStatus:'paid',total_cost:110,
+    lines:[{title:'Товар',cost:10,qty:1,cost_per_unit:10}],abonements:[{title:'Курс',cost:100}]});
+  const result=await receiptData(8,'sale',2,cfg);
+  expect(result.items.map(x=>[x.name,x.lineTotal])).toEqual([['Товар',10],['Курс',100]]);
+});

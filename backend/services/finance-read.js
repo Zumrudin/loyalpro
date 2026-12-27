@@ -77,6 +77,9 @@ function saleLinesSql(scope) {
     JOIN stock_movements m ON m.salon_id=sale.salon_id AND m.document_id=sale.local_id AND m.deleted_at IS NULL
     LEFT JOIN yclients_goods_catalog g ON g.salon_id=m.salon_id AND g.id=m.good_row_id
   UNION ALL
+  SELECT -a.line_no, a.type_snapshot->>'title', 1, a.cost FROM sale
+    JOIN stock_sale_abonements a ON a.salon_id=sale.salon_id AND a.document_id=sale.local_id
+  UNION ALL
   SELECT t.yclients_txn_id, t.good_title, abs(t.amount), abs(t.cost) FROM sale
     JOIN goods_transactions t ON t.salon_id=sale.salon_id AND t.deleted_at IS NULL
       AND ((sale.external_id>0 AND t.document_id=sale.external_id) OR t.yclients_txn_id=sale.line_id)
@@ -85,6 +88,9 @@ function saleLinesSql(scope) {
 const ARTICLE_SOURCE_SQL = `COALESCE(NULLIF(x.payload->'expense'->>'title',''),NULLIF(rev.expense_title,''))`;
 const SUPPLIER_NAME_SQL = `CASE WHEN f.amount<0 THEN COALESCE(NULLIF(x.payload->'supplier'->>'title',''),NULLIF(x.payload->'supplier'->>'name','')) END`;
 const STAFF_RECIPIENT_SQL = `f.client_id IS NULL AND x.payload->'client'->>'id' IS NULL AND x.payload->'master'->>'id' IS NOT NULL`;
+const PASS_ITEMS = `COALESCE((SELECT jsonb_agg(jsonb_build_object('type','abonement','id',a.type_id,
+    'title',a.type_snapshot->>'title','quantity',1,'amount',a.cost) ORDER BY a.line_no)
+    FROM stock_sale_abonements a WHERE a.salon_id=sd.salon_id AND a.document_id=sd.id),'[]'::jsonb)`;
 const EXTRA_SELECT = `${DOCUMENT_SQL} AS document_number, d.article_code,
   COALESCE(${ARTICLE_SOURCE_SQL},f.title) AS article_title,
   COALESCE(d.recipient_type,CASE WHEN f.acquiring_counterparty_id IS NOT NULL THEN 'counterparty'
@@ -99,7 +105,7 @@ const EXTRA_SELECT = `${DOCUMENT_SQL} AS document_number, d.article_code,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('type','service','id',s->>'id','title',s->>'title'))
     FROM jsonb_array_elements(${SERVICES_SQL}) s),'[]'::jsonb) ||
   COALESCE((SELECT jsonb_agg(jsonb_build_object('type','goods','id',g.id,'title',g.title))
-    FROM (${GOODS_SQL}) g),'[]'::jsonb) AS items`;
+    FROM (${GOODS_SQL}) g),'[]'::jsonb) || ${PASS_ITEMS} AS items`;
 
 // Opening is the verified branch total immediately before starts_at.
 // Receipt cancellations take effect when cancelled, including payments predating the opening.
@@ -132,4 +138,4 @@ function accountBalanceSql(salon, account, until, lastId) {
       AND (GREATEST(m.updated_at,m.occurred_at),m.id)<=(${until},${lastId})
   ),0) FROM finance_cashboxes b WHERE b.salon_id=${salon} AND b.account_id=${account} AND b.starts_at<=${until})`;
 }
-module.exports = { saleLinesSql, branchBalanceSql, accountBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };
+module.exports = { PASS_ITEMS, saleLinesSql, branchBalanceSql, accountBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };

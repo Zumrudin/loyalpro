@@ -307,8 +307,16 @@ function stockDocsTable(rows) {
         '</tbody></table>'
     : '<p class="empty">Операций нет</p>';
 }
+function stockSaleAbonementNumbersHtml(abonements, status) {
+  if (!abonements?.length) return '';
+  const pending = status === 'cancelled' ? 'Продажа отменена' : 'Ожидает оплаты';
+  return `<div class="stock-sale-abonement-numbers"><h4>Абонементы</h4><ul>${abonements.map((item) => `<li>
+    <span>${stockEsc(item.title)} · ${stockMoney(item.cost)}</span>
+    ${item.number ? `<strong>Код ${stockEsc(item.number)}</strong>` : `<span>${pending}</span>`}
+  </li>`).join('')}</ul></div>`;
+}
 function stockDocumentHtml(d) {
-  return `<h3>${STOCK_KINDS[d.kind] || 'Документ'} №${Number(d.id)}</h3>${stockDocBadge(d)}<p>${stockDate(d.doc_date)} · ${stockMoney(d.total_cost)}</p><p>${stockEsc(d.comment)}</p><p>${stockEsc(d.cancel_reason)}</p><table class="stock-table"><thead><tr><th>Товар</th><th>Количество</th><th>Сумма</th></tr></thead><tbody>${(d.lines || []).map((l) => `<tr><td data-label="Товар">${stockEsc(l.title || l.good_title || 'Товар №' + l.good_row_id)}</td><td data-label="Количество">${stockEsc(stockFmtQty(l.qty_base, l.unit_equals, l.unit, l.service_unit))}</td><td data-label="Сумма">${stockMoney(l.cost)}</td></tr>`).join('')}</tbody></table><p>${(d.payments || []).map((p) => `${p.method === 'cash' ? 'Наличные' : 'Карта'}: ${stockMoney(p.amount)}`).join(' · ')}</p>${d.kind === 'sale' && d.paymentStatus === 'paid' && typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role) ? `<button type="button" class="btn btn-sec" data-fin-receipt-sale="${Number(d.id)}">Скачать чек PDF</button>` : ''}${stockSaleLatePaymentHtml(d)}${typeof stockReceiptEditHtml === 'function' ? stockReceiptEditHtml(d) : ''}${d.record_id ? `<button type="button" ${UIEvents.attrs("click","stock-docs-15",[UIEvents.value(Number(d.record_id))])}>Открыть запись</button>` : ''}${d.origin === 'loyalpro' && d.status === 'posted' && ['receipt', 'writeoff', 'move', 'sale', 'inventory'].includes(d.kind) ? `<label>Причина отмены<textarea id="stockCancelReason" maxlength="500"></textarea></label><button type="button" ${UIEvents.attrs("click","stock-docs-16",[UIEvents.value(Number(d.id))])}>Отменить документ</button>` : ''}`;
+  return `<h3>${STOCK_KINDS[d.kind] || 'Документ'} №${Number(d.id)}</h3>${stockDocBadge(d)}<p>${stockDate(d.doc_date)} · ${stockMoney(d.total_cost)}</p><p>${stockEsc(d.comment)}</p><p>${stockEsc(d.cancel_reason)}</p><table class="stock-table"><thead><tr><th>Товар</th><th>Количество</th><th>Сумма</th></tr></thead><tbody>${(d.lines || []).map((l) => `<tr><td data-label="Товар">${stockEsc(l.title || l.good_title || 'Товар №' + l.good_row_id)}</td><td data-label="Количество">${stockEsc(stockFmtQty(l.qty_base, l.unit_equals, l.unit, l.service_unit))}</td><td data-label="Сумма">${stockMoney(l.cost)}</td></tr>`).join('')}</tbody></table>${stockSaleAbonementNumbersHtml(d.abonements, d.status)}<p>${(d.payments || []).map((p) => `${p.method === 'cash' ? 'Наличные' : 'Карта'}: ${stockMoney(p.amount)}`).join(' · ')}</p>${d.kind === 'sale' && d.paymentStatus === 'paid' && typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role) ? `<button type="button" class="btn btn-sec" data-fin-receipt-sale="${Number(d.id)}">Скачать чек PDF</button>` : ''}${stockSaleLatePaymentHtml(d)}${typeof stockReceiptEditHtml === 'function' ? stockReceiptEditHtml(d) : ''}${d.record_id ? `<button type="button" ${UIEvents.attrs("click","stock-docs-15",[UIEvents.value(Number(d.record_id))])}>Открыть запись</button>` : ''}${d.origin === 'loyalpro' && d.status === 'posted' && ['receipt', 'writeoff', 'move', 'sale', 'inventory'].includes(d.kind) ? `<label>Причина отмены<textarea id="stockCancelReason" maxlength="500"></textarea></label><button type="button" ${UIEvents.attrs("click","stock-docs-16",[UIEvents.value(Number(d.id))])}>Отменить документ</button>` : ''}`;
 }
 function stockSaleLatePaymentHtml(d) {
   if (d.kind !== 'sale' || d.origin !== 'loyalpro' || d.status !== 'posted' || !(Number(d.outstandingAmount) > 0)) return '';
@@ -410,6 +418,7 @@ function stockLinesHtml(prefix, lines, goods) {
       `<div class="stock-sale-line-head"><span>№</span><span>Товар</span><span>Цена, ₽</span><span>Количество</span><span>Скидка, %</span><span>Сумма, ₽</span><span></span></div>${lines.map((l, i) => {
         const g = goods.find((g) => Number(g.id) === Number(l.goodRowId));
         const amount = Math.round(Number(l.qty || 0) * Number(l.costPerUnit || 0) * (1 - Number(l.discount || 0) / 100) * 100) / 100;
+        if (l.typeId) return stockSaleAbonementLineHtml(l, i, amount);
         return `<div class="stock-sale-line" data-stock-line="${i}"><span>${i+1}</span><label><input data-field="good" aria-label="Товар" list="${prefix}Goods" value="${g?Number(g.id)+' — '+stockEsc(g.title):''}" required placeholder="Название или артикул" ${UIEvents.attrs("input","stock-docs-18",[String(prefix)])} ${UIEvents.attrs("change","stock-docs-19",[String(prefix),UIEvents.value(i)])}><select data-field="unitType" aria-label="Единица"><option value="1" ${l.unitType===1?'selected':''}>${stockEsc(g?.unit||'Продажи')}</option><option value="2" ${l.unitType===2?'selected':''}>${stockEsc(g?.service_unit||'Списания')}</option></select></label><label><input data-field="costPerUnit" aria-label="Цена, ₽" type="number" min="0" step="0.01" value="${Number(l.costPerUnit)||0}" required></label><label><input data-field="qty" aria-label="Количество" type="number" min="0.0001" step="any" required value="${Number(l.qty)||1}"></label><label><input data-field="discount" aria-label="Скидка, %" type="number" min="0" max="100" step="any" value="${Number(l.discount)||0}"></label><span data-stock-line-total>${stockMoney(amount)}</span><button type="button" aria-label="Удалить товар" ${UIEvents.attrs("click","stock-docs-20",[String(prefix),UIEvents.value(i)])}>Удалить</button></div>`;
       }).join('')}`
     );
@@ -426,6 +435,15 @@ function stockLinesHtml(prefix, lines, goods) {
 function stockReadLines(prefix) {
   return [...stockEl(prefix + 'Lines').querySelectorAll('[data-stock-line]')].map((row) => {
     const v = (k) => row.querySelector('[data-field="' + k + '"]').value;
+    if (row.dataset.abonementType) {
+      return {
+        typeId: Number(row.dataset.abonementType),
+        title: row.querySelector('.stock-sale-abonement-title strong').textContent,
+        qty: Number(v('qty')),
+        costPerUnit: Number(v('costPerUnit')),
+        discount: 0,
+      };
+    }
     return {
       goodRowId: Number(v('good').split(' — ')[0]),
       qty: Number(v('qty')),
@@ -446,7 +464,7 @@ function stockRenderLines(prefix) {
 function stockUpdateTotal(prefix) {
   if (prefix === 'stockSale') {
     for (const row of stockEl(prefix + 'Lines').querySelectorAll('[data-stock-line]')) {
-      const v = (k) => Number(row.querySelector('[data-field="' + k + '"]').value);
+      const v = (k) => Number(row.querySelector('[data-field="' + k + '"]')?.value || 0);
       const cell = row.querySelector('[data-stock-line-total]');
       if (cell) cell.textContent = stockMoney(Math.round(v('qty') * v('costPerUnit') * (1 - v('discount') / 100) * 100) / 100);
     }

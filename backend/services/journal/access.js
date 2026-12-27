@@ -65,6 +65,16 @@ function present(data, role, appointment) {
   if (!caps.canViewPhones && /^[a-f0-9]{64}$/.test(data.servicesVersion || '')) {
     result.servicesVersion = data.servicesVersion;
   }
+  if (!caps.canViewPhones) {
+    for (const [source, target] of [[data, result], [data.options, result.options]]) {
+      for (const key of ['abonements', 'appliedAbonements']) {
+        if (!Array.isArray(source?.[key])) continue;
+        source[key].forEach((item, index) => {
+          if (/^[a-f0-9]{64}$/.test(item?.version || '')) target[key][index].version = item.version;
+        });
+      }
+    }
+  }
   return { ...result, capabilities: caps };
 }
 module.exports = { canEdit, canViewPhones, capabilities, allowed, present, redactPhones: clean };

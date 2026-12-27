@@ -317,7 +317,10 @@ const PURCHASES_SQL = `SELECT d.id, d.doc_date, d.origin, d.status, d.total_cost
   COALESCE((SELECT jsonb_agg(jsonb_build_object('title', g.title, 'qty', m.qty,
     'unit', CASE WHEN m.unit_type=1 THEN g.unit ELSE g.service_unit END, 'cost', m.cost) ORDER BY m.id)
     FROM stock_movements m JOIN yclients_goods_catalog g ON g.id=m.good_row_id AND g.salon_id=m.salon_id
-    WHERE m.salon_id=d.salon_id AND m.document_id=d.id), '[]'::jsonb) AS lines,
+    WHERE m.salon_id=d.salon_id AND m.document_id=d.id), '[]'::jsonb) ||
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('title',a.type_snapshot->>'title','qty',1,
+    'unit','шт.','cost',a.cost) ORDER BY a.line_no)
+    FROM stock_sale_abonements a WHERE a.salon_id=d.salon_id AND a.document_id=d.id), '[]'::jsonb) AS lines,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('method', f.method, 'amount', f.amount, 'status', f.status) ORDER BY f.id)
     FROM finance_operations f WHERE f.salon_id=d.salon_id AND f.stock_document_id=d.id), '[]'::jsonb) AS payments
   FROM stock_documents d WHERE d.salon_id=$1 AND d.kind='sale'
@@ -421,9 +424,12 @@ const DOCS_LIST_SQL = `WITH page AS (
     AND ($9::bigint IS NULL OR d.storage_id = $9 OR d.to_storage_id = $9)
   ORDER BY d.doc_date DESC, d.id DESC LIMIT $10 OFFSET $11),
 lc AS (SELECT document_id, count(*) AS lines FROM stock_movements
-  WHERE salon_id = $1 AND deleted_at IS NULL AND document_id IN (SELECT id FROM page) GROUP BY document_id)
-SELECT page.*, COALESCE(lc.lines, 0)::int AS lines_count, s1.title AS storage_title, s2.title AS to_storage_title
+  WHERE salon_id = $1 AND deleted_at IS NULL AND document_id IN (SELECT id FROM page) GROUP BY document_id),
+ac AS (SELECT document_id, count(*) AS lines FROM stock_sale_abonements
+  WHERE salon_id = $1 AND document_id IN (SELECT id FROM page WHERE kind='sale' AND status<>'cancelled') GROUP BY document_id)
+SELECT page.*, (COALESCE(lc.lines, 0) + COALESCE(ac.lines, 0))::int AS lines_count, s1.title AS storage_title, s2.title AS to_storage_title
 FROM page LEFT JOIN lc ON lc.document_id = page.id
+LEFT JOIN ac ON ac.document_id = page.id
 LEFT JOIN stock_storages s1 ON s1.id = page.storage_id AND s1.salon_id = $1
 LEFT JOIN stock_storages s2 ON s2.id = page.to_storage_id AND s2.salon_id = $1
 ORDER BY page.doc_date DESC, page.id DESC`;

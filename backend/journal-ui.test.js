@@ -457,6 +457,138 @@ function createOptions(extra={}) {
    {method:'account',id:5,title:'Synthetic cash',cash:true,available:true,limit:100,requiresArrivalConfirmation:false,unavailableReason:null,balance:null},
    {method:'loyalty_card',id:10,title:'Бонусы',cash:false,available:true,limit:30,requiresArrivalConfirmation:false,unavailableReason:null,balance:200}],...extra};
 }
+const passOption = {passId:7,number:'TEST-7',title:'<Synthetic pass>',serviceId:44,serviceTitle:'Synthetic service',quantity:2,amount:60,remaining:4,version:'a'.repeat(64)};
+const passChoice = {passId:7,serviceId:44,version:passOption.version};
+function passPaymentOptions(applied = false) {
+ const options = createOptions();
+ const due = applied ? 40 : 100;
+ return { ...options, due, abonements: applied ? [] : [passOption], appliedAbonements: applied ? [passOption] : [],
+  items: [
+   {title:'Synthetic service',quantity:2,unitPrice:30,total:applied ? 0 : 60,discount:applied ? 60 : 0,discountPercent:applied ? 100 : 0,...(applied ? {abonementTitle:passOption.title} : {})},
+   {title:'Other service',quantity:1,unitPrice:40,total:40},
+  ],
+  summary:{gross:100,discount:100-due,total:due},
+  methods:options.methods.map(method => ({...method,limit:Math.min(method.limit,due)})),
+ };
+}
+test('eligible pass appears automatically, explicit preview discounts the full service, and save includes cash for the remainder', async () => {
+ const h=harness();h.context.loadJournal=jest.fn();
+ h.context.jrApi=jest.fn()
+  .mockResolvedValueOnce(passPaymentOptions())
+  .mockResolvedValueOnce({ok:true,options:passPaymentOptions(true)})
+  .mockResolvedValueOnce({outboxId:6,recordId:-8,status:'queued'});
+ await h.context.jrOpenPayment(-8);
+ const html=h.get('jrModalBody').innerHTML;
+ expect(html).toContain('&lt;Synthetic pass&gt;');
+ expect(html).toContain('Synthetic service');
+ expect(html).toContain('data-apply-abonement');
+ expect(h.context.jrApi.mock.calls).toEqual([['payments/-8?local=1']]);
+ await h.context.jrChooseAbonement(0);
+ const body={sessionId:h.run('journal.session.sessionId'),recordId:-8,abonements:[passChoice]};
+ expect(h.context.jrApi.mock.calls[1]).toEqual(['sessions/validate',body]);
+ expect(h.get('jrModalBody').innerHTML).toContain('скидка −60 ₽ (100 %)');
+ expect(h.get('jrModalBody').innerHTML).toContain('data-remove-abonement');
+ expect(h.run('journal.payment.data.due')).toBe(40);
+ h.context.jrPayMethod(1);
+ expect(h.run('journal.payment.data.due')).toBe(0);
+ await h.context.jrPayDone();
+ expect(h.context.jrApi.mock.calls[2]).toEqual(['sessions',{...body,payments:[{method:'account',methodId:5,amount:40}]}]);
+});
+test('undoing the last draft pass reloads a saved visit and discards the selection', async () => {
+ const h=harness();h.context.loadJournal=jest.fn();
+ h.context.jrApi=jest.fn()
+  .mockResolvedValueOnce(passPaymentOptions())
+  .mockResolvedValueOnce({ok:true,options:passPaymentOptions(true)})
+  .mockResolvedValueOnce(passPaymentOptions());
+ await h.context.jrOpenPayment(8);
+ await h.context.jrChooseAbonement(0);
+ expect(h.context.jrSessionPending()).toBe(true);
+ await h.context.jrChooseAbonement(0,true);
+ expect(h.context.jrApi.mock.calls[2]).toEqual(['payments/8?local=1']);
+ expect(h.context.jrSessionPending()).toBe(false);
+ expect(h.run('journal.payment.data.due')).toBe(100);
+ expect(h.context.jrSessionBody()).not.toHaveProperty('abonements');
+});
+test('a conflict keeps the bill and staged selections, then refresh restores eligibility before retry', async () => {
+ const h=harness();
+ const refreshed=passPaymentOptions();
+ const version='b'.repeat(64);
+ refreshed.abonements=[{...passOption,version}];
+ h.context.jrApi=jest.fn()
+  .mockResolvedValueOnce(passPaymentOptions())
+  .mockRejectedValueOnce(Object.assign(new Error('Абонемент изменился.'),{status:409}))
+  .mockResolvedValueOnce(refreshed)
+  .mockResolvedValueOnce({ok:true,options:passPaymentOptions(true)});
+ await h.context.jrOpenPayment(8);
+ await h.context.jrChooseAbonement(0);
+ expect(h.get('jrModalError').textContent).toBe('Абонемент изменился.');
+ expect(h.get('jrModalBody').innerHTML).toContain('jrPayReloadAbonements');
+ expect(h.run('journal.payment.data.due')).toBe(100);
+ expect(h.context.jrSessionPending()).toBe(false);
+ await h.get('jrPayReloadAbonements').onclick();
+ expect(h.context.jrApi.mock.calls[2]).toEqual(['payments/8?local=1']);
+ await h.context.jrChooseAbonement(0);
+ expect(h.context.jrApi.mock.calls[3][1].abonements).toEqual([{...passChoice,version}]);
+});
+test('pass-only save retries a lost response using the original session id and selection', async () => {
+ const h=harness();h.context.loadJournal=jest.fn();
+ h.context.jrApi=jest.fn()
+  .mockResolvedValueOnce(passPaymentOptions())
+  .mockResolvedValueOnce({ok:true,options:passPaymentOptions(true)})
+  .mockRejectedValueOnce(new Error('Нет связи'))
+  .mockResolvedValueOnce({outboxId:6,recordId:8,status:'queued',duplicate:true});
+ await h.context.jrOpenPayment(8);
+ await h.context.jrChooseAbonement(0);
+ await h.context.jrPayDone();
+ expect(h.get('jrModal').open).toBe(true);
+ expect(h.get('jrModalError').textContent).toBe('Нет связи');
+ await h.context.jrPayDone();
+ expect(h.context.jrApi.mock.calls[2]).toEqual(['sessions',{sessionId:expect.any(String),recordId:8,abonements:[passChoice]}]);
+ expect(h.context.jrApi.mock.calls[3]).toEqual(h.context.jrApi.mock.calls[2]);
+ expect(h.get('jrModal').open).toBe(false);
+});
+test('changed pass on saving offers refresh and keeps the selected pass visible', async () => {
+ const h=harness();
+ h.context.jrApi=jest.fn()
+  .mockResolvedValueOnce(passPaymentOptions())
+  .mockResolvedValueOnce({ok:true,options:passPaymentOptions(true)})
+  .mockRejectedValueOnce(Object.assign(new Error('Абонемент изменился.'),{status:409,code:'abonement_changed'}))
+  .mockResolvedValueOnce(passPaymentOptions());
+ await h.context.jrOpenPayment(8);
+ await h.context.jrChooseAbonement(0);
+ await h.context.jrPayDone();
+ expect(h.context.jrSessionPending()).toBe(true);
+ expect(h.get('jrModalBody').innerHTML).toContain('Сбросить выбор и обновить абонементы');
+ expect(h.get('jrModalBody').innerHTML).toContain('data-remove-abonement');
+ await h.get('jrPayReloadAbonements').onclick();
+ expect(h.context.jrSessionPending()).toBe(false);
+ expect(h.run('journal.payment.data.due')).toBe(100);
+});
+test.each(['admin_cashier','owner'])('pass choices are unavailable without discount rights for %s', async role => {
+ const h=harness();h.context.ME.role=role;
+ h.run("journal.data = { appointmentAccess: { editDiscount: false } };");
+ h.context.jrApi=jest.fn().mockResolvedValue(passPaymentOptions());
+ await h.context.jrOpenPayment(8);
+ expect(h.get('jrModalBody').innerHTML).not.toContain('TEST-7');
+ await h.context.jrChooseAbonement(0);
+ expect(h.context.jrApi).toHaveBeenCalledTimes(1);
+});
+test('new visit applies and removes a draft pass with the original create draft', async () => {
+ const h=harness();createForm(h);
+ const options=passPaymentOptions();
+ h.context.jrApi=jest.fn()
+  .mockResolvedValueOnce({ok:true,options})
+  .mockResolvedValueOnce({ok:true,options:passPaymentOptions(true)})
+  .mockResolvedValueOnce({ok:true,options});
+ h.run("journal.payAfterCreate='all'");
+ await h.get('jrForm').onsubmit({preventDefault(){}});
+ const [path, original]=h.context.jrApi.mock.calls[0];
+ expect(path).toBe('sessions/validate');
+ await h.context.jrChooseAbonement(0);
+ await h.context.jrChooseAbonement(0,true);
+ expect(h.context.jrApi.mock.calls[1]).toEqual(['sessions/validate',{...original,abonements:[passChoice]}]);
+ expect(h.context.jrApi.mock.calls[2]).toEqual(['sessions/validate',original]);
+});
 test('create without payment sends exactly one session and closes the form at once',async()=>{
  const h=harness();createForm(h);
  h.context.jrApi=jest.fn().mockResolvedValue({outboxId:5,recordId:-3,status:'queued'});

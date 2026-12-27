@@ -6,6 +6,7 @@ const store = require('./store');
 const ledger = require('./ledger');
 const finOps = require('../finance-ops');
 const appointmentGoods = require('./appointment-goods');
+const saleAbonements = require('./sale-abonements');
 const m = require('./model');
 const { ycGet } = require('../yclients');
 const { parseCatalogGood } = require('../economics/sync');
@@ -38,8 +39,9 @@ async function document(salonId, id, q, inventory = false) {
 async function detail(salonId, id, inventory = false, q) {
   const d = await document(salonId, id, q, inventory);
   let sale = {};
-  if (d.kind === 'sale') sale = { payments: await store.listDocumentPayments(salonId, id),
-    ...(await store.salePaymentSummary(null, salonId, id, d.total_cost, d.status)) };
+  if (d.kind === 'sale') sale = { payments: await store.listDocumentPayments(salonId, id, q),
+    ...(await store.salePaymentSummary(q, salonId, id, d.total_cost, d.status)),
+    ...saleAbonements.response(await saleAbonements.read(salonId, id, q)) };
   if (d.kind === 'receipt') sale.payments = await store.listDocumentPayments(salonId, id, q);
   const supplier = d.supplier_id == null ? null : await store.supplierById(salonId, d.supplier_id, q);
   const lines = await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id, q));
@@ -159,6 +161,7 @@ async function cancel(salonId, userId, id, reason) {
         if (error.code === 'refund_unavailable') m.fail(error.message, error.status, error.code);
         throw error;
       }
+      await saleAbonements.cancel(q, salonId, userId, d.id, reason.trim());
     }
     await store.cancelDocument(q, salonId, Number(id), reason.trim());
     await store.softDeleteDocumentMovements(q, salonId, Number(id));

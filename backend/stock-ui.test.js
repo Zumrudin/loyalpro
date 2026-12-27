@@ -24,6 +24,7 @@ function harness() {
         disabled: false,
         open: false,
         dataset: {},
+        style: {},
         classList: { toggle: jest.fn() },
         addEventListener: jest.fn(),
         querySelector: () => null,
@@ -260,11 +261,14 @@ test('sale draft keeps Moscow date, comment and one request id for an unpaid sal
   h.get('stockSaleComment').value = 'synthetic';
   h.get('stockSaleCash').value = '0';
   h.get('stockSaleCard').value = '0';
-  expect(h.ctx.stockSaleDraft('unpaid')).toMatchObject({
+  const draft = h.ctx.stockSaleDraft('unpaid');
+  expect(draft).toMatchObject({
     clientId: 7, recordId: 90, storageId: 2, masterStaffYcId: 30,
     docDate: '2026-11-15T09:05:00+03:00', comment: 'synthetic', unpaid: true,
     payments: [], requestId: '00000000-0000-4000-8000-000000000001',
   });
+  expect(draft).not.toHaveProperty('abonements');
+  expect(draft).not.toHaveProperty('phone');
 });
 test('sale UI renders a calculated row amount and read-only client fields', () => {
   const { ctx } = harness();
@@ -274,6 +278,64 @@ test('sale UI renders a calculated row amount and read-only client fields', () =
   const html = ctx.stockSaleClientFields({ displayName: 'Synthetic', firstName: 'Name', lastName: 'Last', patronymic: 'Middle', phone: '', email: '' });
   expect(html).toContain('readonly');
   expect(html).not.toContain('undefined');
+});
+test('only the owner and administrators see the abonement picker', () => {
+  const { ctx } = harness();
+  for (const role of ['owner', 'admin', 'admin_cashier', 'specialist']) {
+    ctx.ME.role = role;
+    const form = ctx.stockSaleFormHtml({ staff: [], storages: [] }, {});
+    expect(form.includes('stockSaleChooseAbonement')).toBe(['owner', 'admin'].includes(role));
+  }
+});
+test('mixed sale uses one payment total and sends only the selected types and quantities', () => {
+  const h = harness();
+  h.run('_stockSale.clientId = 7; _stockSale.client = { phone: String(70000000000) };');
+  const goods = { goodRowId: 3, qty: 1, unitType: 1, costPerUnit: 10, discount: 0 };
+  h.ctx.stockReadLines = () => [goods, { typeId: 5, qty: 2, costPerUnit: 40, discount: 0 }];
+  h.get('stockSaleStaff').value = '30';
+  h.get('stockSaleCash').value = '60';
+  h.get('stockSaleCard').value = '30';
+  expect(h.ctx.stockSaleDraft()).toMatchObject({
+    clientId: 7, masterStaffYcId: 30, phone: h.run('_stockSale.client.phone'),
+    lines: [goods], abonements: [{ typeId: 5, qty: 2, expectedPrice: 40 }],
+    payments: [{ method: 'cash', amount: 60 }, { method: 'card', amount: 30 }],
+  });
+  h.get('stockSaleCash').value = '59';
+  expect(() => h.ctx.stockSaleDraft()).toThrow('Оплаты наличными и картой');
+});
+test('a sale with abonements requires a selected employee, client phone and whole quantities', () => {
+  const h = harness();
+  h.run('_stockSale.clientId = 7;');
+  const line = { typeId: 5, qty: 1, costPerUnit: 40, discount: 0 };
+  h.ctx.stockReadLines = () => [line];
+  h.get('stockSaleStaff').value = '30';
+  expect(() => h.ctx.stockSaleDraft('unpaid')).toThrow('телефон');
+  h.run('_stockSale.client = { phone: String(70000000000) };');
+  h.get('stockSaleStaff').value = '';
+  expect(() => h.ctx.stockSaleDraft('unpaid')).toThrow('сотрудника');
+  h.get('stockSaleStaff').value = '30';
+  line.qty = 1.5;
+  expect(() => h.ctx.stockSaleDraft('unpaid')).toThrow('Количество абонементов');
+  line.qty = 101;
+  expect(() => h.ctx.stockSaleDraft('unpaid')).toThrow('Количество абонементов');
+  line.qty = 1;
+  expect(h.ctx.stockSaleDraft('unpaid')).toMatchObject({ storageId: null, lines: [], unpaid: true });
+});
+test('sale confirmation shows every issued code and the stock document shows pending issuance', async () => {
+  const h = harness();
+  const abonements = [{ title: 'Synthetic <pass>', cost: 40, number: 'AB-123' }, { title: 'Synthetic <pass>', cost: 40, number: 'AB-124' }];
+  h.ctx.stockSaleDraft = () => ({ abonements: [{ typeId: 5, qty: 2 }] });
+  h.ctx.stockApi = jest.fn().mockResolvedValue({ document: { id: 8, abonements } });
+  h.ctx.stockRefreshAfterWrite = jest.fn().mockResolvedValue();
+  const sale = h.get('stockSaleModal');
+  sale.showModal();
+  await h.ctx.stockSaveSale({ preventDefault() {} });
+  expect(sale.open).toBe(true);
+  expect(h.get('stockSaleBody').innerHTML).toContain('AB-123');
+  expect(h.get('stockSaleBody').innerHTML).toContain('AB-124');
+  expect(h.get('stockSaleBody').innerHTML).toContain('Synthetic &lt;pass&gt;');
+  const document = { id: 8, kind: 'sale', abonements: [{ title: 'Synthetic pass', cost: 40, number: null }] };
+  expect(h.ctx.stockDocumentHtml(document)).toContain('Ожидает оплаты');
 });
 test('late payment form is available only for a local posted sale with debt', () => {
   const { ctx } = harness();

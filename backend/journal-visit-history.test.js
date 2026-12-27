@@ -124,3 +124,9 @@ test('purchase title join accepts nested webhook and flat reconciliation sold_it
   expect(vh.OPS_SQL).toContain('r.salon_id = f.salon_id');
   expect(vh.OPS_SQL).toContain('g.deleted_at IS NULL');
 });
+
+test('local pass sale shows the actual title and employee even before settlement',()=>{
+  const out=vh.build({records:[],ops:[],stockPurchases:[{id:2,doc_date:'2026-12-27T09:00:00+03:00',
+    master_staff_yc_id:8,status:'posted',total_cost:500,paid:0,lines:[{type:'abonement',title:'Курс',qty:1}]}]});
+  expect(out.entries[0]).toMatchObject({staffId:8,purchases:[{type:'abonement',title:'Курс',gift:false}]});
+});

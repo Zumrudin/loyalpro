@@ -4,9 +4,22 @@
 // salon_id приходит только из JWT и присутствует во всех tenant-owned JOIN.
 const { db } = require('../../db');
 const { enrichOperations } = require('./operation-values');
+const OPERATION_SOURCES = `operation_sources AS (
+  SELECT m.id,m.salon_id,m.document_id,m.occurred_at,m.good_row_id,m.storage_id,m.comment,
+    m.record_id,m.service_yc_id,m.qty_base,m.cost,m.deleted_at,
+    NULL::int AS abonement_type_id,NULL::text AS abonement_title
+  FROM stock_movements m WHERE m.salon_id=$1
+  UNION ALL
+  SELECT -(d.id*1000+a.line_no),a.salon_id,a.document_id,d.doc_date,NULL,d.storage_id,NULL,
+    d.record_id,NULL,1,a.cost,NULL,a.type_id,a.type_snapshot->>'title'
+  FROM stock_sale_abonements a
+  JOIN stock_documents d ON d.salon_id=a.salon_id AND d.id=a.document_id AND d.kind='sale'
+  WHERE a.salon_id=$1
+)`;
 
 const PAYMENT_STATUS_SQL = `CASE
   WHEN d.kind <> 'sale' AND NOT (d.kind='receipt' AND d.origin='loyalpro') THEN 'not_applicable'
+  WHEN m.abonement_type_id IS NOT NULL AND d.status='cancelled' THEN 'cancelled'
   WHEN d.total_cost IS NULL THEN 'unknown'
   WHEN d.total_cost = 0 THEN 'not_applicable'
   WHEN pay.document_id IS NULL AND d.origin = 'yclients' THEN 'unknown'
@@ -43,7 +56,7 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
   if (f.origin) add(f.origin, 'd.origin = ?');
   if (f.status) add(f.status, 'd.status = ?');
   if (f.storage) add(f.storage, 'm.storage_id = ?');
-  if (f.search) add(like(f.search), `(g.title ILIKE ? ESCAPE '\\' OR COALESCE(g.article, '') ILIKE $${params.length + 1} ESCAPE '\\')`);
+  if (f.search) add(like(f.search), `(COALESCE(g.title,m.abonement_title) ILIKE ? ESCAPE '\\' OR COALESCE(g.article, '') ILIKE $${params.length + 1} ESCAPE '\\')`);
   if (f.counterparty) add(like(f.counterparty), `(CASE WHEN d.kind = 'move' AND m.storage_id = d.storage_id THEN dst.title
     WHEN d.kind = 'move' THEN src.title ELSE COALESCE(sup.title, c.name) END) ILIKE ? ESCAPE '\\'`);
   if (f.clientSearch) add(like(f.clientSearch), `(COALESCE(c.name, '') ILIKE ? ESCAPE '\\' OR COALESCE(c.phone, '') ILIKE $${params.length + 1} ESCAPE '\\')`);
@@ -57,11 +70,11 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
     params.push(f.paymentStatus);
     paymentWhere = `WHERE payment_status = $${params.length}`;
   }
-  const ctes = `WITH ${PAYMENT_CTE}, operation_rows AS (
+  const ctes = `WITH ${PAYMENT_CTE}, ${OPERATION_SOURCES}, operation_rows AS (
     SELECT m.id, m.document_id,
       COALESCE(d.yclients_document_id::text, d.id::text) AS document_number,
       d.origin, d.status, d.kind, m.occurred_at,
-      m.good_row_id, g.title AS good_title, g.article,
+      m.good_row_id, COALESCE(g.title,m.abonement_title) AS good_title, g.article, m.abonement_type_id,
       m.storage_id, st.title AS storage_title,
       CASE WHEN m.comment = 'unit_unknown' THEN 'Неизвестны единицы измерения'
         ELSE COALESCE(m.comment, d.comment) END AS comment,
@@ -72,13 +85,13 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
       CASE WHEN m.comment = 'unit_unknown' THEN NULL ELSE m.qty_base END AS qty_base,
       CASE WHEN m.comment IS DISTINCT FROM 'unit_unknown' AND g.unit_equals > 0
         THEN m.qty_base / g.unit_equals ELSE NULL END AS qty_pack,
-      g.unit AS unit_title, g.service_unit AS service_unit_title,
+      g.unit AS unit_title, COALESCE(g.service_unit, CASE WHEN m.abonement_type_id IS NOT NULL THEN 'шт.' END) AS service_unit_title,
       m.cost, m.deleted_at, NULL::numeric AS cost_basis, NULL::numeric AS balance_after,
       ${PAYMENT_STATUS_SQL} AS payment_status
-    FROM stock_movements m
+    FROM operation_sources m
     JOIN stock_documents d ON d.id = m.document_id AND d.salon_id = m.salon_id
-    JOIN yclients_goods_catalog g ON g.id = m.good_row_id AND g.salon_id = m.salon_id
-    JOIN stock_storages st ON st.id = m.storage_id AND st.salon_id = m.salon_id
+    LEFT JOIN yclients_goods_catalog g ON g.id = m.good_row_id AND g.salon_id = m.salon_id
+    LEFT JOIN stock_storages st ON st.id = m.storage_id AND st.salon_id = m.salon_id
     LEFT JOIN stock_storages src ON src.id = d.storage_id AND src.salon_id = d.salon_id
     LEFT JOIN stock_storages dst ON dst.id = d.to_storage_id AND dst.salon_id = d.salon_id
     LEFT JOIN stock_suppliers sup ON sup.id = d.supplier_id AND sup.salon_id = d.salon_id
@@ -88,7 +101,7 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
     LEFT JOIN records r ON r.salon_id = d.salon_id
       AND r.yclients_record_id = COALESCE(m.record_id, d.record_id)
     LEFT JOIN payments pay ON pay.document_id = d.id
-    WHERE m.salon_id = $1${baseWhere}
+    WHERE m.salon_id = $1 AND (m.abonement_type_id IS NOT NULL OR (g.id IS NOT NULL AND st.id IS NOT NULL))${baseWhere}
   )`;
   if (count) return { sql: `${ctes} SELECT COUNT(*)::int AS total FROM operation_rows ${paymentWhere}`, params };
   const limit = Math.min(Math.max(Number(f.limit) || 25, 1), 100);

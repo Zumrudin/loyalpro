@@ -128,6 +128,9 @@ async function receiptData(salonId, kind, id, options) {
         quantity: Math.abs(Number(i.qty)),
         price: Number(i.cost_per_unit),
       }));
+    for (const pass of d.abonements || []) {
+      items.push({title:pass.title, amount:Number(pass.cost), quantity:1, price:Number(pass.cost)});
+    }
     total = Number(d.total_cost);
     comment = d.comment;
     if ((options.client || options.contact) && d.client_id) {

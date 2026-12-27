@@ -356,7 +356,8 @@ function jrPaymentPanel(record, live = false) {
   const due = jrRecordDue(record);
   if (record?.paidFull && !record.paymentSync) {
     const amount = record.paymentSummary?.paidConfirmed ?? jrRecordTotal(record);
-    return `<section class="jr-payment-panel jr-payment-complete-card"><div class="jr-payment-check" aria-hidden="true">${jrIcon('check')}</div><h3 role="status"><span class="jr-card-desktop-label">Оплачено ${jrRub(amount)}</span><span class="jr-card-mobile">Оплачено полностью</span></h3><button type="button" class="btn btn-sec" id="jrPaymentOpen" ${payable ? '' : 'disabled'}>Детали оплаты</button></section>`;
+    const settled = record.paymentSummary?.hasAbonement ? (amount>0 ? 'Абонемент и '+jrRub(amount) : 'Оплачено абонементом') : 'Оплачено '+jrRub(amount);
+    return `<section class="jr-payment-panel jr-payment-complete-card"><div class="jr-payment-check" aria-hidden="true">${jrIcon('check')}</div><h3 role="status"><span class="jr-card-desktop-label">${settled}</span><span class="jr-card-mobile">Оплачено полностью</span></h3><button type="button" class="btn btn-sec" id="jrPaymentOpen" ${payable ? '' : 'disabled'}>Детали оплаты</button></section>`;
   }
   const head = record?.paidFull ? '<span>Оплачено</span><strong>полностью</strong>' : `<span>К оплате</span><strong id="jrPayDue">${jrEscape(due.toLocaleString('ru-RU'))} ₽</strong>`;
   const tile = (key, icon, title, sub, id = '') => payable

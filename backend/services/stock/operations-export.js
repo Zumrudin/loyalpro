@@ -19,7 +19,7 @@ const cellText = v => /^[\s]*[=+@-]/.test(String(v ?? '')) ? "'" + String(v) : S
 
 function excelRow(row) {
   return [dateText(row.occurred_at), cellText(row.document_number), cellText(row.counterparty_name),
-    KINDS[row.kind] || 'Операция', cellText(row.storage_title), cellText(row.comment),
+    row.abonement_type_id != null ? 'Продажа абонемента' : KINDS[row.kind] || 'Операция', cellText(row.storage_title), cellText(row.comment),
     cellText(row.good_title), cellText(row.article), numeric(row.qty_pack), cellText(row.unit_title),
     numeric(row.qty_base), cellText(row.service_unit_title), numeric(row.cost_basis), numeric(row.balance_after),
     dateText(row.visit_at), cellText(row.record_id), PAYMENTS[row.payment_status] || 'Нет данных',

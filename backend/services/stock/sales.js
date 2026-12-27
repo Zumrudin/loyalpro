@@ -16,11 +16,17 @@ async function paymentAccount(q,salonId,method) {
 const { transaction } = require('./documents');
 const finOps = require('../finance-ops');
 const appointmentGoods = require('./appointment-goods');
+const saleAbonements = require('./sale-abonements');
 const { normalizePhoneKey } = require('../agent-gate');
 const validId = v => ['number', 'string'].includes(typeof v) && Number.isSafeInteger(Number(v)) && Number(v) > 0;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const validUuid = v => typeof v === 'string' && UUID_RE.test(v);
 const validation = errors => m.fail(errors[0], 400, 'validation', { errors });
+function abonementPhoneKey(raw) {
+  if (typeof raw !== 'string' || raw.length > 40 || !/^\+?[\d\s().-]+$/.test(raw.trim())) return '';
+  const phone = raw.trim().startsWith('+') ? raw.replace(/\D/g, '') : normalizePhoneKey(raw);
+  return /^[1-9]\d{6,14}$/.test(phone) ? phone : '';
+}
 
 async function resolveClient(salonId, body, q = (sql, args) => db.query(sql, args)) {
   let rows;
@@ -43,7 +49,22 @@ async function resolveClient(salonId, body, q = (sql, args) => db.query(sql, arg
   return rows[0];
 }
 
-function createRequestHash({ userId, body, normalized, lines, client }) {
+async function resolveAbonementClient(q, salonId, clientId, phone) {
+  const aliases = /^7\d{10}$/.test(phone) ? ['8' + phone.slice(1), phone.slice(1)] : [];
+  const { rows } = await q(`SELECT id,yclients_client_id,phone FROM clients WHERE salon_id=$1
+    AND ($2::int IS NULL OR id=$2)
+    AND (regexp_replace(phone,'\\D','','g')=$3 OR
+      (ltrim(phone) NOT LIKE '+%' AND regexp_replace(phone,'\\D','','g')=ANY($4::text[])))
+    LIMIT 2 FOR SHARE`, [salonId, clientId ?? null, phone, aliases]);
+  if (rows.length > 1) m.fail('Найдено несколько клиентов. Выберите клиента.', 409, 'ambiguous_client');
+  if (!rows[0]) {
+    if (clientId != null) m.fail('Телефон не совпадает с карточкой выбранного клиента.', 409, 'client_phone_mismatch');
+    m.fail('Клиент не найден.', 404, 'client_not_found');
+  }
+  return rows[0];
+}
+
+function createRequestHash({ userId, body, normalized, lines, client, abonements = [] }) {
   const canonical = {
     userId: Number(userId), clientId: Number(client.id), ycClientId: client.yclients_client_id == null ? null : Number(client.yclients_client_id),
     storageId: normalized.storageId, recordId: body.recordId == null ? null : Number(body.recordId),
@@ -56,68 +77,104 @@ function createRequestHash({ userId, body, normalized, lines, client }) {
       unitUnknown: l.unitUnknown, comment: l.comment })),
     payments: (body.payments || []).map(p => ({ method: p.method, amountKop: m.kop(p.amount) })),
   };
+  if (abonements.length) canonical.abonements = abonements;
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
-async function saleResponse(q, salonId, doc, lines, warnings) {
+async function saleResponse(q, salonId, doc, lines, warnings, hasAbonements) {
   const payments = await store.listDocumentPayments(salonId, doc.id, q);
   const summary = await store.salePaymentSummary(q, salonId, doc.id, doc.total_cost ?? doc.totalCost, doc.status);
-  return { ...doc, lines, payments, warnings, ...summary };
+  const sold = hasAbonements ? saleAbonements.response(await saleAbonements.read(salonId, doc.id, q)) : {};
+  return { ...doc, lines, payments, warnings, ...summary, ...sold };
+}
+
+function paymentErrors(body, total) {
+  const { errors } = m.validateSalePayments(body.payments, total, { gift: body.gift, unpaid: body.unpaid });
+  if (body.gift === true && m.kop(total) !== 0) errors.push('Итог подарка должен быть нулевым.');
+  return errors;
 }
 
 async function create(salonId, userId, body) {
   const b = body || {};
+  const abonements = saleAbonements.requested(b.abonements);
+  const hasAbonements = abonements.length > 0;
+  const phone = hasAbonements ? abonementPhoneKey(b.phone) : '';
   const [storages, goods] = await Promise.all([store.listStorages(salonId), store.listGoods(salonId)]);
   const result = m.validateDocument({ ...b, kind: 'sale', docDate: b.docDate ?? new Date(),
     lines: Array.isArray(b.lines) ? b.lines.map(l => l || {}) : b.lines }, {
+    hasAbonements,
     storages: storages.filter(s => s.is_active).map(s => ({ id: s.id, forSale: s.for_sale, forService: s.for_service })),
     goods: new Map(goods.map(g => [Number(g.id), { stockActive: g.stock_active, unitEquals: g.unit_equals }])) });
   for (const key of ['storageId', 'clientId', 'masterStaffYcId', 'recordId']) {
-    if ((key === 'storageId' || b[key] != null) && !validId(b[key])) result.errors.push(`Некорректный ${key}.`);
+    if (((key === 'storageId' && !hasAbonements) || b[key] != null) && !validId(b[key])) result.errors.push(`Некорректный ${key}.`);
   }
+  if (hasAbonements && !phone) result.errors.push('Укажите телефон клиента.');
+  if (hasAbonements && b.clientId != null && Number(b.clientId) > 2147483647) result.errors.push('Некорректный id клиента.');
+  if (hasAbonements && b.lines != null && !Array.isArray(b.lines)) result.errors.push('Ожидается список товаров.');
+  if (hasAbonements && !b.masterStaffYcId) result.errors.push('Выберите сотрудника.');
+  if (hasAbonements && !b.requestId) result.errors.push('requestId: UUID.');
   if (b.gift != null && typeof b.gift !== 'boolean') result.errors.push('gift: true или false.');
   if (b.unpaid != null && typeof b.unpaid !== 'boolean') result.errors.push('unpaid: true или false.');
   if (b.requestId != null && !validUuid(b.requestId)) result.errors.push('requestId: UUID.');
   if (b.payments != null && !Array.isArray(b.payments)) result.errors.push('Ожидается список оплат.');
-  result.errors.push(...m.validateSalePayments(b.payments, result.normalized.totalCost, { gift: b.gift, unpaid: b.unpaid }).errors);
-  if (b.gift === true && m.kop(result.normalized.totalCost) !== 0) result.errors.push('Итог подарка должен быть нулевым.');
+  if (!hasAbonements) result.errors.push(...paymentErrors(b, result.normalized.totalCost));
+  if (hasAbonements && Array.isArray(b.payments) && b.payments.some(p => !m.PAY_METHODS.includes(p?.method) ||
+      !['number', 'string'].includes(typeof p.amount) || !Number.isSafeInteger(m.kop(p.amount)) || m.kop(p.amount) <= 0))
+    result.errors.push('Укажите положительную сумму оплаты наличными или картой.');
+  if (result.errors.length) validation(result.errors);
   if (b.masterStaffYcId != null) {
     const staff=await require('../journal/reference-cache').getReference(salonId,'staff');
-    if (!Array.isArray(staff) || !staff.some(s=>Number(s.id)===Number(b.masterStaffYcId)&&!s.fired)) result.errors.push('Специалист не найден в салоне.');
+    if (!Array.isArray(staff) || !staff.some(s=>Number(s?.id)===Number(b.masterStaffYcId)&&!s.fired)) validation(['Сотрудник не найден в салоне.']);
   }
-  if (result.errors.length) validation(result.errors);
   const { lines, ...normalized } = result.normalized;
-  // Клиент резолвится ДО транзакции: поиск в YClients (до 30 с) не должен держать соединение пула открытым.
-  const client = await resolveClient(salonId, b);
+  const goodsClient = hasAbonements ? null : await resolveClient(salonId, b);
   const requestId = b.requestId ? b.requestId.toLowerCase() : null;
-  const requestHash = b.requestId ? createRequestHash({ userId, body: b, normalized, lines, client }) : null;
   return transaction(salonId, async q => {
+    if (requestId) await q('SELECT pg_advisory_xact_lock($1, hashtext($2))', [salonId, requestId]);
+    const client = goodsClient || await resolveAbonementClient(q, salonId, b.clientId, phone);
+    const requestHash = requestId ? createRequestHash({ userId, body: b, normalized, lines, client, abonements }) : null;
     if (requestId) {
-      // Сериализует конкурентные повторы до lookup/insert; unique index остаётся последней защитой.
-      await q('SELECT pg_advisory_xact_lock($1, hashtext($2))', [salonId, requestId]);
       const existing = await store.documentByRequestId(salonId, requestId, q);
       if (existing) {
         if (existing.request_hash !== requestHash) m.fail('requestId уже использован с другими данными.', 409, 'idempotency_conflict');
-        return saleResponse(q, salonId, existing, lines, result.warnings);
+        return saleResponse(q, salonId, existing, lines, result.warnings, hasAbonements);
       }
+    }
+    let passLines = [];
+    let totalCost = normalized.totalCost;
+    if (hasAbonements) {
+      const priced = await saleAbonements.price(q, salonId, abonements);
+      passLines = priced.lines;
+      const totalKop = m.kop(totalCost) + priced.totalKop;
+      if (!Number.isSafeInteger(totalKop) || totalKop > saleAbonements.MAX_SALE_KOP)
+        validation(['Итог продажи превышает допустимую сумму.']);
+      totalCost = totalKop / 100;
+      if (totalCost <= 0 && b.gift !== true) validation(['Итог продажи равен нулю — отметьте «подарок» или укажите цену.']);
+      const errors = paymentErrors(b, totalCost);
+      if (errors.length) validation(errors);
     }
     if (b.recordId != null) {
       const r = (await q('SELECT id, client_id, yclients_client_id FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, Number(b.recordId)])).rows[0];
       if (!r) validation(['Запись не найдена.']);
       if ((r.client_id != null && Number(r.client_id)!==Number(client.id)) || (r.yclients_client_id != null && Number(r.yclients_client_id)!==Number(client.yclients_client_id))) validation(['Пациент не совпадает с записью.']);
     }
-    const input = { ...normalized, origin: 'loyalpro', status: 'posted', createdBy: userId,
+    const input = { ...normalized, totalCost, origin: 'loyalpro', status: 'posted', createdBy: userId,
       clientId: client.id, ycClientId: client.yclients_client_id ?? null,
       recordId: b.recordId == null ? null : Number(b.recordId), masterStaffYcId: b.masterStaffYcId == null ? null : Number(b.masterStaffYcId),
       requestId, requestHash };
     const doc = await store.insertDocument(q, salonId, input);
-    await ledger.postDocument(q, salonId, { ...input, ...doc }, lines);
+    if (lines.length) await ledger.postDocument(q, salonId, { ...input, ...doc }, lines);
+    if (hasAbonements) await saleAbonements.insert(q, salonId, doc.id, passLines);
+    const kind = hasAbonements ? 'abonement_sale' : undefined;
     const payments = [];
     for (const p of b.payments || []) payments.push(await finOps.recordStockSalePayment(q, {
       salonId, stockDocumentId: doc.id, opId: crypto.randomUUID(), method: p.method, amount: m.kop(p.amount) / 100, account: await paymentAccount(q,salonId,p.method),
-      clientId: client.id, ycClientId: client.yclients_client_id ?? null, occurredAt: normalized.docDate, userId }));
-    const summary = await store.salePaymentSummary(q, salonId, doc.id, normalized.totalCost, doc.status);
-    return { ...doc, lines, payments, warnings: result.warnings, ...summary };
+      clientId: client.id, ycClientId: client.yclients_client_id ?? null, occurredAt: normalized.docDate, userId, kind }));
+    const summary = await store.salePaymentSummary(q, salonId, doc.id, totalCost, doc.status);
+    const sold = hasAbonements ? await saleAbonements.read(salonId, doc.id, q) : [];
+    if (hasAbonements && m.kop(summary.outstandingAmount) === 0)
+      await saleAbonements.issue(q, salonId, userId, doc, sold);
+    return { ...doc, lines, payments, warnings: result.warnings, ...summary, ...saleAbonements.response(sold) };
   });
 }
 
@@ -145,19 +202,25 @@ async function addPayment(salonId, userId, documentId, body) {
       const same = Number(previous.stock_document_id) === Number(doc.id) && previous.method === b.method &&
         m.kop(previous.amount) === amountKop && previous.status === 'confirmed';
       if (!same) m.fail('paymentId уже использован с другими данными.', 409, 'idempotency_conflict');
-      return { payment: previous, ...(await store.salePaymentSummary(q, salonId, doc.id, doc.total_cost, doc.status)) };
+      const sold = await saleAbonements.read(salonId, doc.id, q);
+      return { payment: previous, ...(await store.salePaymentSummary(q, salonId, doc.id, doc.total_cost, doc.status)),
+        ...saleAbonements.response(sold) };
     }
     const before = await store.salePaymentSummary(q, salonId, doc.id, doc.total_cost, doc.status);
     if (amountKop > m.kop(before.outstandingAmount)) m.fail('Сумма оплаты превышает долг.', 409, 'overpayment');
     const now = (await q('SELECT NOW() AS now')).rows[0]?.now;
-    const financeKind = await appointmentGoods.saleKindForDocument(q, salonId, doc.id);
+    const sold = await saleAbonements.read(salonId, doc.id, q);
+    const financeKind = sold.length ? 'abonement_sale' : await appointmentGoods.saleKindForDocument(q, salonId, doc.id);
     const payment = await finOps.recordStockSalePayment(q, {
       salonId, stockDocumentId: doc.id, opId: paymentId, method: b.method, amount: amountKop / 100, account: await paymentAccount(q,salonId,b.method),
       clientId: doc.client_id ?? null, ycClientId: doc.yclients_client_id ?? null, occurredAt: now, userId, kind: financeKind,
     });
     const summary = await store.salePaymentSummary(q, salonId, doc.id, doc.total_cost, doc.status);
-    if (m.kop(summary.outstandingAmount) === 0) await appointmentGoods.syncCodesForDocument(q, salonId, doc.id, 'active');
-    return { payment, ...summary };
+    if (m.kop(summary.outstandingAmount) === 0) {
+      await saleAbonements.issue(q, salonId, userId, doc, sold);
+      await appointmentGoods.syncCodesForDocument(q, salonId, doc.id, 'active');
+    }
+    return { payment, ...summary, ...saleAbonements.response(sold) };
   });
 }
 

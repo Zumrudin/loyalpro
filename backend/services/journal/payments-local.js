@@ -106,6 +106,9 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
     title: l.title, quantity: l.quantity, unitPrice: rub(l.unit), gross: rub(l.gross), discountPercent: l.percent,
     discount: rub(l.discount), total: rub(l.total),
   }));
+  items.forEach((item,i)=>{
+    if (rec.services[i].abonementTitle) item.abonementTitle = rec.services[i].abonementTitle;
+  });
   const total = lines.reduce((n, l) => n + l.total, 0);
   const grossSum = lines.reduce((n, l) => n + l.gross, 0);
   const local = (external || []).filter(r => r.local_params);
@@ -139,6 +142,7 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
     gross: rub(Math.max(grossSum, total)), discount: rub(lines.reduce((n, l) => n + l.discount, 0)), total: rub(total),
     breakdownIncomplete: paidSum > detailedSum, paidConfirmed: rub(paidSum), paidQueued: rub(qNet), bonusSpent: rub(bonusOf(paid) + bonusQueued), due: rub(due),
   };
+  if (items.some(i=>i.abonementTitle)) summary.hasAbonement = true;
   const waiting = Number(rec.attendance) === 0;
   const methods = (Array.isArray(accounts) ? accounts : []).filter(a => a && !a.is_acquiring).map(a => ({
     method: 'account', id: Number(a.id), title: String(a.title || ''), cash: a.type_slug === 'cash',
@@ -217,7 +221,7 @@ async function references(salonId) {
 
 // Inputs of localOptions for an existing (positive) or queued (negative) record.
 async function loadContext(salonId, recordId) {
-  let record, ledger = [], queued, card = null, external = [];
+  let record, ledger = [], queued, card = null, external = [], syncedAlias = false;
   if (recordId < 0) {
     const row = await db.oneOrNone('SELECT * FROM journal_outbox WHERE salon_id=$1 AND id=$2', [salonId, -recordId]);
     if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
@@ -228,6 +232,7 @@ async function loadContext(salonId, recordId) {
     record = base || synthesize(row.overlay);
     queued = queuedOf([row, ...children]);
     if (row.yclients_record_id != null) {
+      syncedAlias = true;
       ledger = await db.any('SELECT * FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, row.yclients_record_id]);
     }
     external = await externalPayments(salonId, recordId);
@@ -249,7 +254,7 @@ async function loadContext(salonId, recordId) {
       card = await cardBy(`SELECT ${CARD_COLS} FROM clients WHERE salon_id=$1 AND yclients_client_id=$2 LIMIT 1`, [salonId, clientId]);
     }
   }
-  return { recordId, record, ledger, queued, card, external, ...(await references(salonId)) };
+  return { recordId, record, ledger, queued, card, external, ...(syncedAlias ? { syncedAlias } : {}), ...(await references(salonId)) };
 }
 
 // Inputs of localOptions for a create overlay that is not stored yet.
@@ -259,8 +264,11 @@ async function createContext(salonId, overlay) {
   return { recordId: null, record, ledger: [], queued: [], card, ...(await references(salonId)) };
 }
 
-async function localPaymentOptions(salonId, recordId) {
-  return localOptions(await loadContext(salonId, recordId));
+async function localPaymentOptions(salonId, recordId, includePasses=false) {
+  const ctx = await loadContext(salonId, recordId);
+  const options = localOptions(ctx);
+  if (includePasses) options.abonements = (await require('../abonements/visit').preview(salonId,ctx,[],options.due)).available;
+  return options;
 }
 
 module.exports = { localOptions, localPaymentOptions, loadContext, createContext, synthesize, externalPayments, OPEN };

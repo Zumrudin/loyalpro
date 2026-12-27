@@ -101,7 +101,7 @@ test('payment endpoints require role and derive tenant/user from authorization',
  expect((await call('POST','/payments/review',{user:{role:'admin'}})).status).toBe(403);
  expect((await call('POST','/payments',{body:{salonId:999,userId:999}})).status).toBe(410);
  expect(payments.pay).not.toHaveBeenCalled();
- await call('GET','/payments/8');expect(require('./services/journal/payments-local').localPaymentOptions).toHaveBeenCalledWith(3,8);
+ await call('GET','/payments/8');expect(require('./services/journal/payments-local').localPaymentOptions).toHaveBeenCalledWith(3,8,true);
 });
 
 test('payment form ?local=1 reads the local loader, accepts queued negative ids', async () => {
@@ -109,7 +109,7 @@ test('payment form ?local=1 reads the local loader, accepts queued negative ids'
  const local=require('./services/journal/payments-local');
  local.localPaymentOptions.mockResolvedValue({local:true});
  expect((await call('GET','/payments/-7',{query:{local:'1'}})).body).toEqual({local:true,capabilities:{canEdit:true,canViewPhones:true,canUseClientTools:true,canManageSchedule:true}});
- expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7);
+ expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7,true);
  expect(payments.options).not.toHaveBeenCalled();
  expect((await call('GET','/payments/-7')).status).toBe(200);
  expect((await call('GET','/payments/0',{query:{local:'1'}})).status).toBe(400);
@@ -271,4 +271,18 @@ test('create slot lookup validates manual duration and break and uses the authen
   expect((await call('GET', '/slots', { query: { ...query, duration_minutes: ['30'] } })).status).toBe(400);
   expect((await call('GET', '/slots', { query: { ...query, technicalBreak: 'bad' } })).status).toBe(400);
   expect(service.slots).toHaveBeenCalledTimes(1);
+});
+
+test('cashier and users without discount rights cannot see or submit membership options',async()=>{
+  const local=require('./services/journal/payments-local');
+  local.localPaymentOptions.mockResolvedValue({local:true});
+  for (const role of ['admin_cashier','admin']) {
+    if(role==='admin') appointment.getAppointmentAccess.mockResolvedValue({editDiscount:false});
+    const user={role,salonId:3,userId:2};
+    await call('GET','/payments/8',{user});
+    expect(local.localPaymentOptions).toHaveBeenLastCalledWith(3,8,false);
+    for(const path of ['/sessions','/sessions/validate']){
+      expect((await call('POST',path,{user,body:{abonements:[{}]}})).status).toBe(403);
+    }
+  }
 });

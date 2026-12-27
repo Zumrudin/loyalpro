@@ -4,6 +4,7 @@ jest.mock('./services/stock/store');
 jest.mock('./services/stock/ledger', () => ({ postDocument: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycSearchClientIdByPhone: jest.fn() }));
 jest.mock('./services/finance-ops', () => ({ recordStockSalePayment: jest.fn(), cancelByStockDocument: jest.fn() }));
+jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn() }));
 const { pool, db } = require('./db');
 const store = require('./services/stock/store');
 const ledger = require('./services/stock/ledger');
@@ -12,6 +13,7 @@ const yc = require('./services/yclients');
 const sales = require('./services/stock/sales');
 const documents = require('./services/stock/documents');
 const appointmentGoods = require('./services/stock/appointment-goods');
+const { getReference } = require('./services/journal/reference-cache');
 const client = { id: 7, yclients_client_id: 70 };
 const REQUEST_ID = '10000000-0000-4000-8000-000000000001';
 const PAYMENT_ID = '20000000-0000-4000-8000-000000000002';
@@ -20,10 +22,10 @@ const body = (extra = {}) => ({ clientId: 7, storageId: 2, docDate: '2026-11-13T
 let q, release;
 beforeEach(() => {
   jest.resetAllMocks();
-  q = jest.fn(async sql => ({ rows: /FROM finance_refunds/.test(sql) ? [] : [client] })); release = jest.fn();
+  q = jest.fn(async sql => ({ rows: /FROM (finance_refunds|stock_sale_abonements)/.test(sql) ? [] : [client] })); release = jest.fn();
   pool.connect.mockResolvedValue({ query: q, release });
   // Клиент резолвится ДО транзакции через db.query (поиск в YClients не должен держать соединение пула).
-  db.query.mockImplementation(async () => ({ rows: [client] }));
+  db.query.mockImplementation(async sql => ({ rows: /FROM stock_sale_abonements/.test(sql) ? [] : [client] }));
   db.oneOrNone.mockImplementation(async (sql, args) => {
     if (/FROM sessions/.test(String(sql))) {
       const claims = require('jsonwebtoken').verify(args[0], require('./config').JWT_SECRET);
@@ -34,7 +36,8 @@ beforeEach(() => {
   store.listStorages.mockResolvedValue([{ id: 2, is_active: true, for_sale: true }]);
   store.listGoods.mockResolvedValue([{ id: 3, stock_active: true, unit_equals: 1 }]);
   store.insertDocument.mockImplementation(async (_, sid, d) => ({ id: 10, salon_id: sid, kind: d.kind, status: d.status,
-    origin: 'loyalpro', total_cost: d.totalCost, request_id: d.requestId, request_hash: d.requestHash }));
+    origin: 'loyalpro', total_cost: d.totalCost, request_id: d.requestId, request_hash: d.requestHash,
+    client_id: d.clientId, master_staff_yc_id: d.masterStaffYcId }));
   fin.recordStockSalePayment.mockImplementation(async (_, p) => ({ method: p.method, amount: p.amount, status: 'confirmed' }));
   store.documentById.mockResolvedValue({ id: 10, kind: 'sale', origin: 'loyalpro', status: 'posted', total_cost: 1, client_id: 7, yclients_client_id: 70 });
   store.documentByRequestId.mockResolvedValue(null);
@@ -61,6 +64,91 @@ test('sale: document, ledger and split payments share transaction, no YClients',
   }
   expect(q.mock.calls[0][0]).toBe('BEGIN'); expect(q.mock.calls.at(-1)[0]).toBe('COMMIT');
   expect(yc.ycSearchClientIdByPhone).not.toHaveBeenCalled(); expect(release).toHaveBeenCalledTimes(1);
+});
+describe('sales of local abonements', () => {
+  const phone = ['+7', '000', '000', '00', '00'].join('');
+  const type = { title: 'Test pass', price: 250, mode: 'shared', limit: 3,
+    services: [{ id: 8, title: 'Test service' }], duration: 30, unit: 'day', activation: 'sale', freezeDays: 0 };
+  const sale = (extra = {}) => body({ phone, masterStaffYcId: 14, requestId: REQUEST_ID,
+    abonements: [{ typeId: 9, qty: 1 }], payments: [{ method: 'cash', amount: 251 }], ...extra });
+  let items, passes;
+  beforeEach(() => {
+    items = [];
+    passes = [];
+    getReference.mockResolvedValue([{ id: 14 }]);
+    q.mockImplementation(async (sql, args) => {
+      if (sql.includes('FROM clients')) return { rows: args[2] === phone.slice(1) ? [{ ...client, phone }] : [] };
+      if (sql.includes('FROM abonement_types')) return { rows: args[1] === 9 ? [{ definition: type, group_id: null }] : [] };
+      if (sql.includes('FROM service_catalog')) return { rows: [{ id: 8, title: 'Test service' }] };
+      if (sql.includes('INSERT INTO stock_sale_abonements')) items.push({
+        line_no: args[2], type_id: args[3], type_snapshot: args[4], cost: args[5], pass_id: null,
+      });
+      if (sql.includes('INSERT INTO abonement_passes')) {
+        const row = { id: 30 + passes.length, number: args[3], state: args[4] };
+        passes.push(row);
+        return { rows: [row] };
+      }
+      if (sql.includes('UPDATE stock_sale_abonements')) items.find(i => i.line_no === args[2]).pass_id = args[3];
+      if (sql.includes('FROM stock_sale_abonements') && sql.includes('FOR UPDATE OF p')) {
+        return { rows: passes.map(p => ({ ...p, used: p.used === true })) };
+      }
+      if (sql.includes('FROM abonement_events')) return { rows: passes.filter(p => p.used === true) };
+      if (sql.includes('FROM stock_sale_abonements')) return { rows: items.map(i => ({
+        ...i, number: passes.find(p => p.id === i.pass_id)?.number,
+      })) };
+      if (sql.includes('SELECT NOW()')) return { rows: [{ now: new Date() }] };
+      return { rows: [] };
+    });
+  });
+  test('paid mixed sale uses the selected employee, issues a local number and charges the catalog price plus goods', async () => {
+    const result = await sales.create(1, 4, sale());
+    expect(store.insertDocument).toHaveBeenCalledWith(expect.any(Function), 1, expect.objectContaining({ totalCost: 251, masterStaffYcId: 14, clientId: 7 }));
+    expect(result).toMatchObject({ paymentStatus: 'paid', abonements: [
+      { typeId: 9, title: 'Test pass', cost: 250, passId: 30, number: expect.stringMatching(/^LP-/) },
+    ] });
+    expect(ledger.postDocument.mock.calls[0][3]).toHaveLength(1);
+    expect(fin.recordStockSalePayment).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ amount: 251, kind: 'abonement_sale' }));
+  });
+  test('abonement-only unpaid sale uses the stored snapshot and issues distinct numbers once when fully paid', async () => {
+    const payload = sale({ storageId: null, lines: [], unpaid: true, payments: [], abonements: [{ typeId: 9, qty: 2 }] });
+    const initial = await sales.create(1, 4, payload);
+    expect(initial).toMatchObject({ outstandingAmount: 500, abonements: [
+      { passId: null, number: null }, { passId: null, number: null },
+    ] });
+    expect(passes).toHaveLength(0);
+    store.documentById.mockResolvedValue({ ...initial, client_id: 7, yclients_client_id: 70 });
+    await expect(sales.addPayment(1, 4, 10, { paymentId: PAYMENT_ID, method: 'cash', amount: 200 })).resolves.toMatchObject({ outstandingAmount: 300 });
+    expect(passes).toHaveLength(0);
+    const end = { paymentId: '30000000-0000-4000-8000-000000000003', method: 'card', amount: 300 };
+    await expect(sales.addPayment(1, 4, 10, end)).resolves.toMatchObject({ outstandingAmount: 0, abonements: [
+      { passId: 30 }, { passId: 31 },
+    ] });
+    store.paymentByStepId.mockResolvedValue({ stock_document_id: 10, method: 'card', amount: 300, status: 'confirmed' });
+    await expect(sales.addPayment(1, 4, 10, end)).resolves.toMatchObject({ abonements: [{ passId: 30 }, { passId: 31 }] });
+    expect(new Set(passes.map(p => p.number)).size).toBe(2);
+    expect(ledger.postDocument).not.toHaveBeenCalled();
+  });
+  test.each([
+    [{ phone: '' }, 'validation'],
+    [{ phone: ['+7', '000', '000', '00', '01'].join('') }, 'client_phone_mismatch'],
+    [{ masterStaffYcId: null }, 'validation'],
+    [{ masterStaffYcId: 15 }, 'validation'],
+    [{ abonements: [{ typeId: 90, qty: 1 }] }, 'abonement_type_unavailable'],
+    [{ abonements: [{ typeId: 9, qty: 101 }] }, 'validation'],
+    [{ abonements: [{ typeId: 9, qty: 1, expectedPrice: 200 }], unpaid: true, payments: [] }, 'abonement_price_changed'],
+    [{ payments: [{ method: 'cash', amount: 1 }] }, 'validation'],
+  ])('rejects invalid sale input (%#) before creating any sale effects', async (input, code) => {
+    await expect(sales.create(1, 4, sale(input))).rejects.toMatchObject({ code });
+    expect(store.insertDocument).not.toHaveBeenCalled();
+    expect(passes).toHaveLength(0);
+  });
+  test('a consumed pass prevents cancellation before stock or money changes', async () => {
+    await sales.create(1, 4, sale());
+    passes[0].used = true;
+    await expect(documents.cancel(1, 4, 10, 'Test cancellation')).rejects.toMatchObject({ code: 'abonement_already_used' });
+    expect(store.cancelDocument).not.toHaveBeenCalled();
+    expect(fin.cancelByStockDocument).not.toHaveBeenCalled();
+  });
 });
 test.each(['bonus', 'other'])('rejects %s before transaction', async method => {
   await expect(sales.create(1, 4, body({ payments: [{ method, amount: 1 }] }))).rejects.toMatchObject({ status: 400 });
@@ -164,7 +252,10 @@ test('late partial payment uses DB now, never posts stock again, and is atomic',
   store.salePaymentSummary
     .mockResolvedValueOnce({ paymentStatus: 'unpaid', paidAmount: 0, outstandingAmount: 1 })
     .mockResolvedValueOnce({ paymentStatus: 'partial', paidAmount: .4, outstandingAmount: .6 });
-  q.mockImplementation(async sql => ({ rows: /SELECT NOW/.test(sql) ? [{ now: new Date('2026-11-15T12:00:00Z') }] : [client] }));
+  q.mockImplementation(async sql => ({
+    rows: /SELECT NOW/.test(sql) ? [{ now: new Date('2026-11-15T12:00:00Z') }]
+      : /FROM stock_sale_abonements/.test(sql) ? [] : [client],
+  }));
   const out = await sales.addPayment(1, 4, 10, { paymentId: PAYMENT_ID.toUpperCase(), method: 'cash', amount: .4 });
   expect(out).toMatchObject({ paymentStatus: 'partial', paidAmount: .4, outstandingAmount: .6 });
   expect(fin.recordStockSalePayment).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
@@ -270,6 +361,14 @@ describe('sale API', () => {
     expect((await request('/sales', 'admin', body({ salonId: 99 }))).data).toMatchObject({ document: { id: 10, salon_id: 1, status: 'posted' } });
     expect((await request('/sales', 'owner', body())).status).toBe(201);
     expect((await request('/sales', 'admin', body({ payments: [{ method: 'bonus', amount: 1 }] }))).status).toBe(400);
+  });
+  test.each(['specialist', 'admin_cashier'])('authorization refuses %s at every abonement sale endpoint', async role => {
+    expect((await request('/sales', role, body({ abonements: [{ typeId: 9, qty: 1 }] }))).status).toBe(403);
+    expect((await request('/sales/10/payments', role, { paymentId: PAYMENT_ID, method: 'cash', amount: 1 })).status).toBe(403);
+    expect((await request('/documents/10', role)).status).toBe(403);
+    expect((await request('/documents/10/cancel', role, { reason: 'Test cancellation' })).status).toBe(403);
+    expect(store.insertDocument).not.toHaveBeenCalled();
+    expect(store.documentById).not.toHaveBeenCalled();
   });
   test('unpaid create, late payment and client detail use authenticated salon and roles', async () => {
     expect((await request('/sales', 'admin', body({ unpaid: true, payments: [], requestId: REQUEST_ID, salonId: 99 }))).data.document)

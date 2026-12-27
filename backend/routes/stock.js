@@ -228,6 +228,7 @@ router.get('/documents/:id/history', wrap('document-history', async (req, res) =
 }));
 router.get('/documents/:id', wrap('document', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
+  res.set('Cache-Control', 'no-store');
   res.json(await documents.detail(req.user.salonId, did));
 }));
 router.post('/documents/:id/payments/:paymentId/cancel', wrap('receipt-payment-cancel', async (req, res) => {
@@ -235,6 +236,7 @@ router.post('/documents/:id/payments/:paymentId/cancel', wrap('receipt-payment-c
 }));
 router.post('/documents/:id/cancel', wrap('document-cancel', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
+  res.set('Cache-Control', 'no-store');
   res.json(await documents.cancel(req.user.salonId, req.user.userId, did, bodyOf(req).reason));
 }));
 router.post('/inventories', wrap('inventory-create', async (req, res) => {
@@ -264,10 +266,12 @@ router.get('/sales/payment-methods', wrap('sale-payment-methods', async (req, re
   res.json({ cash: settings.sale?.cash?.enabled !== false, card: settings.sale?.card?.enabled !== false });
 }));
 router.post('/sales', wrap('sale-create', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   res.status(201).json({ document: await sales.create(req.user.salonId, req.user.userId, bodyOf(req)) });
 }));
 router.post('/sales/:id/payments', wrap('sale-payment', async (req, res) => {
   const saleId = id(req); if (!saleId) return bad(res, ['Некорректный id продажи.']);
+  res.set('Cache-Control', 'no-store');
   res.status(201).json(await sales.addPayment(req.user.salonId, req.user.userId, saleId, bodyOf(req)));
 }));
 router.post('/goods/:id/code-reservations', wrap('goods-code-reservation', async (req, res) => {

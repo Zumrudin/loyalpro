@@ -125,6 +125,25 @@ function parseAction(body) {
   if (['cancel','adjust','extend'].includes(kind) || body.reason) action.reason = label(body.reason,300);
   return action;
 }
+async function issueType(c, salon, typeId) {
+  const type = found(await c.query('SELECT definition,group_id FROM abonement_types WHERE salon_id=$1 AND id=$2 AND NOT archived FOR SHARE',[salon,typeId]));
+  return resolveServices(c,salon,{...type.definition,groupId:type.group_id});
+}
+async function insertIssuedPass(c, salon, {clientId,typeId,type,number,issuedOn=today()}) {
+  const state = rules.issue(type,issuedOn);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = number || 'LP-'+randomUUID().slice(0,13).toUpperCase();
+    const conflict = number ? '' : ' ON CONFLICT(salon_id,number) DO NOTHING';
+    const { rows } = await c.query(`INSERT INTO abonement_passes(salon_id,client_id,type_id,number,state)
+      VALUES($1,$2,$3,$4,$5)${conflict} RETURNING id,number`,[salon,clientId,typeId,code,state]);
+    if (rows[0]) return rows[0];
+  }
+  fail('Не удалось выделить номер абонемента. Повторите операцию.',409);
+}
+async function recordEvent(c, salon, passId, actor, payload, requestId = null) {
+  await c.query('INSERT INTO abonement_events(salon_id,pass_id,actor_id,request_id,payload) VALUES($1,$2,$3,$4,$5)',
+    [salon,passId,actor,requestId,payload]);
+}
 async function mutate(c,salon,actor,key,body) {
   const request = body.requestId;
   if (typeof request !== 'string' || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(request)) fail('Нужен идентификатор операции.');
@@ -144,13 +163,10 @@ async function mutate(c,salon,actor,key,body) {
     await c.query('UPDATE abonement_passes SET state=$3 WHERE salon_id=$1 AND id=$2',[salon,key,state]);
   } else {
     found(await c.query('SELECT id FROM clients WHERE salon_id=$1 AND id=$2 FOR KEY SHARE',[salon,payload.clientId]));
-    const type = found(await c.query('SELECT definition,group_id FROM abonement_types WHERE salon_id=$1 AND id=$2 AND NOT archived FOR SHARE',[salon,payload.typeId]));
-    const state = rules.issue(await resolveServices(c,salon,{...type.definition,groupId:type.group_id}),today());
-    const number = payload.number || 'LP-'+randomUUID().slice(0,13).toUpperCase();
-    key = found(await c.query(`INSERT INTO abonement_passes(salon_id,client_id,type_id,number,state)
-      VALUES($1,$2,$3,$4,$5) RETURNING id`,[salon,payload.clientId,payload.typeId,number,state])).id;
+    const type = await issueType(c,salon,payload.typeId);
+    key = (await insertIssuedPass(c,salon,{...payload,type})).id;
   }
-  await c.query('INSERT INTO abonement_events(salon_id,pass_id,actor_id,request_id,payload) VALUES($1,$2,$3,$4,$5)',[salon,key,actor,request,payload]);
+  await recordEvent(c,salon,key,actor,payload,request);
   return {id:key};
 }
 
@@ -176,4 +192,5 @@ async function importPass(c,salon,entry) {
   return 'created';
 }
 
-module.exports = { id, catalog, group, saveType, clients, passes, detail, mutate, importPass, view };
+module.exports = { id, catalog, group, saveType, clients, passes, detail, mutate, importPass, view,
+  issueType, insertIssuedPass, recordEvent };

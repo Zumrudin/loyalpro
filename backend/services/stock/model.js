@@ -39,9 +39,11 @@ function fromBase(qtyBase, unitEquals) {
 /** Валидация документа формы. ctx: {storages:[{id,forService,forSale}], goods: Map<rowId,{stockActive,unitEquals}>} */
 function validateDocument(body, ctx) {
   const errors = [], warnings = []; const b = body || {};
+  const lines = Array.isArray(b.lines) ? b.lines : [];
+  const hasAbonements = b.kind === 'sale' && ctx.hasAbonements;
   if (!['receipt', 'writeoff', 'move', 'sale'].includes(b.kind)) errors.push('Неизвестный вид документа.');
   const storage = (ctx.storages || []).find(s => Number(s.id) === Number(b.storageId));
-  if (!storage) errors.push('Склад не найден.');
+  if (!storage && (!hasAbonements || lines.length || b.storageId != null)) errors.push('Склад не найден.');
   const docDate = b.docDate ? new Date(b.docDate) : null;
   if (!docDate || Number.isNaN(docDate.getTime())) errors.push('Дата документа некорректна.');
   if (b.kind === 'move') {
@@ -51,8 +53,7 @@ function validateDocument(body, ctx) {
   }
   if (b.kind === 'sale' && !(Number(b.clientId) > 0) && !b.phone) errors.push('Укажите клиента.');
   if (storage && b.kind === 'sale' && storage.forSale === false && storage.forService) warnings.push('Склад «не для продаж» — проверьте выбор.');
-  const lines = Array.isArray(b.lines) ? b.lines : [];
-  if (!lines.length) errors.push('Добавьте хотя бы одну строку.');
+  if (!lines.length && !hasAbonements) errors.push('Добавьте хотя бы одну строку.');
   const normLines = [];
   lines.forEach((l, i) => {
     const n = i + 1; const good = ctx.goods && ctx.goods.get(Number(l.goodRowId));
@@ -69,7 +70,7 @@ function validateDocument(body, ctx) {
     normLines.push({ goodRowId: Number(l.goodRowId), qty, unitType, costPerUnit: cpu, discount: disc, cost, qtyBase, unitUnknown, comment: typeof l.comment === 'string' ? l.comment.slice(0, 500) : null });
   });
   const totalCost = normLines.reduce((s, l) => s + kop(l.cost), 0) / 100;
-  if (b.kind === 'sale' && !errors.length && totalCost <= 0 && b.gift !== true) errors.push('Итог продажи равен нулю — отметьте «подарок» или укажите цену.');
+  if (b.kind === 'sale' && !hasAbonements && !errors.length && totalCost <= 0 && b.gift !== true) errors.push('Итог продажи равен нулю — отметьте «подарок» или укажите цену.');
   return { ok: !errors.length, errors, warnings, normalized: { kind: b.kind, storageId: storage ? Number(storage.id) : null, toStorageId: b.kind === 'move' ? Number(b.toStorageId) : null, docDate, comment: typeof b.comment === 'string' ? b.comment.slice(0, 1000) : '', lines: normLines, totalCost } };
 }
 

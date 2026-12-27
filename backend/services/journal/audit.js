@@ -72,6 +72,7 @@ function recordAfter(before, overlay, session) {
   if (overlay.kind === 'create') {
     const quoted = session?.create?.lines;
     const recordServices = (overlay.services || []).map(s => {
+      if (s.abonementTitle) return s;
       const line = Array.isArray(quoted) ? quoted.find(x => Number(x.serviceId) === Number(s.id)) : null;
       return line ? { ...s, amount: line.quantity, cost_per_unit: line.unitPrice, first_cost: line.gross,
         discount: line.discount, cost: line.total } : s;
@@ -139,6 +140,10 @@ function build({ session, overlay, beforeRecord, droppedPayments = [], accounts 
   if ((session.payments || []).some(p => p.confirmArrival) && Number(beforeRecord?.attendance) === 0 && Number(after.attendance) === 1) {
     const arrival = (steps || []).find(s => s?.kind === 'pay' && s.params?.confirmArrival === true);
     events.push(withStep({ action: 'edit', changes: fields(beforeRecord, after, ['attendance']) }, arrival?.opId));
+  }
+  for (const use of session.abonements || []) {
+    events.push(withStep({action:'edit',changes:fields(beforeRecord,after,['services','total','discount'],true),
+      details:{passId:use.passId,serviceId:use.serviceId}},stepFor('abonement')));
   }
   const ordered = [...(session.payments || []).filter(p => p.method === 'loyalty_card'), ...(session.payments || []).filter(p => p.method === 'account')];
   for (const p of ordered) {

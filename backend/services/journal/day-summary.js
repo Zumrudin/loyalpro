@@ -18,7 +18,8 @@ const SUMMARY_SQL = `WITH open_outbox AS (
     COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND method='other'), 0) AS other_amount,
     COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND kind='goods_sale' AND method<>'bonus'), 0) AS goods_amount,
     COALESCE(-SUM(amount) FILTER (WHERE status='confirmed' AND method='bonus'
-      AND kind IN ('bonus_redemption','payment_reversal')), 0) AS loyalty_amount,
+      AND kind IN ('bonus_redemption','payment_reversal')), 0)
+      + COALESCE((SELECT SUM(a.amount) FROM abonement_visit_uses a WHERE a.salon_id=$1 AND a.op_date=$2::date),0) AS loyalty_amount,
     COUNT(*) FILTER (WHERE status IN ('queued','sending'))::int AS pending_count
   FROM finance_operations WHERE salon_id=$1 AND op_date=$2::date
 ), record_rows AS (
