@@ -66,7 +66,9 @@ async function main() {
         if (url.pathname === '/api/journal/clients/summary') return send({ clientId: 7, visits: { success: 1, fail: 0 }, lastVisits: [], abonements: [] });
         if (url.pathname === '/api/home-care/journal-context') return send({ client_name: 'Тест', client_id: 7, record_id: 101 });
         if (url.pathname === '/api/home-care') return send({ total: 1, rows: [{ id: 1, record_id: 101, created_at: date }] });
-        if (url.pathname === '/api/stock/dictionaries') return send({ storages: [] });
+        if (url.pathname === '/api/stock/dictionaries') return send({ storages: [], staff: [] });
+        if (url.pathname === '/api/stock/goods') return send({goods:[{id:1,title:'Крем',category_path:[{title:'Косметика'}],sale_price:100}]});
+        if (url.pathname === '/api/abonements/catalog') return send({groups:[{id:2,title:'Курс'}],types:[{id:1,title:'RSL',groupId:2,price:200},{id:2,title:'Архив',archived:true}]});
         if (url.pathname === '/api/stock/records/101/goods') return send({ lines: [], total: 0, paid: 0 });
         if (specialist && url.pathname.startsWith('/api/journal/')) return send({ error: 'Недоступно' }, 'application/json', 403);
         return send({});
@@ -76,7 +78,35 @@ async function main() {
       await page.evaluate(async selectedDate => { document.getElementById('jrDate').value = selectedDate; await loadJournal(); }, date);
       assert.equal(await page.evaluate(() => document.body.dataset.page), 'journal');
       assert.equal(await page.$eval('#jrNew', element => element.hidden), specialist || limited);
-      assert.equal(await page.$eval('#jrSummaryPlus', element => element.disabled), specialist || limited);
+      assert.equal(await page.$eval('#jrSummaryPlus', element => element.disabled), specialist);
+      if (role === 'owner' || role === 'admin') {
+        await page.click('#jrSummaryPlus');
+        await page.waitForSelector('#jrSalePopup:not([hidden])');
+        await page.click('[data-jr-sale="abonement"]');
+        await page.waitForSelector('[data-stock-sale-pass="1"]', {visible:true});
+        assert.equal(await page.$('[data-stock-sale-pass="2"]'), null);
+        assert(await page.$eval('#stockSalePicker', el => {
+          const box = el.getBoundingClientRect();
+          return Math.abs(box.left + box.width / 2 - innerWidth / 2) < 2 && el.scrollWidth <= el.clientWidth + 1;
+        }));
+        await page.click('[data-stock-sale-pass="1"]');
+        await page.click('#stockSalePicker footer button');
+        await page.click('[data-ui-click="stock-sale-5"]');
+        await page.waitForSelector('#stockSalePicker[open]');
+        await page.type('#stockSalePicker input[type=search]', 'крем');
+        await page.click('[data-stock-sale-good="1"]');
+        await page.type('#stockSalePicker input[type=search]', 'xx');
+        await page.click('#stockSalePicker footer button');
+        assert.match(await page.$eval('#stockSaleTotal', el => el.textContent), /300,00/);
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#stockSaleModal:not([open])');
+        await page.click('#jrSummaryPlus');
+        await page.click('[data-jr-sale="goods"]');
+        await page.waitForSelector('#stockSaleModal[open] [data-field="good"]');
+        assert.equal(await page.$('[data-abonement-type]'), null);
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#stockSaleModal:not([open])');
+      }
       assert.equal(await page.$eval('#jrScheduleAdd', element => element.hidden), !capabilities.canManageSchedule);
       assert.equal(await page.$eval('#jrDispatch', element => element.hidden), specialist);
       if (specialist) {

@@ -47,7 +47,8 @@ function jrCanSearchClients(record) {
 function jrCanOpenClientCard(record) { return jrCanViewPhones(record) && jrCanUseClientTools() && ['owner', 'admin'].includes(jrRole()); }
 function jrCanUseStock() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()); }
 function jrApplyPermissions() {
-  for (const id of ['jrNew', 'jrSummaryPlus', 'jrDispatch']) {
+  if (typeof jrToolbarSummarySync === 'function') jrToolbarSummarySync();
+  for (const id of ['jrNew', 'jrDispatch']) {
     const el = jrEl(id);
     const allowed = id === 'jrDispatch' ? jrCanEditJournal() : jrCanCreateAppointment();
     if (el) { el.hidden = !allowed; el.disabled = !allowed; }
@@ -127,7 +128,6 @@ async function loadJournal(opts = {}) {
     const grid = jrEl('jrGrid'), scroll = [grid.scrollTop, grid.scrollLeft];
     journal.data = data;
     jrApplyPermissions();
-    if (typeof jrToolbarSummarySync === 'function') jrToolbarSummarySync();
     jrUpdateStaffFilter();
     journal.loadedWeekStaffId = week?.staff?.id;
     if (typeof jrToolbarSync === 'function') jrToolbarSync();

@@ -960,9 +960,6 @@ UIEvents.register({
 "stock-sale-5": function (event, args) {
   stockSaleShowGoods();
 },
-"stock-sale-6": function (event, args) {
-  stockSaleRenderGoodsList(this.value);
-},
 "stock-sale-7": function (event, args) {
   stockGiftChanged();
 },

@@ -114,7 +114,10 @@ async function main() {
     await page.screenshot({ path: '/tmp/journal-toolbar-calendar-mobile.png' });
     await page.keyboard.press('Escape');
     for (const trigger of ['#jrScaleBtn', '#jrStatusBtn', '#jrMoreBtn', '#jrSummaryBtn']) {
-      await page.click(trigger);
+      await page.click('#jrStatusBtn');
+      if (trigger !== '#jrStatusBtn') await page.click('[data-jr-tool="' + trigger.slice(1) + '"]');
+      const popup = await page.$eval(trigger, el => el.getAttribute('aria-controls'));
+      await page.waitForSelector('#' + popup, {visible:true, timeout:3000});
       assert(await page.evaluate(() => [...document.querySelectorAll('.jr-toolbar-popup')].filter(el => !el.hidden).every(el => {
         const r=el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth;
       })));

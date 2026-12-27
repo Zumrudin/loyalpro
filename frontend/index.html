@@ -21,7 +21,7 @@
      страница «История напоминаний» (её reminders.js приехал по свежему ?v=)
      падала у людей с «escJs is not defined». -->
 <script src="js/core/ui-events.js"></script>
-<script src="js/core/dynamic-events.js?v=local-consumption-20261226"></script>
+<script src="js/core/dynamic-events.js?v=jr-sale-20261227"></script>
 <script src="js/core/utils.js?v=2026-11-13fav"></script>
 <script src="js/core/api.js?v=20261127-finance-sync"></script>
 <script src="js/core/theme.js?v=audit-c7ffdc7"></script>
@@ -29,7 +29,7 @@
 <script src="js/core/nav.js?v=audit-c7ffdc7"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=2026-11-16-sidebar"></script>
-<link rel="stylesheet" href="css/journal.css?v=ab-sale-20261227">
+<link rel="stylesheet" href="css/journal.css?v=jr-sale-20261227">
 <link rel="stylesheet" href="css/base.css?v=20261201-mobile-journal">
 <link rel="stylesheet" href="css/features.css?v=2026-11-13p">
 <link rel="stylesheet" href="css/messaging-health.css?v=20261129">
@@ -43,7 +43,7 @@
 <link rel="stylesheet" href="css/finance-directory.css">
 <link rel="stylesheet" href="css/finance-reports.css">
 <link rel="stylesheet" href="css/finance-payment.css?v=20261127-finance-sync">
-<link rel="stylesheet" href="css/stock.css?v=ab-sale-20261227">
+<link rel="stylesheet" href="css/stock.css?v=jr-sale-20261227">
 <link rel="stylesheet" href="css/paper-folders.css?v=2026-11-25-primary">
 <link rel="stylesheet" href="css/economics-staff-filter.css?v=20261208-staff-filter">
 </head>
@@ -561,7 +561,11 @@
           <button class="btn btn-sec" id="jrPrint" data-static-onclick="s68" title="Печать журнала дня">Печать</button>
           <button class="btn btn-pri" id="jrNew" disabled data-static-onclick="s69">+ Новая запись</button>
         </div>
-        <div class="jr-summary-wrap"><button class="btn btn-sec jr-summary-plus" id="jrSummaryPlus" type="button" disabled title="Новая запись" aria-label="Новая запись" data-static-onclick="s69">+</button><button class="btn btn-sec jr-summary-trigger" id="jrSummaryBtn" type="button" aria-controls="jrSummaryPopup" aria-expanded="false" data-static-onclick="s70"><span id="jrSummaryTotal">—</span> ₽ <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><div class="jr-toolbar-popup jr-summary-popup" id="jrSummaryPopup" hidden role="status" aria-label="Сводка за день"></div></div>
+        <div class="jr-summary-wrap"><button class="btn btn-sec jr-summary-plus" id="jrSummaryPlus" type="button" hidden disabled title="Продажа" aria-label="Продажа" aria-controls="jrSalePopup" aria-expanded="false">+</button><button class="btn btn-sec jr-summary-trigger" id="jrSummaryBtn" type="button" aria-controls="jrSummaryPopup" aria-expanded="false" data-static-onclick="s70"><span id="jrSummaryTotal">—</span> ₽ <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button><div class="jr-toolbar-popup jr-sale-popup" id="jrSalePopup" hidden role="group" aria-label="Продажа">
+          <strong>Продажа</strong>
+          <button type="button" data-jr-sale="goods">Товар</button>
+          <button type="button" data-jr-sale="abonement">Абонемент</button>
+        </div><div class="jr-toolbar-popup jr-summary-popup" id="jrSummaryPopup" hidden role="status" aria-label="Сводка за день"></div></div>
         <div id="jrMonth" class="jr-month" hidden></div>
       </div>
       <div class="jr-toolbar-secondary"><button class="btn btn-sec" id="jrScheduleChanges" data-static-onclick="s71">Изменения графика</button><button class="btn btn-sec" id="jrDispatch" data-static-onclick="s72">Отправить графики в YClients</button><button class="btn btn-sec" id="jrReview" hidden data-static-onclick="s73">Сверить незавершённые операции</button></div>
@@ -2842,8 +2846,8 @@
 <script src="js/pages/segments.js"></script>
 <script src="js/pages/abonements.js?v=ab-multi-20261227"></script>
 <script src="js/pages/service-catalog.js?v=20261118-collapsed"></script>
-<script src="js/pages/journal.js?v=ab-sale-20261227"></script>
-<script src="js/pages/journal-toolbar.js?v=20261223-personal-grants"></script>
+<script src="js/pages/journal.js?v=jr-sale-20261227"></script>
+<script src="js/pages/journal-toolbar.js?v=jr-sale-20261227"></script>
 <script src="js/pages/journal-grid.js?v=audit-c7ffdc7"></script>
 <script src="js/pages/journal-staff-menu.js?v=2026-11-24-journal-roles"></script>
 <script src="js/pages/journal-card.js?v=ab-sale-20261227"></script>
@@ -2895,7 +2899,7 @@
 <script src="js/pages/stock-balances.js?v=2026-11-15-catalog"></script>
 <script src="js/pages/stock-docs.js?v=ab-sale-20261227"></script>
 <script src="js/pages/stock-receipt.js?v=20261213-stock-payment"></script>
-<script src="js/pages/stock-sale.js?v=ab-sale-20261227"></script>
+<script src="js/pages/stock-sale.js?v=jr-sale-20261227"></script>
 <script src="js/pages/stock-inventory.js?v=2026-11-14-stock-final"></script>
 <script src="js/pages/stock-refs.js?v=20261204-sidebar"></script>
 <script src="js/pages/stock-labels.js?v=20261204-sidebar"></script>

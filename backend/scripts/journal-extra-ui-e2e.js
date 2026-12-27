@@ -182,7 +182,8 @@ async function main() {
     assert.equal(await page.$eval('#jrModal', el => el.open), true);
     await page.evaluate(() => jrClose(true));
     await page.setViewport({ width: 1440, height: 960 });
-    await page.locator('#jrSummaryPlus').click();
+    await page.locator('#jrMoreBtn').click();
+    await page.locator('#jrNew').click();
     await page.waitForSelector('#jrForm #jrExtraOpen:not(:disabled)', { visible: true });
     const columns = await page.$eval('#jrForm', form =>
       ['.jr-booking-side', '.jr-booking-main', '.jr-booking-client'].map(selector => {

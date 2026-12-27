@@ -1535,3 +1535,8 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 .jr-material-tree input[type=checkbox] { width: 16px; height: 16px; flex: none; }
 .jr-material-picker [hidden] { display: none; }
 .jr-material-picker footer { display: flex; justify-content: flex-end; gap: 8px; }
+
+.jr-toolbar .jr-sale-popup { min-width: 154px; padding: 6px 0; border: 0; box-shadow: 0 12px 36px #161e3226; }
+.jr-toolbar .jr-sale-popup strong { padding: 9px 14px 5px; margin: 0; font-size: 14px; }
+.jr-sale-popup button { display: block; width: 100%; padding: 10px 14px; text-align: left; color: var(--jr-text); font: inherit; font-size: 15px; border: 0; border-radius: 9px; background: transparent; cursor: pointer; }
+.jr-sale-popup button:hover, .jr-sale-popup button:focus-visible { background: var(--jr-frame); }

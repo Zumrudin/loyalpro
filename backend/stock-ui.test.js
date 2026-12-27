@@ -574,3 +574,21 @@ test.each([409, 503])('receipt failed save blocks unsafe retry for status %s', a
   expect(h.get('stockDocSave').disabled).toBe(true);
   expect(h.get('stockDocError').textContent).toContain('Synthetic failure');
 });
+
+test('sale picker separates goods and passes with matching ids and merges repeated selections', () => {
+  const h = harness();
+  const items = h.ctx.stockSaleItems(
+    [{id:8,title:'<cream>',category_path:[{title:'Косметика'},{title:'Лицо'}],sale_price:100}],
+    {groups:[{id:2,title:'Курс'}],types:[{id:8,title:'RSL',groupId:2,price:200},{id:9,archived:true}]}
+  );
+  expect(items.map(i=>i.key)).toEqual(['g8','a8']);
+  const html = h.ctx.stockSaleFolders(items, '', new Set(['g8']));
+  expect(html).toContain('&lt;cream&gt;');
+  expect(html).toContain('Косметика');
+  expect(html).toContain('Лицо');
+  expect(html).toContain('Курс');
+  expect(h.ctx.stockSaleFolders(items,'rsl',new Set())).not.toContain('cream');
+  const lines = h.ctx.stockSaleMerge([{goodRowId:0}],items);
+  expect(lines).toMatchObject([{goodRowId:8,qty:1,costPerUnit:100},{typeId:8,qty:1,costPerUnit:200}]);
+  expect(h.ctx.stockSaleMerge(lines,items).map(l=>l.qty)).toEqual([2,2]);
+});

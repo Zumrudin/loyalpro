@@ -238,7 +238,9 @@ async function browserCheck({ app, base, token, request, q }) {
     assert.equal(await page.$eval('#stockSaleEmail', el => el.readOnly), true);
     assert.equal(await page.$eval('#stockSaleClientSearchLabel', el => el.hidden), true);
     await page.evaluate(() => stockSaleShowGoods());
+    await page.type('#stockSalePicker input[type=search]', await page.$eval('[data-stock-sale-good="1"]', el => el.nextElementSibling.textContent.split(' · ')[0]));
     await page.click('[data-stock-sale-good="1"]');
+    await page.click('#stockSalePicker footer button');
     await page.$eval('#stockSaleLines [data-field="qty"]', el => { el.value = '2'; el.dispatchEvent(new Event('input', { bubbles: true })); });
     await page.$eval('#stockSaleLines [data-field="discount"]', el => { el.value = '10'; el.dispatchEvent(new Event('input', { bubbles: true })); });
     assert.match(await page.$eval('#stockSaleTotal', el => el.textContent), /18,00/);
