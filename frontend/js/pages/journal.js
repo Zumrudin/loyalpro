@@ -10,7 +10,7 @@ const journal = { data: null, week: null, view: 'day', request: 0, modalRequest:
 // Session role and server capabilities must both permit an action.
 function jrRole() { return typeof ME !== 'undefined' ? ME?.role : null; }
 function jrCapability(name) {
-  return ['owner', 'admin', 'admin_cashier'].includes(jrRole()) && journal.data?.capabilities?.[name] !== false;
+  return !journal.denied && ['owner', 'admin', 'admin_cashier'].includes(jrRole()) && journal.data?.capabilities?.[name] !== false;
 }
 function jrCanEditJournal() { return jrCapability('canEdit'); }
 function jrAppointmentAllows(key, record) {
@@ -23,7 +23,7 @@ function jrCanViewPrescription(record) {
 }
 function jrCanViewPhones(record) {
   const caps = record?.capabilities ?? journal.data?.capabilities;
-  return caps?.canViewPhones !== false && jrAppointmentAllows('viewPhone', record);
+  return !journal.denied && (record?.journalAccess ?? journal.data?.journalAccess)?.showPhones !== false && caps?.canViewPhones !== false && jrAppointmentAllows('viewPhone', record);
 }
 function jrCanCreateAppointment() {
   return jrCanEditJournal() && jrAppointmentAllows('editComposition');
@@ -40,7 +40,38 @@ function jrLineEditable(field, record) {
   return jrAppointmentAllows(rights[field], record);
 }
 function jrCanUseClientTools() { return jrCapability('canUseClientTools'); }
-function jrCanManageSchedule() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()) && journal.data?.capabilities?.canManageSchedule !== false; }
+function jrCanManageSchedule() {
+  const rights = journal.data?.journalAccess;
+  if (journal.denied || journal.data?.capabilities?.canManageSchedule === false) return false;
+  return rights ? rights.editSchedule === true && ['owner','admin','admin_cashier','specialist'].includes(jrRole())
+    : jrCanEditJournal() && ['owner', 'admin'].includes(jrRole());
+}
+function jrCanDispatchSchedule() {
+  const rights = journal.data?.journalAccess;
+  return jrCanManageSchedule() && ['owner', 'admin'].includes(jrRole())
+    && (!rights || (rights.staffIds === null && rights.positions === null && rights.historyDays === null));
+}
+function jrCanMove(record) {
+  const rights = record?.journalAccess ?? journal.data?.journalAccess;
+  if (journal.denied) return false;
+  if (!rights) return jrCanEditJournal();
+  return rights.moveRecord === true && (jrCanEditJournal() || jrRole() === 'specialist');
+}
+function jrSpecialistMoveSession(body) {
+  return jrRole() === 'specialist' && jrCanMove() && body?.recordId && body.move &&
+    Object.keys(body).every(key => ['sessionId', 'recordId', 'move'].includes(key)) &&
+    Object.keys(body.move).every(key => ['date', 'time', 'staffId'].includes(key));
+}
+function jrHistoryMin() {
+  const days = journal.data?.journalAccess?.historyDays;
+  return Number.isInteger(days) ? jrToday(Date.now() - days * 86400000) : '';
+}
+function jrCanViewWaitlist() {
+  return journal.view === 'day' && journal.data?.journalAccess?.showWaitlist === true && !journal.denied;
+}
+function jrShowStats() {
+  return !journal.denied && journal.data?.journalAccess?.showStats !== false;
+}
 function jrCanSearchClients(record) {
   return jrCanUseClientTools() && jrCanViewPhones(record) && jrAppointmentAllows('editComposition', record);
 }
@@ -50,12 +81,17 @@ function jrApplyPermissions() {
   if (typeof jrToolbarSummarySync === 'function') jrToolbarSummarySync();
   for (const id of ['jrNew', 'jrDispatch']) {
     const el = jrEl(id);
-    const allowed = id === 'jrDispatch' ? jrCanEditJournal() : jrCanCreateAppointment();
+    const allowed = id === 'jrDispatch' ? jrCanDispatchSchedule() : jrCanCreateAppointment();
     if (el) { el.hidden = !allowed; el.disabled = !allowed; }
   }
+  const waitlist = jrEl('jrWaitlist');
+  if (waitlist) waitlist.hidden = waitlist.disabled = !jrCanViewWaitlist();
+  if (typeof jrWaitlistSync === 'function') jrWaitlistSync();
+  if (typeof _mobileNavSync === 'function') _mobileNavSync();
   for (const id of ['jrScheduleAdd', 'jrScheduleChanges']) {
     const el = jrEl(id);
-    if (el) { el.hidden = !jrCanManageSchedule(); el.disabled = !jrCanManageSchedule(); }
+    const allowed = id === 'jrScheduleAdd' ? jrCanManageSchedule() : jrCanDispatchSchedule();
+    if (el) el.hidden = el.disabled = !allowed;
   }
 }
 // Phone layout threshold: the same number is in journal.css (@media (max-width:700px)) — change both together.
@@ -73,7 +109,12 @@ async function jrApi(path, body) {
   const readPath = String(path).split('?')[0];
   const readAllowed = /^(?:day|day-summary|week|month|records\/-?\d+(?:\/history)?)$/.test(readPath);
   const lineWrite = ['sessions', 'sessions/validate'].includes(readPath) && jrSpecialistLineSession(body);
-  if (!jrCanEditJournal() && !lineWrite && (body || !['owner', 'admin', 'admin_cashier', 'specialist'].includes(jrRole()) || !readAllowed)) {
+  const moveWrite = readPath === 'sessions' && jrSpecialistMoveSession(body);
+  const moveSlots = readPath === 'slots' && !body && jrCanMove() && new URLSearchParams(path.split('?')[1]).has('recordId');
+  const scheduleWrite = readPath === 'staff-schedule' && body && jrCanManageSchedule();
+  const waitlist = readPath === 'waitlist' && !body && jrCanViewWaitlist();
+  const read = !body && readAllowed && ['owner', 'admin', 'admin_cashier', 'specialist'].includes(jrRole());
+  if (!jrCanEditJournal() && !read && !lineWrite && !moveWrite && !moveSlots && !scheduleWrite && !waitlist) {
     const error = new Error('Это действие недоступно вашей роли.');
     error.status = 403;
     throw error;
@@ -97,13 +138,13 @@ async function loadJournal(opts = {}) {
   const silent = !!opts?.silent;
   jrApplyPermissions();
   if (!jrEl('jrDate').value) jrEl('jrDate').value = jrToday();
+  if (jrEl('jrDate').value < jrHistoryMin()) jrEl('jrDate').value = jrHistoryMin();
   if (typeof sideCalendarSync === 'function') sideCalendarSync(!silent);
   if (typeof jrToolbarSync === 'function') jrToolbarSync();
   jrEl('jrReview').hidden = typeof ME === 'undefined' || ME?.role !== 'owner';
   const date = jrEl('jrDate').value;
   const request = ++journal.request;
-  // Summary has its own stale-response guard and must not delay the grid.
-  if (typeof jrSummaryLoad === 'function') void jrSummaryLoad(date);
+
   clearTimeout(journal.pollTimer); journal.pollTimer = null;
   if (!silent) {
     jrEl('jrState').classList?.toggle('jr-state-ready', false);
@@ -126,7 +167,11 @@ async function loadJournal(opts = {}) {
     if (request !== journal.request) return;
     journal.week = week;
     const grid = jrEl('jrGrid'), scroll = [grid.scrollTop, grid.scrollLeft];
+    journal.denied = false;
     journal.data = data;
+    jrEl('jrDate').min = jrHistoryMin();
+    if (typeof sideCalendarRender === 'function') sideCalendarRender();
+    if (jrShowStats() && typeof jrSummaryLoad === 'function') void jrSummaryLoad(date);
     jrApplyPermissions();
     jrUpdateStaffFilter();
     journal.loadedWeekStaffId = week?.staff?.id;
@@ -138,7 +183,22 @@ async function loadJournal(opts = {}) {
     jrRender();
     if (silent) { if (scroll[0] != null) grid.scrollTop = scroll[0]; if (scroll[1] != null) grid.scrollLeft = scroll[1]; }
   } catch (e) {
-    if (request === journal.request && !silent) {
+    if (request === journal.request && e.status === 403) {
+      journal.denied = true;
+      journal.data = journal.week = journal.unsent = null;
+      journal.monthOpen = false;
+      journal.monthRequest = (journal.monthRequest || 0) + 1;
+      if (typeof jrStopNowClock === 'function') jrStopNowClock();
+      if (jrEl('jrModal')?.open && jrEl('jrModal').close) jrClose(true);
+      for (const id of ['jrGrid', 'jrStaffFilter', 'jrStaffChips', 'jrMonth', 'jrModalBody']) {
+        const node = jrEl(id);
+        if (node) node.innerHTML = '';
+      }
+      if (jrEl('jrMonth')) jrEl('jrMonth').hidden = true;
+      jrEl('jrState').classList?.toggle('jr-state-ready', false);
+      jrEl('jrState').textContent = e.message;
+      jrApplyPermissions();
+    } else if (request === journal.request && !silent) {
       if (opts?.staffChanged && journal.loadedWeekStaffId != null) {
         jrEl('jrStaffFilter').value = String(journal.loadedWeekStaffId);
       }
@@ -455,7 +515,8 @@ async function jrSubmitSession(path, body) {
 // Journal and local stock are separate transactions. Remember an acknowledged
 // journal package while stock is retried; never submit that mutation twice.
 async function jrSave(body) {
-  if (!jrCanEditJournal() && !jrSpecialistLineSession(body)) return false;
+  if (body.move && !jrCanMove()) return false;
+  if (!jrCanEditJournal() && !jrSpecialistLineSession(body) && !jrSpecialistMoveSession(body)) return false;
   let ok = false, used = false, res = null;
   await jrWithBusy('Сохраняем…', async () => {
     let stage = 'journal';

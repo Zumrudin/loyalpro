@@ -58,3 +58,21 @@ test('month reflects locally removed and newly added working days', async () => 
   expect(result.days[0].workingStaff).toBe(0); expect(result.days[1].workingStaff).toBe(1);
   expect(db.any.mock.calls.every(c=>c[1][0]===3)).toBe(true);
 });
+
+test('no statistics means no monthly counts or density queries', async () => {
+  const monthData = await month.month(7, '2030-04', undefined, false);
+  expect(monthData.days[0]).toEqual({ date: '2030-04-01', density: null });
+  expect(db.any).not.toHaveBeenCalled();
+});
+test('month restricts aggregate counts and local shifts by date and employee', async () => {
+  const date = '2030-04-02';
+  db.any.mockImplementation(async sql => {
+    if (sql.includes('FROM records')) return [{date,n:2}];
+    if (sql.includes('FROM journal_outbox')) return [];
+    return [1,2].map(staff_id => ({date,staff_id,is_working:true}));
+  });
+  const result = await month.month(7,'2030-04',{ids:[2],staff:id=>id===2,earliest:date,date:d=>d>=date});
+  expect(db.any).toHaveBeenCalledWith(expect.stringContaining('ANY($4::text[])'),[7,date,'2030-04-30',['2']]);
+  expect(result.days[0]).toEqual({date:'2030-04-01',density:null});
+  expect(result.days[1]).toMatchObject({records:2,workingStaff:1});
+});

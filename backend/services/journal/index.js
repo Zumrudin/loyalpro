@@ -77,14 +77,14 @@ async function day(salonId, date, src) {
 }
 // Week view (spec 2026-11-12 §3.1): one master x 7 days from Monday, built
 // with the same pieces as the day (staffSchedule + recordsForDay).
-async function week(salonId, date, staffId, src) {
+async function week(salonId, date, staffId, src, scope) {
   const salon = await salonFor(salonId);
   if (!src) src = await sources.forSalon(salon);
   const from = weekStart(date);
   const dates = Array.from({ length: 7 }, (_, i) => shiftDate(from, i));
   const [staffSource, records, labels, resources] = await Promise.all([src.staff(), src.records(shiftDate(from, -1), shiftDate(from, 7)),
     typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : [], resourceChoices(src)]);
-  const list = staffSource.filter(s => !s.fired && !m.isAdministrator(s));
+  const list = staffSource.filter(s => (!scope || scope.staff(s.id)) && !s.fired && !m.isAdministrator(s));
   const allStaff = list.map(s => ({ id: Number(s.id), name: String(s.name || 'Сотрудник') }));
   let chosen = staffId ? list.find(s => Number(s.id) === Number(staffId)) : null;
   if (staffId && !chosen) m.fail('Сотрудник недоступен.', 404);
@@ -93,6 +93,7 @@ async function week(salonId, date, staffId, src) {
   // Never scan the live API to select the first working employee.
   if (!chosen && src.kind === 'local' && (lookup || src.cachedSchedule)) {
     outer: for (const s of list) for (const d of dates) {
+      if (scope && !scope.date(d)) continue;
       const cached = lookup ? lookup(s.id, d) : await src.cachedSchedule(s.id, d);
       if (cached && m.staffSchedule(cached, d).working) { chosen = s; break outer; }
     }
@@ -104,9 +105,13 @@ async function week(salonId, date, staffId, src) {
   const id = Number(chosen.id);
   const days = [];
   for (const d of dates) {
+    if (scope && !scope.date(d)) {
+      days.push({ date: d, working: false, workRanges: [], records: [], restricted: true });
+      continue;
+    }
     const sched = m.staffSchedule(lookup ? lookup(id, d) : await src.schedule(id, d), d);
     days.push({ date: d, ...sched,
-      records: m.recordsForDay(records, d).filter(r => r.staffId === id) });
+      records: m.recordsForDay(records, d).filter(r => r.staffId === id && (!scope || scope.visible(r))) });
   }
   return { ...base, staff: { id, name: String(chosen.name || 'Сотрудник') }, days };
 }

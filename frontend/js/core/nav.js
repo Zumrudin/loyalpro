@@ -252,6 +252,7 @@ function _mobileNavAllowed(key) {
   if (key === 'more') return true;
   if (key === 'schedule') return _navAllowed('journal') && typeof ME !== 'undefined'
     && ['owner', 'admin'].includes(ME?.role)
+    && (typeof jrCanDispatchSchedule !== 'function' || jrCanDispatchSchedule())
     && !(typeof journal !== 'undefined' && journal.data?.date === document.getElementById('jrDate')?.value
       && (journal.data?.capabilities?.canManageSchedule === false || journal.data?.capabilities?.canEdit === false));
   return _navAllowed(key);

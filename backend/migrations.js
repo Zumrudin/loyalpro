@@ -48,6 +48,7 @@ async function runMigrations(client) {
   await client.query(SERVICE_TAXONOMY_DDL);
   await client.query(JOURNAL_FINANCE_DDL);
   await client.query(JOURNAL_LOCAL_DDL);
+  await client.query(JOURNAL_WAITLIST_DDL);
   await client.query(JOURNAL_PREFS_DDL);
   await client.query(JOURNAL_HISTORY_INDEX_DDL);
   // New deliveries only. No replay or backfill of historical webhook_logs.
@@ -2966,6 +2967,23 @@ CREATE INDEX IF NOT EXISTS journal_outbox_child ON journal_outbox(create_outbox_
 -- Packages already started or finished before manual dispatch keep going.
 UPDATE journal_outbox SET released_at=updated_at WHERE released_at IS NULL AND (status<>'queued' OR attempts>0);
 `;
+// PAPER_FOLDERS_DDL creates the (salon_id,id) client key before journal migrations.
+const JOURNAL_WAITLIST_DDL = `
+CREATE TABLE IF NOT EXISTS journal_waitlist (
+ salon_id INTEGER NOT NULL,
+ id SERIAL NOT NULL,
+ date DATE NOT NULL,
+ staff_id BIGINT NOT NULL CHECK (staff_id > 0),
+ client_id INTEGER NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ closed_at TIMESTAMPTZ,
+ PRIMARY KEY (salon_id,id),
+ FOREIGN KEY (salon_id,client_id) REFERENCES clients(salon_id,id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS journal_waitlist_active
+ ON journal_waitlist(salon_id,date,staff_id,client_id) WHERE closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS journal_waitlist_client ON journal_waitlist(salon_id,client_id);
+`;
 // «Не уведомлять клиента» for journal records (12.11.2026). Read by
 // notifications/enroll.js; written by the journal outbox worker.
 const JOURNAL_PREFS_DDL = `
@@ -3744,7 +3762,7 @@ BEGIN
 END $$;
 `;
 
-module.exports = { STOCK_RECEIPT_DDL, STOCK_TENANT_INTEGRITY_DDL, SERVICE_TAXONOMY_DDL, SERVICE_CATEGORY_PHOTOS_DDL, SERVICE_STAFF_ASSIGNMENTS_DDL, HOME_CARE_TENANT_INTEGRITY_DDL, REGISTRATION_INVITES_DDL, runMigrations, MOBILE_AUTH_DDL, API_ACCESS_TICKETS_DDL, RESOURCE_LIMITS_DDL, CASE_TENANT_INTEGRITY_DDL, MAX_LOYALTY_DDL, FINANCE_OPS_DDL, EDOCS_BOARD_DDL, JOURNAL_DDL, SERVICE_CATALOG_DDL, JOURNAL_FINANCE_DDL, JOURNAL_LOCAL_DDL, JOURNAL_PREFS_DDL, JOURNAL_HISTORY_INDEX_DDL, STOCK_HISTORY_DDL, APPOINTMENT_GOODS_DDL };
+module.exports = { STOCK_RECEIPT_DDL, STOCK_TENANT_INTEGRITY_DDL, SERVICE_TAXONOMY_DDL, SERVICE_CATEGORY_PHOTOS_DDL, SERVICE_STAFF_ASSIGNMENTS_DDL, HOME_CARE_TENANT_INTEGRITY_DDL, REGISTRATION_INVITES_DDL, runMigrations, MOBILE_AUTH_DDL, API_ACCESS_TICKETS_DDL, RESOURCE_LIMITS_DDL, CASE_TENANT_INTEGRITY_DDL, MAX_LOYALTY_DDL, FINANCE_OPS_DDL, EDOCS_BOARD_DDL, JOURNAL_DDL, SERVICE_CATALOG_DDL, JOURNAL_FINANCE_DDL, JOURNAL_LOCAL_DDL, JOURNAL_WAITLIST_DDL, JOURNAL_PREFS_DDL, JOURNAL_HISTORY_INDEX_DDL, STOCK_HISTORY_DDL, APPOINTMENT_GOODS_DDL };
 
 // Fixed physical cabinet capacity. No existing document numbers are rewritten.
 const PAPER_FOLDERS_DDL = `
@@ -4210,6 +4228,7 @@ CREATE TABLE IF NOT EXISTS staff_permission_assignments (
 );
 ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS appointment_actions TEXT[];
 ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS abonement_actions TEXT[];
+ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS journal_policy JSONB;
 CREATE OR REPLACE FUNCTION bump_staff_permission_role_version() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
 BEGIN

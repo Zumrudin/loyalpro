@@ -15,6 +15,7 @@ async function main() {
       const role = granted ? 'specialist' : scenario;
       const page = await browser.newPage();
       const errors = [], requests = [];
+      let revoked = false;
       const specialist = role === 'specialist';
       const limited = role === 'admin';
       const appointmentAccess = limited ? { viewPhone: false, viewPrescription: true, editPrescription: false,
@@ -22,10 +23,13 @@ async function main() {
           editComposition: granted, editPrice: false, editDiscount: false, viewPrescription: true, editPrescription: granted, viewPhone: granted
         } : undefined;
       const capabilities = { canEdit: !specialist, canViewPhones: granted || !specialist, canUseClientTools: !specialist, canManageSchedule: ['owner', 'admin'].includes(role) };
+      const journalAccess = { positions: null, staffIds: specialist ? [1] : null, historyDays: specialist ? 0 : null,
+        editSchedule: capabilities.canManageSchedule, moveRecord: granted || !specialist && !limited,
+        showStats: !specialist, showPhones: !limited && capabilities.canViewPhones, showWaitlist: !specialist };
       const staff = [{ id: 1, name: 'Синтетический специалист', working: true, workRanges: [{ start: 600, end: 1320 }] }];
       const record = { id: 101, servicesVersion: 'a'.repeat(64), staffId: 1, staffName: staff[0].name, date, time: '11:00', duration: 60, attendance: 0,
         clientName: 'Синтетический пациент', ...(specialist && !granted || limited ? {} : { clientPhone: '70000000000' }),
-        comment: specialist ? 'Контакт скрыт' : 'Синтетический комментарий', services: [{ id: 1, title: 'Синтетическая услуга', cost: 100, duration: 60 }], capabilities, appointmentAccess };
+        comment: specialist ? 'Контакт скрыт' : 'Синтетический комментарий', services: [{ id: 1, title: 'Синтетическая услуга', cost: 100, duration: 60 }], capabilities, appointmentAccess, journalAccess };
       await page.setViewport({ width: 1440, height: 1000 });
       await page.evaluateOnNewDocument(() => localStorage.setItem('lp_tk', 'synthetic-only'));
       page.on('pageerror', error => errors.push(error.message));
@@ -56,7 +60,9 @@ async function main() {
           return send({recordId: 101});
         }
         if (url.pathname === '/api/auth/me') return send({ id: 1, role, abonementAccess: specialist ? {} : {sellAbonement:true,redeemAbonement:true,undoAbonement:true,refundAbonement:true,adjustAbonement:true}, name: 'Синтетический сотрудник', salon_id: 1 });
-        if (url.pathname === '/api/journal/day') return send({ date: url.searchParams.get('date'), staff, records: [record], services: [{ id: 1, title: 'Синтетическая услуга', duration: 60, cost: 100, staffIds: [1] }], capabilities, appointmentAccess, fetchedAt: date + 'T06:00:00Z' });
+        if (revoked && url.pathname === '/api/journal/day') return send({ error: 'Доступ отозван' }, 'application/json', 403);
+        if (url.pathname === '/api/journal/day') return send({ date: url.searchParams.get('date'), staff, records: [record], services: [{ id: 1, title: 'Синтетическая услуга', duration: 60, cost: 100, staffIds: [1] }], capabilities, appointmentAccess, journalAccess, fetchedAt: date + 'T06:00:00Z' });
+        if (url.pathname === '/api/journal/slots' && granted && url.searchParams.get('recordId') === '101') return send({slots: [], duration: 60});
         if (url.pathname === '/api/journal/day-summary') return send({ date: url.searchParams.get('date'), total: 100, clientCount: 1, capabilities });
         if (url.pathname === '/api/journal/records/101') return send(record);
         if (url.pathname === '/api/journal/records/101/history') return send({ capabilities, events: [{ at: date + 'T06:00:00Z', author: 'Сотрудник', title: 'Изменение записи', changes: [{ label: 'Комментарий', from: '', to: 'Без контактных данных' }] }] });
@@ -143,10 +149,12 @@ async function main() {
         await page.waitForSelector('#stockSaleModal:not([open])');
       }
       assert.equal(await page.$eval('#jrScheduleAdd', element => element.hidden), !capabilities.canManageSchedule);
-      assert.equal(await page.$eval('#jrDispatch', element => element.hidden), specialist);
+      assert.equal(await page.$eval('#jrDispatch', element => element.hidden), !journalAccess.editSchedule);
+      assert.equal(await page.$eval('#jrSummaryBtn', element => element.hidden), !journalAccess.showStats);
+      assert.equal(await page.$eval('.jr-visit', el => el.classList.contains('jr-draggable')), journalAccess.moveRecord);
       if (specialist) {
         assert.equal(await page.$$('.jr-cell-free[data-time]').then(elements => elements.length), 0);
-        assert.equal(await page.$$('.jr-draggable, .jr-resize, [data-staff-action]').then(elements => elements.length), 0);
+        assert.equal(await page.$$('.jr-resize, [data-staff-action]').then(elements => elements.length), 0);
       }
       if (role === 'admin_cashier') {
         await page.click('#jrSummaryPlus');
@@ -183,7 +191,7 @@ async function main() {
       await page.waitForSelector('#jrHistoryOpen');
       if (granted) {
         assert(await page.$('#jrCopyPhone'));
-        assert.equal(await page.$('#jrMove'), null);
+        assert(await page.$('#jrMove'));
         assert.equal(await page.$('#jrPaymentOpen'), null);
         assert.equal(await page.$('#jrTabChat'), null);
         await page.click('#jrPrescriptionsOpen');
@@ -212,6 +220,8 @@ async function main() {
         assert.equal(await page.$('#jrSaveChanges'), null);
         assert(!(await page.content()).includes('70000000000'));
       } else if (limited) {
+        assert.equal(await page.$('#jrMove'), null);
+        assert.equal(await page.$eval('#jrMobileMove', el => el.disabled && el.hidden), true);
         assert((await page.$eval('.jr-client-phone', el => el.textContent)).includes('***********'));
         assert.equal(await page.$('#jrCopyPhone'), null);
         assert.equal(await page.$('#jrCardServiceSearch'), null);
@@ -257,11 +267,20 @@ async function main() {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile viewport must not overflow');
       await (await page.$('#jrModal')).screenshot({ path: `/tmp/journal-role-${role}-mobile.png` });
       if (specialist) {
+        if (granted) {
+          await page.locator('#jrMove').click();
+          await page.waitForSelector('#jrFormDate');
+          await page.waitForFunction(() => !document.getElementById('jrSlotInfo').textContent.includes('Проверяем'));
+          assert.equal(await page.$('#jrPaymentOpen'), null);
+          assert.equal(await page.$('#jrClientSearch'), null);
+          assert.equal(await page.$('#jrCancel'), null);
+        }
         const before = requests.length;
         await page.evaluate(async () => { await jrSave({}); jrForm(); jrScheduleAddOpen(); await jrDispatchOpen(); });
         assert.equal(requests.length, before, 'Specialist mutation entry points must not issue requests');
         const journalRequests = requests.filter(request => request.path.startsWith('/api/journal/'));
-        assert(journalRequests.every(request => granted && request.method === 'POST' && request.path === '/api/journal/sessions' || request.method === 'GET' && /^\/api\/journal\/(?:day|day-summary|week|month|records\/101(?:\/history)?)$/.test(request.path)));
+        assert(!journalRequests.some(request => request.path === '/api/journal/day-summary'));
+        assert(journalRequests.every(request => granted && request.method === 'GET' && request.path === '/api/journal/slots' || granted && request.method === 'POST' && request.path === '/api/journal/sessions' || request.method === 'GET' && /^\/api\/journal\/(?:day|day-summary|week|month|records\/101(?:\/history)?)$/.test(request.path)));
         assert(!requests.some(request => /^\/api\/(?:clients|stock|chat)/.test(request.path)));
       }
       if (role === 'admin_cashier') assert(!requests.some(request => /^\/api\/(?:clients|stock)/.test(request.path) && !['/api/stock/sales/abonement-options','/api/stock/sales/abonement-clients','/api/stock/sales/abonement-clients/7'].includes(request.path)));
@@ -269,6 +288,12 @@ async function main() {
         (['owner','admin_cashier'].includes(role) && request.path === '/api/abonements/codes/suggest') ||
         (granted && request.path === '/api/journal/sessions')
       ))), 'Only code previews and the synthetic service edit may be submitted');
+      revoked = true;
+      await page.evaluate(() => loadJournal({silent:true}));
+      assert.equal(await page.$('.jr-visit'), null);
+      assert.equal(await page.$eval('#jrModal', el => el.open), false);
+      assert.equal(await page.$eval('#jrSummaryBtn', el => el.hidden), true);
+      assert.equal(await page.$eval('#jrState', el => el.textContent), 'Доступ отозван');
       assert.deepEqual(errors, [], 'No uncaught browser errors');
       await page.close();
       console.log(`PASS ${scenario}: actual-index navigation, day/week/month, detail/history, phone and edit controls, mobile; all API responses synthetic.`);

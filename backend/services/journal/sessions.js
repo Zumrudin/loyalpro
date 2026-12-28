@@ -235,6 +235,9 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     attendance = 0;
   } else {
     ctx = await paymentsLocal.loadContext(salonId, session.recordId);
+    if (appointmentAccess?.journalScope) {
+      appointmentAccess.journalScope.check(m.normalizeRecord(ctx.record));
+    }
     if (session.edit?.notifyClient !== undefined && ctx.record.notify_client === undefined) {
       // The mirror does not carry this local preference. A queued overlay,
       // when present, is already authoritative and must not be replaced.
@@ -446,14 +449,14 @@ async function reconcilePaperClient(salonId, overlay, recordId) {
   });
 }
 
-async function deleteUnsent(salonId, uid, session, hash, parent, actor) {
+async function deleteUnsent(salonId, uid, session, hash, parent, actor, scope) {
   if (session.status !== 'delete' || !parent || parent.status !== 'queued' || parent.released_at != null || parent.yclients_record_id != null) return null;
   const overlay = { kind: 'patch', patch: { deleted: true } };
   const beforeRecord = audit.recordAfter(null, parent.overlay, { create: {} });
   const stored = audit.attach(overlay, audit.build({ session, overlay, beforeRecord }), actor);
   const row = await withTransaction(async client => {
     await lockSalon(client, salonId);
-    const opts = await paymentsLocal.localPaymentOptions(salonId, session.recordId, false);
+    const opts = await paymentsLocal.localPaymentOptions(salonId, session.recordId, false, false, scope);
     if (opts.items?.some(item=>item.abonementTitle)) m.fail('У визита есть списание по абонементу.',409);
     if (opts.summary.paidConfirmed > 0) m.fail('Сначала удалите оплаты визита.', 409);
     const result = await client.query(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
@@ -519,7 +522,7 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
     const uid = Number(userId);
     const owner = Number.isSafeInteger(uid) && uid > 0 ? uid : null;
     const actor = await actorFor(salonId, owner);
-    const local = await deleteUnsent(salonId, owner, session, hash, parent, actor);
+    const local = await deleteUnsent(salonId, owner, session, hash, parent, actor, appointmentAccess?.journalScope);
     if (local) return local;
     // Lost the race to «Отправить» (or same session concurrently): regular path.
     if (session.status === 'delete' && parent) {

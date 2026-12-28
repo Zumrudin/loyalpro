@@ -61,10 +61,11 @@ function lastArrivedDate(rows) {
   const at = v.raw_payload.datetime || (v.visit_datetime instanceof Date ? v.visit_datetime.toISOString() : v.visit_datetime);
   return m.moscowParts(at)?.date || null;
 }
-async function summary(salonId, query = {}, { localPasses = false } = {}) {
+async function summary(salonId, query = {}, { localPasses = false, scope } = {}) {
   const { client, yc, ph } = await resolveClient(salonId, query);
-  const rows = yc ? await db.any(VISITS_BY_ID_SQL, [salonId, yc])
+  let rows = yc ? await db.any(VISITS_BY_ID_SQL, [salonId, yc])
     : ph ? await db.any(VISITS_BY_PHONE_SQL, [salonId, ph]) : [];
+  if (scope) rows = rows.filter(v => scope.visible(m.normalizeRecord(v.raw_payload || {})));
   const fresh = yc ? (await db.oneOrNone(FRESH_CLIENT_SQL, [salonId, yc]))?.client : rows[0]?.raw_payload?.client;
   let visits = { success: countOf(fresh?.success_visits_count), fail: countOf(fresh?.fail_visits_count) };
   if (visits.success === null || visits.fail === null) {
@@ -86,7 +87,7 @@ async function summary(salonId, query = {}, { localPasses = false } = {}) {
     clientId: client?.id ?? null,
     name: client?.name || rows[0]?.raw_payload?.client?.name || null,
     phone: ph,
-    visits, bonusBalance,
+    visits: scope ? { success: null, fail: null } : visits, bonusBalance,
     loyaltyLevel: client?.loyalty_level || null,
     totalSpent: client ? Number(client.total_spent) || 0 : null,
     birthday: client?.birthday || null,

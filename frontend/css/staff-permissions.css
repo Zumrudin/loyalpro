@@ -47,3 +47,7 @@ button.sp-title { cursor: pointer; border: 0; background: transparent; padding: 
   .sp-head, .sp-footer { padding: 12px; }
   .sp-footer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 }
+.sp-journal-field { display: grid; gap: 6px; min-width: 0; }
+.sp-journal-field select { width: 100%; max-width: 450px; min-width: 0; }
+.sp-journal-field .sp-reset { justify-self: start; }
+.sp-journal-choices { max-height: 180px; overflow-y: auto; overflow-wrap: anywhere; padding: 4px; }

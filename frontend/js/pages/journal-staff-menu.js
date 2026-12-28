@@ -218,7 +218,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 // Always reachable from the toolbar, even when a failed day removal hides a
 // staff column or the user has navigated to another date.
 async function jrScheduleChangesOpen() {
-  if (!jrCanManageSchedule()) return false;
+  if (!jrCanDispatchSchedule()) return false;
   const request = ++journal.modalRequest;
   journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null; journal.scheduleForm = null;
   jrShowModal('Изменения графика');

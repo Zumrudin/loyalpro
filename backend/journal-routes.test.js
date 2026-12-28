@@ -1,4 +1,8 @@
 'use strict';
+jest.mock('./services/journal-access', () => ({
+  ...jest.requireActual('./services/journal-access'), getJournalAccess: jest.fn(), listJournalStaff: jest.fn(),
+}));
+const journalPolicy = require('./services/journal-access');
 jest.mock('./services/appointment-access', () => ({
   ...jest.requireActual('./services/appointment-access'), getAppointmentAccess: jest.fn(),
 }));
@@ -28,6 +32,10 @@ function call(method, url, { user = { role: 'owner', salonId: 3, userId: 4 }, qu
   });
 }
 beforeEach(() => { jest.clearAllMocks();
+  // Existing role tests assume calendar access has already been granted.
+  journalPolicy.getJournalAccess.mockImplementation(async ({role}) => ({
+    ...journalPolicy.defaults('admin'), editSchedule: ['admin','owner'].includes(role), moveRecord: role !== 'specialist',
+  }));
   passes.getAbonementAccess.mockImplementation(async ({role}) => role === 'specialist' ? {} :
     { redeemAbonement: true, undoAbonement: true });
   appointment.getAppointmentAccess.mockImplementation(async ({ role }) =>

@@ -58,3 +58,38 @@ test('editing a prescription grants viewing and revoking viewing also revokes ed
   helpers.spToggleAction(keys, 'viewPrescription', false);
   assert.deepEqual(keys, ['viewPhone']);
 });
+
+test('journal selections are independent of templates, finance and appointment permissions', () => {
+  const snapshot = {actions:['viewPhone'], accounts:null, historyDays:30,
+    journal:{positions:['Врач', ''], staffIds:[2, 1], historyDays:0, showPhones:false}};
+  const draft = helpers.spCopy(snapshot);
+  draft.journal.positions.reverse();
+  draft.journal.staffIds.reverse();
+  const changes = () => Array.from(helpers.spDifferences(snapshot, draft, k => k, null, id => '№' + id));
+  assert.deepEqual(changes(), []);
+  draft.journal.positions = null;
+  draft.journal.staffIds.splice(0, 1);
+  draft.journal.historyDays = null;
+  draft.journal.showPhones = true;
+  assert.deepEqual(changes(), [
+    'Должности: Врач, Без должности → Все',
+    'Сотрудники: №2, №1 → №2',
+    'История журнала: с сегодняшнего дня → без ограничения',
+    'Добавятся права журнала: showPhones',
+  ]);
+  assert.deepEqual(snapshot.journal, {positions:['Врач', ''], staffIds:[2, 1], historyDays:0, showPhones:false});
+  assert.equal(draft.historyDays, 30);
+  assert.deepEqual(Array.from(draft.actions), ['viewPhone']);
+});
+
+test('journal group toggles all eight fields, distinguishing restricted scopes from full access', () => {
+  const journal = helpers.spJournalGroup(false);
+  assert.equal(Object.keys(journal).length, 8);
+  assert.equal(Object.keys(journal).filter(key => helpers.spJournalEnabled(journal, key)).length, 0);
+  journal.positions.push('');
+  journal.staffIds.push(4);
+  journal.historyDays = 1;
+  assert.equal(Object.keys(journal).filter(key => helpers.spJournalEnabled(journal, key)).length, 3);
+  assert.equal(helpers.spJournalFull(journal), false);
+  assert.equal(helpers.spJournalFull(helpers.spJournalGroup(true)), true);
+});

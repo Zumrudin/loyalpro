@@ -366,7 +366,7 @@ function jrMoveServices(record, lines) {
 }
 
 function jrForm(record, preset = {}) {
-  if (!jrCanEditJournal() || !record && !jrAppointmentAllows('editComposition')) return false;
+  if (record ? !jrCanMove(record) : !jrCanCreateAppointment()) return false;
   if (!journal.data) return;
   journal.modalRequest++; journal.slotRequest++;
   journal.slots = []; journal.duration = null; journal.selectedClient = null; journal.lines = {}; journal.payAfterCreate = null;
@@ -395,7 +395,7 @@ function jrForm(record, preset = {}) {
     ${record ? '' : '<button type="button" class="btn btn-sec jr-create-extra" id="jrExtraOpen" aria-controls="jrExtraPanel" aria-expanded="false">' + jrIcon('list') + 'Расширенные поля</button>'}
     ${jrPinnedFields(extra, canEditExtra, commentId)}
     ${record ? jrTools(null, true) : '<div class="jr-tools">' + jrStub('Повторение записи','repeat') + jrStub('Уведомления о визите','bell') + '</div>'}</aside>
-    <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">${jrStatusBar(record && preset.carry?.edit?.attendance !== undefined ? { ...record, attendance: preset.carry.edit.attendance } : record)}${record && preset.carry?.edit ? '<p class="jr-hint" role="status">Изменения из карточки сохранятся вместе с переносом.</p>' : ''}${record ? jrMoveServices(record, preset.carry?.edit?.lines) : `<div id="jrServiceSelection" class="jr-selected-services" aria-live="polite"></div><section class="jr-service-panel"><div class="jr-service-tabs"><span class="is-active">${jrIcon('list')} Услуги</span>${jrStub('Товары','box','jr-tab-stub')}</div><label class="jr-service-search">Поиск по услугам<input id="jrServiceSearch" type="search" placeholder="Название услуги" autocomplete="off"></label><select id="jrServices" multiple hidden aria-label="Выбранные услуги"></select><p id="jrServicesHint" class="jr-hint">Услуги специалиста · нажмите, чтобы выбрать</p><div id="jrQuickServices" class="jr-service-choices"></div><details class="jr-all-services"><summary>Все услуги</summary><div id="jrAllServices" class="jr-service-tree"></div></details></section>`}${record ? jrPaymentPanel(record) : jrCreatePaymentPanel()}</div>${jrExtraPanel(extra, canEditExtra)}</section>${record ? jrClientPanel(record) : jrCreateClientPanel()}</div>
+    <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">${jrStatusBar(record && preset.carry?.edit?.attendance !== undefined ? { ...record, attendance: preset.carry.edit.attendance } : record)}${record && preset.carry?.edit ? '<p class="jr-hint" role="status">Изменения из карточки сохранятся вместе с переносом.</p>' : ''}${record ? jrMoveServices(record, preset.carry?.edit?.lines) : `<div id="jrServiceSelection" class="jr-selected-services" aria-live="polite"></div><section class="jr-service-panel"><div class="jr-service-tabs"><span class="is-active">${jrIcon('list')} Услуги</span>${jrStub('Товары','box','jr-tab-stub')}</div><label class="jr-service-search">Поиск по услугам<input id="jrServiceSearch" type="search" placeholder="Название услуги" autocomplete="off"></label><select id="jrServices" multiple hidden aria-label="Выбранные услуги"></select><p id="jrServicesHint" class="jr-hint">Услуги специалиста · нажмите, чтобы выбрать</p><div id="jrQuickServices" class="jr-service-choices"></div><details class="jr-all-services"><summary>Все услуги</summary><div id="jrAllServices" class="jr-service-tree"></div></details></section>`}${record ? jrCanEditJournal() ? jrPaymentPanel(record) : '' : jrCreatePaymentPanel()}</div>${jrExtraPanel(extra, canEditExtra)}</section>${record ? jrCanEditJournal() ? jrClientPanel(record) : `<aside class="jr-booking-client">${jrEscape(record.clientName)}</aside>` : jrCreateClientPanel()}</div>
     <footer class="jr-booking-footer">${record ? '' : '<label class="jr-notify"><input type="checkbox" id="jrCreateNoNotify"> Не уведомлять клиента</label>'}<span class="jr-hint">Запись сохранится в журнале.</span><div><button type="button" class="btn btn-sec" id="jrFormClose">Закрыть</button><button type="submit" class="btn btn-pri" id="jrApply" disabled>${record ? 'Сохранить перенос' : 'Создать запись'}</button></div></footer></form>`;
   jrEl('jrFormClose').onclick = jrClose;
   journal.formTouched = false;
@@ -529,7 +529,7 @@ function jrFormDraft(record) {
   return draft;
 }
 async function jrFindSlots() {
-  if (!jrCanEditJournal()) return false;
+  if (journal.draft?.recordId ? !jrCanMove() : !jrCanEditJournal()) return false;
   const request = ++journal.slotRequest;
   const params = { date: jrEl('jrFormDate').value, staffId: jrEl('jrStaff').value };
   if (journal.draft.recordId) params.recordId = journal.draft.recordId;

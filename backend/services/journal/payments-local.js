@@ -264,8 +264,9 @@ async function createContext(salonId, overlay) {
   return { recordId: null, record, ledger: [], queued: [], card, ...(await references(salonId)) };
 }
 
-async function localPaymentOptions(salonId, recordId, includePasses=false, includeUndo=includePasses) {
+async function localPaymentOptions(salonId, recordId, includePasses=false, includeUndo=includePasses, scope) {
   const ctx = await loadContext(salonId, recordId);
+  if (scope) scope.check(m.normalizeRecord(ctx.record));
   const options = localOptions(ctx);
   if (includeUndo && options.summary.hasAbonement)
     options.savedAbonements = (await require('../abonements/reversal').preview(salonId,ctx)).saved;

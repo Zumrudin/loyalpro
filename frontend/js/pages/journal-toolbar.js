@@ -62,7 +62,7 @@ function jrMobileWeekRender(selected, mobile) {
     const key = date.toISOString().slice(0, 10);
     const current = key === selected;
     const fullDate = date.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
-    return `<button type="button" class="jr-mobile-day${current ? ' is-selected' : ''}${index > 4 ? ' is-weekend' : ''}" data-jr-date="${key}" aria-label="${fullDate}"${current ? ' aria-current="date"' : ''}><span>${label}</span><b>${date.getUTCDate()}</b></button>`;
+    return `<button type="button" class="jr-mobile-day${current ? ' is-selected' : ''}${index > 4 ? ' is-weekend' : ''}" data-jr-date="${key}"${key < document.getElementById('jrDate')?.min ? ' disabled' : ''} aria-label="${fullDate}"${current ? ' aria-current="date"' : ''}><span>${label}</span><b>${date.getUTCDate()}</b></button>`;
   }).join('');
   strip.querySelectorAll('[data-jr-date]').forEach(button => {
     button.onclick = () => {
@@ -100,6 +100,7 @@ function jrToolbarPopupClose(restoreFocus = false) {
   if (restoreFocus) button?.focus?.();
 }
 function jrToolbarPopupToggle(kind, button) {
+  if (kind === 'summary' && button.disabled) return;
   const popup = document.getElementById(`jr${kind[0].toUpperCase()}${kind.slice(1)}Popup`);
   if (!popup) return;
   const opening = popup.hidden;
@@ -170,20 +171,23 @@ function jrSummaryRender(data) {
   if (!data) { popup.innerHTML = '<p>Сводка будет доступна после подключения данных.</p>'; if (total) total.textContent = '—'; return; }
   if (data.loading) { popup.innerHTML = '<p>Загрузка сводки…</p>'; if (total) total.textContent = '—'; return; }
   if (data.error) { popup.innerHTML = `<p class="jr-summary-error">${jrToolbarEscape(data.error)}</p><button type="button" class="btn btn-sec jr-summary-retry" data-summary-retry>Повторить</button>`; popup.querySelector('[data-summary-retry]').onclick = () => jrSummaryLoad(data.date); if (total) total.textContent = '—'; return; }
-  const rows = [
+  const services = [
+    ['Выполнено на сумму', data.completedAmount, 'Стоимость услуг в визитах со статусом «Клиент пришёл».'],
+    ['Записей на сумму', data.bookedAmount, 'Стоимость услуг в активных записях со статусами ожидания, прихода или подтверждения.'],
+  ];
+  const rows = data.scoped ? services : [
     ['Поступили в кассу', data.total, 'Поступления за день с учётом товаров. Возвраты абонементов показаны отдельно.'],
     ['Оплата наличными', data.cash, 'Подтверждённые оплаты наличными. Возвраты абонементов показаны отдельно.'],
     ['Оплата безналичными', data.cashless, 'Подтверждённые безналичные оплаты. Возвраты абонементов показаны отдельно.'],
-    ['Выполнено на сумму', data.completedAmount, 'Стоимость услуг в визитах со статусом «Клиент пришёл».'],
-    ['Записей на сумму', data.bookedAmount, 'Стоимость услуг в активных записях со статусами ожидания, прихода или подтверждения.'],
+    ...services,
     ['Лояльность на сумму', data.loyaltyAmount, 'Стоимость услуг, оплаченных абонементами, учитывается на дату визита. Списанные бонусы учитываются за вычетом возвратов.'],
     ['Возвраты абонементов', data.abonementRefunds ?? 0, 'Справочно. Возвраты уменьшают доход исходной продажи в финансовых отчётах.'],
     ['Товаров на сумму', data.goodsAmount, 'Подтверждённые продажи товаров; входят в общую сумму поступлений.'],
   ];
-  if (data.otherAmount !== null && data.otherAmount !== undefined && Number.isFinite(Number(data.otherAmount)) && Number(data.otherAmount) !== 0) rows.push(['Прочие поступления', data.otherAmount, 'Денежные операции с прочим способом оплаты; входят в поступления.']);
+  if (!data.scoped && data.otherAmount !== null && data.otherAmount !== undefined && Number.isFinite(Number(data.otherAmount)) && Number(data.otherAmount) !== 0) rows.push(['Прочие поступления', data.otherAmount, 'Денежные операции с прочим способом оплаты; входят в поступления.']);
   const clients = data.clientCount === null || data.clientCount === undefined || data.clientCount === '' ? null : (Number.isFinite(Number(data.clientCount)) ? Math.max(0, Number(data.clientCount)) : null);
-  popup.innerHTML = `<strong>${jrToolbarDate(data.date || 'За день')}</strong>${clients == null ? '' : `<span class="jr-summary-clients">${clients} клиентов</span>`}${rows.map(([label, value, hint]) => `<div><span>${label} <i class="jr-summary-info" title="${jrToolbarEscape(hint)}" aria-label="${jrToolbarEscape(hint)}">i</i></span><b>${jrToolbarMoney(value)}</b></div>`).join('')}<div class="jr-summary-total"><span>Всего за день</span><b>${jrToolbarMoney(data.total)}</b></div>${Number(data.pendingCount) > 0 ? `<small class="jr-summary-pending">Ожидают подтверждения: ${Math.max(0, Number(data.pendingCount))}</small>` : ''}`;
-  if (total) total.textContent = jrToolbarMoney(data.total).replace(/\s₽$/, '');
+  popup.innerHTML = `<strong>${jrToolbarDate(data.date || 'За день')}</strong>${clients == null ? '' : `<span class="jr-summary-clients">${clients} клиентов</span>`}${data.scoped ? '<small>Только доступные сотрудники</small>' : ''}${rows.map(([label, value, hint]) => `<div><span>${label} <i class="jr-summary-info" title="${jrToolbarEscape(hint)}" aria-label="${jrToolbarEscape(hint)}">i</i></span><b>${jrToolbarMoney(value)}</b></div>`).join('')}${data.scoped ? '' : `<div class="jr-summary-total"><span>Всего за день</span><b>${jrToolbarMoney(data.total)}</b></div>`}${!data.scoped && Number(data.pendingCount) > 0 ? `<small class="jr-summary-pending">Ожидают подтверждения: ${Math.max(0, Number(data.pendingCount))}</small>` : ''}`;
+  if (total) total.textContent = jrToolbarMoney(data.scoped ? data.bookedAmount : data.total).replace(/\s₽$/, '');
 }
 function jrToolbarMoney(value) {
   if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return '—';
@@ -208,6 +212,17 @@ async function jrOpenSale(kind, button) {
   }
 }
 function jrToolbarSummarySync() {
+  const trigger = document.getElementById('jrSummaryBtn');
+  const visible = !!journal.data && jrShowStats();
+  if (trigger) trigger.hidden = trigger.disabled = !visible;
+  if (!visible) {
+    ++jrSummaryRequest;
+    const popup = document.getElementById('jrSummaryPopup');
+    if (popup) { popup.hidden = true; popup.innerHTML = ''; }
+    trigger?.setAttribute?.('aria-expanded', 'false');
+    const total = document.getElementById('jrSummaryTotal');
+    if (total) total.textContent = '—';
+  }
   const button = document.getElementById('jrSummaryPlus');
   if (!button) return;
   const sale = jrSaleAllowed('goods') || jrSaleAllowed('abonement');
@@ -226,6 +241,7 @@ function jrToolbarSummarySync() {
   };
 }
 async function jrSummaryLoad(date) {
+  if (typeof jrShowStats === 'function' && !jrShowStats()) return;
   const selected = String(date || document.getElementById('jrDate')?.value || '');
   const request = ++jrSummaryRequest;
   jrSummaryRender({ loading: true, date: selected });

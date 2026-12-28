@@ -1,8 +1,33 @@
 // Owner-only editor. Keep the employee's assignment and a template edit in separate drafts.
 const staffPermissionsRoot = '/api/staff-permissions';
 
+const spJournalFlags = ['editSchedule', 'showPhones', 'moveRecord', 'showStats', 'showWaitlist'];
+
+function spJournalGroup(enabled) {
+  return {
+    positions: enabled ? null : [], staffIds: enabled ? null : [], historyDays: enabled ? null : 0,
+    ...Object.fromEntries(spJournalFlags.map(key => [key, enabled])),
+  };
+}
+
+function spJournalEnabled(journal, key) {
+  const value = journal[key];
+  return value === null || (Array.isArray(value) ? !!value.length : !!value);
+}
+
+function spJournalFull(journal) {
+  return journal.positions === null && journal.staffIds === null && journal.historyDays === null &&
+    spJournalFlags.every(key => journal[key]);
+}
+
+function spJournalDays(days) {
+  return days === null ? 'без ограничения' : days === 0 ? 'с сегодняшнего дня' : days + ' дн.';
+}
+
 function spCopy(policy) {
-  return { actions: [...policy.actions], accounts: policy.accounts === null ? null : [...policy.accounts], historyDays: policy.historyDays };
+  const journal = policy.journal;
+  return { actions: [...policy.actions], accounts: policy.accounts === null ? null : [...policy.accounts], historyDays: policy.historyDays,
+    ...(journal && { journal: { ...journal, positions: journal.positions?.slice() ?? null, staffIds: journal.staffIds?.slice() ?? null } }) };
 }
 
 function spSameList(a, b) {
@@ -22,7 +47,7 @@ function spButton(action, label, style = 'btn-sec btn-sm') {
   return `<button type="button" class="btn ${style}" data-sp="${action}">${label}</button>`;
 }
 
-function spDifferences(before, after, actionName, accountNames) {
+function spDifferences(before, after, actionName, accountNames, staffName) {
   const lines = [];
   const added = after.actions.filter(key => !before.actions.includes(key)).map(actionName);
   const removed = before.actions.filter(key => !after.actions.includes(key)).map(actionName);
@@ -33,6 +58,19 @@ function spDifferences(before, after, actionName, accountNames) {
   if (before.historyDays !== after.historyDays) {
     const days = value => value === null ? 'без ограничения' : value + ' дн.';
     lines.push('История операций: ' + days(before.historyDays) + ' → ' + days(after.historyDays));
+  }
+  const a = before.journal, b = after.journal;
+  if (a && b) {
+    const list = (values, name) => values === null ? 'Все' : values.map(name).join(', ') || 'Нет';
+    for (const [key, label, name] of [['positions', 'Должности', v => v || 'Без должности'], ['staffIds', 'Сотрудники', staffName]]) {
+      if (!spSameList(a[key], b[key])) lines.push(label + ': ' + list(a[key], name) + ' → ' + list(b[key], name));
+    }
+    if (a.historyDays !== b.historyDays)
+      lines.push('История журнала: ' + spJournalDays(a.historyDays) + ' → ' + spJournalDays(b.historyDays));
+    const grants = spJournalFlags.filter(k => !a[k] && b[k]).map(actionName);
+    const revocations = spJournalFlags.filter(k => a[k] && !b[k]).map(actionName);
+    if (grants.length) lines.push('Добавятся права журнала: ' + grants.join(', '));
+    if (revocations.length) lines.push('Будут сняты права журнала: ' + revocations.join(', '));
   }
   return lines;
 }
@@ -73,7 +111,7 @@ function openStaffPermissions(id) {
   let conflicted = false;
   let writing = false;
   const collapsedSearch = new Set();
-  let expanded = new Set(['appointment', 'finance']);
+  let expanded = new Set(['journal', 'appointment', 'finance']);
   let selectedTemplate = '';
 
   const current = () => templateEdit || employeeDraft;
@@ -82,7 +120,11 @@ function openStaffPermissions(id) {
   const accountsText = ids => ids === null ? 'Все кассы' : ids.map(accountName).join(', ') || 'Ни одной';
   const actionName = key => key === 'branch-opening' ? 'Входящий остаток (только владелец)'
     : catalog.categories.flatMap(c => c.actions).find(a => a.key === key)?.title || key;
-  const differences = () => spDifferences(current().original, current().policy, actionName, accountsText);
+  let journalChoices;
+  const staffName = id => journalChoices.staffIds.get(id) || 'Недоступный сотрудник № ' + id;
+  const staleJournal = () => ['positions', 'staffIds'].some(key =>
+    current().policy.journal?.[key]?.some(value => !journalChoices[key].has(value)));
+  const differences = () => spDifferences(current().original, current().policy, actionName, accountsText, staffName);
   const sourceChanged = () => employeeDraft.source && (
     employeeDraft.source.type !== assignment.source?.type ||
     String(employeeDraft.source.id) !== String(assignment.source?.id) ||
@@ -102,7 +144,7 @@ function openStaffPermissions(id) {
   }
 
   function buttons() {
-    save.disabled = busy || conflicted || !current() || !dirty() || !!staleIds().length ||
+    save.disabled = busy || conflicted || !current() || !dirty() || !!staleIds().length || staleJournal() ||
       (templateEdit && !templateEdit.name.trim()) || !validDays(current().policy.historyDays) ||
       body.querySelector('input:invalid') !== null;
     find('reload').hidden = !conflicted && (busy || !!current());
@@ -138,7 +180,7 @@ function openStaffPermissions(id) {
     };
     templateEdit = null;
     selectedTemplate = '';
-    expanded = new Set(['appointment', 'finance']);
+    expanded = new Set(['journal', 'appointment', 'finance']);
   }
 
   async function load(userId) {
@@ -147,6 +189,11 @@ function openStaffPermissions(id) {
     ]);
     if (!dialog.open) return;
     catalog = data;
+    const staff = catalog.journalStaff || [];
+    journalChoices = {
+      positions: new Map(staff.map(row => [row.position, row.position || 'Без должности'])),
+      staffIds: new Map(staff.map(row => [row.id, row.name])),
+    };
     assign(response);
     conflicted = false;
     layout();
@@ -224,6 +271,33 @@ function openStaffPermissions(id) {
     </div>`;
   }
 
+  function journalHtml({key, title}, journal, baseline) {
+    const value = journal[key];
+    const changed = baseline && (journalChoices[key] ? !spSameList(baseline[key], value) : baseline[key] !== value);
+    const reset = changed ? `<button type="button" class="sp-reset" data-journal-reset="${key}" aria-label="Вернуть исходное значение права ${spAttr(title)}">Вернуть исходное</button>` : '';
+    if (spJournalFlags.includes(key)) {
+      const hint = key === 'showPhones' ? ' <small>(требует просмотра телефона в разделе «Окно записи»)</small>' : '';
+      return `<div class="sp-action"><label class="sp-check"><input type="checkbox" data-journal="${key}"${value ? ' checked' : ''}> <span>${esc(title)}${hint}</span></label>${reset}</div>`;
+    }
+    let options, choices = '';
+    if (key === 'historyDays') {
+      const days = [...new Set([0, 1, 3, 7, 14, 30, 90, 180, 365, value])].filter(d => d !== null).sort((a, b) => a - b);
+      options = [null, ...days].map(d =>
+        `<option value="${d ?? 'all'}"${value === d ? ' selected' : ''}>${d === null ? 'Не ограничивать' : d === 0 ? 'Только сегодня и будущие дни' : 'За последние ' + spJournalDays(d)}</option>`).join('');
+    } else {
+      options = `<option value="all"${value === null ? ' selected' : ''}>${key === 'positions' ? 'Всех должностей' : 'Всех сотрудников'}</option>
+        <option value="limited"${value !== null ? ' selected' : ''}>Только выбранных</option>`;
+      if (value !== null) {
+        const items = new Map(journalChoices[key]);
+        for (const v of value) if (!items.has(v)) items.set(v, key === 'positions' ? 'Недоступная должность — ' + (v || 'Без должности') : staffName(v));
+        choices = `<div class="sp-accounts sp-journal-choices" role="group" aria-label="${spAttr(title)}">${Array.from(items, ([v, name]) =>
+          `<label class="sp-check"><input type="checkbox" data-journal-${key.toLowerCase()}="${spAttr(v)}"${value.includes(v) ? ' checked' : ''}> ${esc(name)}</label>`).join('') || '<span class="sp-note">Нет доступных вариантов</span>'}</div>`;
+      }
+    }
+    const hint = key === 'staffIds' ? '<p class="sp-note">Журнал покажет только сотрудников, подходящих под оба фильтра. Если в одном из списков ничего не выбрано, доступ закрыт.</p>' : '';
+    return `<div class="sp-journal-field"><label class="sp-field">${esc(title)}<select data-journal="${key}">${options}</select></label>${choices}${hint}${reset}</div>`;
+  }
+
   function availableActions(cat) {
     const allowed = !templateEdit && (cat.key === 'appointment' ? assignment?.allowedAppointmentActions
       : cat.key === 'abonements' ? assignment?.allowedAbonementActions : null);
@@ -238,16 +312,19 @@ function openStaffPermissions(id) {
       const match = cat.title.toLocaleLowerCase('ru').includes(query);
       const visible = cat.actions.filter(a => match || a.title.toLocaleLowerCase('ru').includes(query));
       if (!match && !visible.length) return '';
-      const count = cat.actions.filter(a => policy.actions.includes(a.key)).length;
+      const journal = cat.key === 'journal' && policy.journal;
+      const count = cat.actions.filter(a => journal ? spJournalEnabled(journal, a.key) : policy.actions.includes(a.key)).length;
+      const full = journal ? spJournalFull(journal) : count === cat.actions.length;
       const isOpen = query ? !collapsedSearch.has(cat.key) : expanded.has(cat.key);
       const key = spAttr(cat.key);
       if (!cat.actions.length) return `<div class="sp-group"><div class="sp-row"><div class="sp-title">${esc(cat.title)}<span class="sp-count">Права ещё не подключены</span></div></div></div>`;
       return `<div class="sp-group">
         <div class="sp-row"><button type="button" class="sp-title" data-expand="${key}" aria-expanded="${isOpen}">${esc(cat.title)}
-          <span class="sp-count">${count} из ${cat.actions.length} · ${isOpen ? 'Свернуть' : 'Раскрыть'}</span></button>
-          <label class="sp-check"><input type="checkbox" aria-label="Все права категории ${spAttr(cat.title)}" data-group="${key}"${count === cat.actions.length ? ' checked' : ''}${count && count < cat.actions.length ? ' data-mixed' : ''}> Все</label>
+          <span class="sp-count">${count} из ${cat.actions.length}${journal ? ' прав' : ''} · ${isOpen ? 'Свернуть' : 'Раскрыть'}</span></button>
+          <label class="sp-check"><input type="checkbox" aria-label="Все права категории ${spAttr(cat.title)}" data-group="${key}"${full ? ' checked' : ''}${count && !full ? ' data-mixed' : ''}> Все</label>
         </div>
         ${isOpen ? `<div class="sp-details">${visible.map(a => {
+          if (journal) return journalHtml(a, journal, baseline?.journal);
           const checked = policy.actions.includes(a.key);
           const changed = baseline && checked !== baseline.actions.includes(a.key);
           return `<div class="sp-action"><label class="sp-check"><input data-action="${spAttr(a.key)}" type="checkbox"${checked ? ' checked' : ''}> ${esc(a.title)}${a.key === 'editPrescription' ? ' <small>(требует просмотра)</small>' : ''}</label>
@@ -269,6 +346,7 @@ function openStaffPermissions(id) {
       if (sourceChanged()) lines.unshift('Источник прав: ' + source.name);
       if (draft.excluded.length) lines.push('Недоступны для этой роли: ' + draft.excluded.map(actionName).join(', '));
     }
+    if (staleJournal()) lines.push('Уберите недоступные должности и сотрудников из отбора журнала.');
     if (staleIds().length) lines.push('Снимите отметки у недоступных касс или выберите действующие кассы.');
     find('summary').innerHTML = lines.length
       ? '<h3>Изменения перед сохранением</h3>' + lines.map(line => '<p>' + esc(line) + '</p>').join('')
@@ -308,12 +386,25 @@ function openStaffPermissions(id) {
       templateButtons();
     } else if (input.dataset.sp === 'copy-user') {
       find('copy').disabled = !input.value;
+    } else if (input.hasAttribute('data-journal')) {
+      const key = input.dataset.journal;
+      if (input.type === 'checkbox') policy.journal[key] = input.checked;
+      else if (input.value === 'all') policy.journal[key] = null;
+      else policy.journal[key] = key === 'historyDays' ? Number(input.value) : [];
+      redraw({ name: 'data-journal', value: key });
+    } else if (input.hasAttribute('data-journal-positions') || input.hasAttribute('data-journal-staffids')) {
+      const key = input.hasAttribute('data-journal-positions') ? 'positions' : 'staffIds';
+      const name = 'data-journal-' + key.toLowerCase();
+      const value = input.getAttribute(name);
+      toggle(policy.journal[key], key === 'staffIds' ? Number(value) : value, input.checked);
+      redraw({ name, value });
     } else if (input.hasAttribute('data-action')) {
       spToggleAction(policy.actions, input.dataset.action, input.checked);
       redraw({ name: 'data-action', value: input.dataset.action });
     } else if (input.hasAttribute('data-group')) {
       const cat = catalog.categories.find(c => c.key === input.dataset.group);
-      for (const a of availableActions(cat)) spToggleAction(policy.actions, a.key, input.checked);
+      if (cat.key === 'journal') policy.journal = spJournalGroup(input.checked);
+      else for (const a of availableActions(cat)) spToggleAction(policy.actions, a.key, input.checked);
       redraw({ name: 'data-group', value: cat.key });
     } else if (input.dataset.sp === 'scope') {
       policy.accounts = input.value === 'all' ? null : [];
@@ -429,6 +520,12 @@ function openStaffPermissions(id) {
       if (disclosure.has(key)) disclosure.delete(key);
       else disclosure.add(key);
       redraw({ name: 'data-expand', value: key });
+    }
+    if (button.hasAttribute('data-journal-reset')) {
+      const key = button.dataset.journalReset;
+      const value = current().baseline.journal[key];
+      current().policy.journal[key] = Array.isArray(value) ? [...value] : value;
+      redraw({ name: 'data-journal', value: key });
     }
     if (button.hasAttribute('data-reset')) {
       const key = button.dataset.reset;

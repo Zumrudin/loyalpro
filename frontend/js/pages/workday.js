@@ -126,6 +126,7 @@ async function loadWorkday() {
   const recP = api('GET', '/api/records?' + new URLSearchParams({ dateFrom: today, dateTo: today, limit: 200 }))
     .then(d => {
       if (req !== _wdReq) return;
+      if (d.showStats === false) return;
       const views = (d.records || []).map(wdRecordView).filter(v => v.bucket !== 'deleted').sort((a, b) => a.ts - b.ts);
       const s = wdSummarize(views);
       _wdBox('wdTotal', String(s.total)); _wdBox('wdCame', String(s.came));

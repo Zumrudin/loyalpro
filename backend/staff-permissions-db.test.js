@@ -29,6 +29,14 @@ isolated('staff permission editor against PostgreSQL', () => {
   let pool, server, origin;
   const previousSalons = process.env.STAFF_PERMISSION_SALONS;
   const schema = 'staff_permissions_test_' + process.pid;
+  const journalOff = {
+    positions: [], staffIds: [], historyDays: 0, editSchedule: false, showPhones: false,
+    moveRecord: false, showStats: false, showWaitlist: false
+  };
+  const journalFull = {
+    positions: null, staffIds: null, historyDays: null, editSchedule: true, showPhones: true,
+    moveRecord: true, showStats: true, showWaitlist: true
+  };
   const templatePolicy = { actions: ['view', 'export'], accounts: [-2], historyDays: 15 };
   const employeePolicy = { actions: ['view'], accounts: [-2], historyDays: 7 };
   const operationalAbonementActions = [
@@ -59,20 +67,27 @@ isolated('staff permission editor against PostgreSQL', () => {
     await pool.query(`CREATE TABLE salons(id INTEGER PRIMARY KEY);
       CREATE TABLE users(id INTEGER PRIMARY KEY,salon_id INTEGER REFERENCES salons(id),
         role TEXT,name TEXT,is_active BOOLEAN DEFAULT TRUE,UNIQUE(salon_id,id));
+      CREATE TABLE clients(salon_id INTEGER,id INTEGER,name TEXT,phone TEXT,PRIMARY KEY(salon_id,id));
       CREATE TABLE journal_reference_cache(salon_id INTEGER,kind TEXT,payload JSONB);
       CREATE TABLE finance_counterparties(salon_id INTEGER,id BIGINT,name TEXT,is_active BOOLEAN);
       CREATE TABLE finance_cashboxes(salon_id INTEGER,account_id BIGINT,title TEXT,method TEXT,
         is_active BOOLEAN DEFAULT TRUE,sort_order INTEGER DEFAULT 0,starts_at TIMESTAMPTZ,opening_amount NUMERIC,
         acquiring_percent NUMERIC,acquiring_bank TEXT,acquiring_counterparty_id BIGINT);
       INSERT INTO salons VALUES(1),(2);
+      INSERT INTO clients VALUES(1,1,'Local',NULL),(2,1,'Other salon',NULL),(2,2,'Only foreign',NULL);
+      INSERT INTO journal_reference_cache VALUES
+        (1,'staff','[{"id":91,"name":"A","position":{"title":"First"}},{"id":92,"fired":true},{"id":93,"specialization":"Administrator"}]'),
+        (2,'staff','[{"id":94,"name":"B","specialization":"Second"}]');
       INSERT INTO finance_cashboxes(salon_id,account_id,title,method) VALUES(1,-2,'Desk','cash'),(2,-3,'Foreign','cash');
       INSERT INTO users(id,salon_id,role,name) VALUES (10,1,'owner','Owner'),(11,1,'admin','Administrator'),
         (12,1,'specialist','A'),(13,1,'admin_cashier','B'),(20,2,'owner','Owner B'),(21,2,'admin','Other salon'),
-        (14,1,'admin','C'),(15,1,'admin_cashier','D'),(16,1,'specialist','E'),(22,2,'admin','Other editor');
+        (14,1,'admin','C'),(15,1,'admin_cashier','D'),(16,1,'specialist','E'),(17,1,'specialist','F'),(22,2,'admin','Other editor');
     `);
     await pool.query(ddl.FINANCE_SETTINGS_DDL);
     await pool.query(ddl.STAFF_PERMISSIONS_DDL);
     await pool.query(ddl.STAFF_PERMISSIONS_DDL);
+    await pool.query(ddl.JOURNAL_WAITLIST_DDL);
+    await pool.query(ddl.JOURNAL_WAITLIST_DDL);
     const app = express();
     app.use(express.json());
     const sessions = {
@@ -103,7 +118,11 @@ isolated('staff permission editor against PostgreSQL', () => {
       'Журнал записей','Окно записи','Финансы','Склад','Настройки','Клиентская база',
       'Раздел «Обзор»','Медицинские документы','Лояльность','Абонементы','Лицензия','Чаевые','Онлайн-запись'
     ]);
-    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Окно записи','Финансы','Абонементы']);
+    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Журнал записей','Окно записи','Финансы','Абонементы']);
+    expect(catalog.categories[0].actions.map(a => a.key)).toEqual(Object.keys(journalOff));
+    expect(catalog.journalStaff).toEqual([{id:91,name:'A',position:'First'}]);
+    expect(catalog.templates.find(t => t.id === 'role-admin').policy.journal).toEqual(journalFull);
+    expect(catalog.templates.find(t => t.id === 'role-admin_cashier').policy.journal).toEqual(journalOff);
     expect(catalog.categories.find(c => c.key === 'appointment').actions.map(a => a.key)).toEqual([
       'viewPrescription', 'editPrescription', 'editClientName', 'editClientPhone', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount'
     ]);
@@ -124,27 +143,27 @@ isolated('staff permission editor against PostgreSQL', () => {
     const initial = await ok('GET', target);
     const source = { type: 'template', id: tpl.id, version: tpl.version };
     const draft = await ok('POST', target + '/preview', { version: initial.version, source });
-    expect(draft.policy).toEqual(templatePolicy);
+    expect(draft.policy).toEqual({ ...templatePolicy, journal: journalOff });
     expect((await ok('GET', target)).policy.actions).toEqual(['viewPrescription', 'editPrescription']);
     const assigned = await ok('PUT', target, { version: initial.version, source, policy: employeePolicy });
-    expect(assigned.baseline).toEqual(templatePolicy);
-    expect(assigned.policy).toEqual(employeePolicy);
+    expect(assigned.baseline).toEqual({ ...templatePolicy, journal: journalOff });
+    expect(assigned.policy).toEqual({ ...employeePolicy, journal: journalOff });
 
     const other = staff + '/users/13';
     const recipient = await ok('GET', other);
     const copied = await ok('PUT', other, { version: recipient.version, source: {
       type: 'user', id: 12, version: assigned.version
     } });
-    expect(copied.policy).toEqual(employeePolicy);
+    expect(copied.policy).toEqual({ ...employeePolicy, journal: journalOff });
     await ok('PUT', staff + '/templates/' + tpl.id, { name: 'Desk', version: tpl.version,
       policy: { actions: [], accounts: [], historyDays: 1 } });
-    expect((await ok('GET', target)).baseline).toEqual(templatePolicy);
+    expect((await ok('GET', target)).baseline).toEqual({ ...templatePolicy, journal: journalOff });
 
     await ok('PUT', '/api/finance/permissions/12', { actions: [], accounts: [], historyDays: 1 });
     const revoked = await request('GET', '/api/finance/access', undefined, 'specialist');
     expect(revoked.data.granted).toBe(false);
     expect((await request('PUT', target, { version: assigned.version, policy: employeePolicy })).status).toBe(409);
-    expect((await ok('GET', other)).policy).toEqual(employeePolicy);
+    expect((await ok('GET', other)).policy).toEqual({ ...employeePolicy, journal: journalOff });
   });
   test('template updates and deletion leave assignments intact and reject stale previews', async () => {
     const tpl = await ok('POST', staff + '/templates', { name: 'Temporary', policy: employeePolicy });
@@ -159,7 +178,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect((await request('PUT', target, { version: assigned.version, policy: draft.policy, source })).status).toBe(409);
     await ok('DELETE', staff + '/templates/' + tpl.id, { version: edited.version });
     const persisted = await ok('GET', target);
-    expect(persisted.baseline).toEqual(employeePolicy);
+    expect(persisted.baseline).toEqual({ ...employeePolicy, journal: journalOff });
     expect(persisted.source.name).toBe(tpl.name);
     expect((await request('PUT', staff + '/templates/role-admin', {
       version: 1, name: 'Invalid', policy: templatePolicy
@@ -180,7 +199,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect(before.data.cashboxesWrite).toBe(false);
     expect(before.data.actions).toContain('accounts');
     const saved = await ok('PUT', target, {
-      version: current.version, source: { type: 'template', id: 'role-admin', version: 4 }
+      version: current.version, source: { type: 'template', id: 'role-admin', version: 5 }
     });
     const after = await request('GET', '/api/finance/access', undefined, 'admin');
     expect(after.data.cashboxesWrite).toBe(false);
@@ -199,6 +218,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     await pool.query(`INSERT INTO staff_permission_audit(salon_id,actor_id,subject_type,subject_id,event,version,changed_keys)
       VALUES(2,20,'user',21,'save',1,'{}')`);
     expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(8).fill(false));
+    expect(await require('./services/journal-access').getJournalAccess(session)).toEqual(journalFull);
   });
   test('abonement defaults are granted only within the role and legacy finance saves keep them', async () => {
     const { getAbonementAccess } = require('./services/abonement-access');
@@ -258,7 +278,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect(copied.policy.actions).toEqual([]);
     expect(copied.excluded).toEqual(abonementActions);
     expect(await getAbonementAccess({ salonId: 1, userId: 16, role: 'specialist' })).toEqual(abonementAccess([]));
-    expect((await ok('GET', sourcePath)).policy).toEqual(all);
+    expect((await ok('GET', sourcePath)).policy).toEqual({ ...all, journal: journalFull });
 
     await ok('PUT', cashierPath, { version: saved.version, policy: { ...all, actions: ['redeemAbonement'] } });
     await ok('PUT', '/api/finance/permissions/15', employeePolicy);
@@ -317,7 +337,7 @@ isolated('staff permission editor against PostgreSQL', () => {
       { source: { type: 'user', id: 13, version: copied.version } }
     ]) {
       const preview = await ok('POST', target + '/preview', { version, ...grant });
-      expect(preview.policy).toEqual(all);
+      expect(preview.policy).toEqual({ ...all, journal: journalOff });
       expect(preview.excluded).toEqual([]);
       const assigned = await ok('PUT', target, { version, ...grant });
       expect(await getAppointmentAccess(session)).toEqual(Object.fromEntries(Object.keys(labels).map(key => [key, all.actions.includes(key)])));
@@ -325,6 +345,41 @@ isolated('staff permission editor against PostgreSQL', () => {
       expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(8).fill(false));
       version = revoked.version;
     }
+  });
+  test('journal snapshots validate staff and positions, preserve independent edits and audit changes', async () => {
+    const { getJournalAccess } = require('./services/journal-access');
+    const session = { role: 'specialist', salonId: 1, userId: 17 };
+    const path = staff + '/users/17';
+    const current = await ok('GET', path);
+    expect(await getJournalAccess(session)).toEqual(journalOff);
+    expect(await getJournalAccess({ role: 'owner', salonId: 1, userId: 10 })).toEqual(journalFull);
+    const journal = { ...journalOff, positions: ['First'], staffIds: [91], historyDays: 7, showStats: true };
+    const policy = { ...current.policy, journal };
+    for (const invalid of [{staffIds:[94]}, {staffIds:[92]}, {positions:['Second']}, {historyDays:-1},
+      {historyDays:1.5}, {showPhones:1}, {staffIds:['91']}, {extra:true}]) {
+      const bad = { ...policy, journal: { ...journal, ...invalid } };
+      expect((await request('PUT', path, {version: current.version, policy: bad})).status).toBe(400);
+      expect((await request('POST', staff + '/templates', {name:'Bad', policy:bad})).status).toBe(400);
+    }
+    const template = await ok('POST', staff + '/templates', {name:'Journal', policy});
+    const saved = await ok('PUT', path, {version:current.version, source:{
+      type:'template', id:template.id, version:template.version
+    }});
+    expect(saved.baseline.journal).toEqual(journal);
+    expect(await getJournalAccess(session)).toEqual(journal);
+    expect(await getJournalAccess({...session, salonId:2})).toEqual(journalOff);
+    const {rows} = await pool.query(`SELECT changed_keys FROM staff_permission_audit
+      WHERE salon_id=$1 AND subject_type='user' AND subject_id=$2 AND version=$3`, [1,17,saved.version]);
+    expect(rows[0].changed_keys).toContain('journal.showStats');
+    await ok('PUT', '/api/finance/permissions/17', employeePolicy);
+    await ok('PUT', path, {version:(await ok('GET', path)).version, policy:employeePolicy});
+    expect(await getJournalAccess(session)).toEqual(journal);
+    const recipient = staff + '/users/15';
+    const copied = await ok('PUT', recipient, {version:(await ok('GET', recipient)).version,
+      source:{type:'user',id:17,version:(await ok('GET', path)).version}});
+    expect(copied.policy.journal).toEqual(journal);
+    await ok('PUT', recipient, {version:copied.version, policy:{...copied.policy,journal:journalOff}});
+    expect((await ok('GET', recipient)).policy.journal).toEqual(journalOff);
   });
   test('role changes invalidate a previously previewed copy', async () => {
     const target = staff + '/users/13';
@@ -339,6 +394,41 @@ isolated('staff permission editor against PostgreSQL', () => {
     });
     expect(result.status).toBe(409);
     expect((await ok('GET', target)).version).toBe(current.version);
+  });
+  test('local waitlist is scoped by day, salon and staff and survives concurrent retries', async () => {
+    const wait = require('./services/journal/waitlist');
+    const {resolve} = require('./services/journal/scope');
+    const day = '2026-12-28';
+    const all = await resolve(1, journalFull);
+    const limited = await resolve(1, {...journalFull, staffIds:[91], historyDays:0}, Date.parse('2026-12-27T21:00:00Z'));
+    const entry = {date:day, staffId:91, clientId:1};
+    const [first, duplicate] = await Promise.all([wait.add(1,entry,limited), wait.add(1,entry,limited)]);
+    expect(first).toEqual(duplicate);
+    expect(await wait.list(1,day,limited)).toEqual({entries:[{id:first.id,staffId:91,name:'Local',phone:null}]});
+    expect(await wait.list(2,day,all)).toEqual({entries:[]});
+    expect(await wait.list(1,'2026-12-29',limited)).toEqual({entries:[]});
+    await expect(wait.list(1,'2026-12-27',limited)).rejects.toMatchObject({status:403});
+    await expect(wait.add(1,{...entry,date:'2026-12-27'},limited)).rejects.toMatchObject({status:403});
+    await expect(wait.add(1,{...entry,staffId:94},limited)).rejects.toMatchObject({status:403});
+    await expect(wait.add(1,{...entry,staffId:92},all)).rejects.toMatchObject({status:404});
+    await expect(wait.add(1,{...entry,clientId:2},all)).rejects.toMatchObject({status:404});
+    await expect(wait.add(1,{...entry,clientId:true},all)).rejects.toMatchObject({status:400});
+    await expect(wait.close(2,first,all)).rejects.toMatchObject({status:404});
+    const old = await wait.add(1,{...entry,date:'2026-12-27'},all);
+    await expect(wait.close(1,{...old,date:day},limited)).rejects.toMatchObject({status:403});
+    await pool.query(`UPDATE journal_reference_cache SET payload=payload || '[{"id":95}]'::jsonb
+      WHERE salon_id=$1 AND kind='staff'`,[1]);
+    const hidden = await wait.add(1,{...entry,staffId:95},all);
+    expect((await wait.list(1,day,limited)).entries).toHaveLength(1);
+    expect((await wait.list(1,day,all)).entries).toHaveLength(2);
+    await expect(wait.close(1,{...hidden,staffId:91},limited)).rejects.toMatchObject({status:403});
+    expect(await wait.close(1,first,limited)).toEqual(first);
+    expect(await wait.close(1,first,limited)).toEqual(first);
+    expect(await wait.list(1,day,limited)).toEqual({entries:[]});
+    const reopened = await wait.add(1,entry,limited);
+    expect(reopened.id).not.toBe(first.id);
+    await wait.close(1,first,limited);
+    expect((await wait.list(1,day,limited)).entries[0].id).toBe(reopened.id);
   });
   test('owner and tenant boundaries and conflicting concurrent saves', async () => {
     const target = staff + '/users/11';

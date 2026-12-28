@@ -368,6 +368,16 @@ describe('parity fields (12.11.2026)', () => {
     expect((await service.week(3, '2030-04-03', null, cold)).staff.id).toBe(1);
     expect(yc.list).not.toHaveBeenCalled();
   });
+  test('restricted week hides prior shifts and chooses only visible employees', async () => {
+    const src = { kind: 'local', staff: async () => [{id:1},{id:2}], records: async () => [record],
+      schedule: jest.fn(async () => []), labels: async () => [] };
+    const scope = { staff: id => id === 2, date: day => day >= '2030-04-03', visible: () => true };
+    const week = await service.week(3, '2030-04-03', null, src, scope);
+    expect(week.allStaff.map(s => s.id)).toEqual([2]);
+    expect(week.staff.id).toBe(2);
+    expect(week.days[0]).toMatchObject({restricted:true, working:false, workRanges:[],records:[]});
+    expect(src.schedule).toHaveBeenCalledTimes(5);
+  });
   test('week with an unknown staffId is 404', async () => {
     await expect(service.week(3, '2030-04-03', 99)).rejects.toMatchObject({ status: 404 });
   });

@@ -36,10 +36,12 @@ function monthDays(month, recordRows, staffRows) {
     return { date, records, workingStaff, density: row && row.total > 0 ? density(records, workingStaff) : null };
   });
 }
-const RECORDS_SQL = `SELECT to_char(visit_date,'YYYY-MM-DD') AS date, count(*)::int AS n FROM records
+const recordsSql = scoped => `SELECT to_char(visit_date,'YYYY-MM-DD') AS date, count(*)::int AS n FROM records
   WHERE salon_id=$1 AND visit_date BETWEEN $2::date AND $3::date AND status<>'deleted'
     AND COALESCE(raw_payload->>'deleted','false') NOT IN ('true','1')
+    ${scoped ? "AND COALESCE(NULLIF(raw_payload->>'staff_id',''),raw_payload->'staff'->>'id') = ANY($4::text[])" : ''}
   GROUP BY 1`;
+const RECORDS_SQL = recordsSql(false);
 const STAFF_SQL = `SELECT to_char(date,'YYYY-MM-DD') AS date, count(*) FILTER (WHERE is_working)::int AS n, count(*)::int AS total FROM journal_staff_schedule
   WHERE salon_id=$1 AND date BETWEEN $2::date AND $3::date
   GROUP BY 1`;
@@ -54,16 +56,24 @@ function staffTotals(days) {
   }
   return [...byDate.values()];
 }
-async function month(salonId, monthKey) {
+async function month(salonId, monthKey, scope, showStats = true) {
   const r = monthRange(monthKey);
+  const neutral = ({ date }) => ({ date, density: null });
+  if (!showStats || (scope && !scope.date(r.to))) {
+    return { month: monthKey, days: monthDays(monthKey, [], []).map(neutral) };
+  }
+  const ids = scope?.ids;
+  const args = [salonId, scope?.earliest > r.from ? scope.earliest : r.from, r.to];
   const [records, staff, pending, staffRows] = await Promise.all([
-    db.any(RECORDS_SQL, [salonId, r.from, r.to]),
-    db.any(STAFF_SQL, [salonId, r.from, r.to]),
+    ids ? db.any(recordsSql(true), [...args, ids.map(String)]) : db.any(RECORDS_SQL, args),
+    ids ? [] : db.any(STAFF_SQL, args),
     sources.openOutbox(salonId),
-    db.any(STAFF_ROWS_SQL, [salonId, r.from, r.to]),
+    db.any(STAFF_ROWS_SQL, args),
   ]);
   const hasScheduleChanges = (pending || []).some(row => row.overlay?.kind === 'schedule');
-  const effectiveStaff = hasScheduleChanges ? staffTotals(scheduleOverlay.applyMany(staffRows, pending)) : staff;
-  return { month: monthKey, days: monthDays(monthKey, records, effectiveStaff) };
+  const effectiveStaff = ids || hasScheduleChanges
+    ? staffTotals(scheduleOverlay.applyMany(staffRows, pending).filter(s => !ids || scope.staff(s.staff_id))) : staff;
+  const days = monthDays(monthKey, records, effectiveStaff);
+  return { month: monthKey, days: days.map(d => scope && !scope.date(d.date) ? neutral(d) : d) };
 }
 module.exports = { monthRange, density, monthDays, month, staffTotals, RECORDS_SQL, STAFF_SQL, STAFF_ROWS_SQL, VISITS_PER_MASTER };

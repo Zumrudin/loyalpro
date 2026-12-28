@@ -5,6 +5,7 @@ const finance = require('./finance-access-policy');
 const { lockTenant } = require('./finance-cashboxes');
 const { listPermissionAccounts } = require('./finance-permission-accounts');
 
+const journal = require('./journal-access');
 const appointment = require('./appointment-access');
 const abonement = require('./abonement-access');
 const financeLabels = {
@@ -23,7 +24,7 @@ const financeLabels = {
   import: 'Импорт',
   kkm: 'Работа с ККМ',
 };
-const categoryLabels = { finance: financeLabels, appointment: appointment.labels, abonements: abonement.labels };
+const categoryLabels = { journal: journal.labels, finance: financeLabels, appointment: appointment.labels, abonements: abonement.labels };
 const labels = { ...financeLabels, ...appointment.labels, ...abonement.labels };
 const roles = { admin: 'Администратор', admin_cashier: 'Администратор-кассир', specialist: 'Специалист' };
 const categories = [
@@ -81,15 +82,18 @@ function checkKeys(object, keys) {
   )
     badPolicy();
 }
-function canonical(actions, accounts, historyDays) {
+function canonical(actions, accounts, historyDays, journalPolicy = journal.defaults()) {
   return {
+    journal: journalPolicy,
     actions: Object.keys(labels).filter((key) => actions.includes(key)),
     accounts: accounts === null ? null : [...accounts].sort((a, b) => a - b),
     historyDays,
   };
 }
-function normalizeDraft(value) {
-  checkKeys(value, ['actions', 'accounts', 'historyDays']);
+function normalizeDraft(value, fallback = journal.defaults()) {
+  checkKeys(value, ['actions', 'accounts', 'historyDays', 'journal']);
+  const access = Object.hasOwn(value, 'journal') ? journal.normalize(value.journal) : fallback;
+  if (!access) badPolicy();
   if (
     !Array.isArray(value.actions) ||
     value.actions.some((k) => typeof k !== 'string' || !Object.hasOwn(labels, k)) ||
@@ -105,7 +109,7 @@ function normalizeDraft(value) {
     ...value,
     actions: value.actions.filter(k => finance.ALL_ACTIONS.includes(k)),
   });
-  return canonical(value.actions, normalized.accounts, normalized.historyDays);
+  return canonical(value.actions, normalized.accounts, normalized.historyDays, access);
 }
 function effective(role, raw, assignment) {
   // Employee denial reports historyDays=0 in resolveAccess. Keep the editable
@@ -117,21 +121,22 @@ function effective(role, raw, assignment) {
   if (raw?.cashboxView ?? access.actions.includes('accounts')) actions.push('cashbox-view');
   return canonical([
     ...actions, ...appointment.selectedActions(role, assignment), ...abonement.selectedActions(role, assignment),
-  ], stored.accounts, stored.historyDays);
+  ], stored.accounts, stored.historyDays, journal.resolve(role, assignment?.journal_policy));
 }
 // Increment the built-in version whenever its effective action list changes.
 const systemTemplates = Object.entries(roles).map(([role, name]) => ({
   id: 'role-' + role,
   name,
-  version: 4,
+  version: 5,
   system: true,
   policy: effective(role, null),
 }));
 function template(row) {
-  return { id: String(row.id), name: row.name, version: row.version, system: false, policy: row.policy };
+  return { id: String(row.id), name: row.name, version: row.version, system: false,
+    policy: { journal: journal.defaults(), ...row.policy } };
 }
 async function catalog(salonId) {
-  const [users, rows, accounts] = await Promise.all([
+  const [users, rows, accounts, journalStaff] = await Promise.all([
     db.any(
       'SELECT id,name,role FROM users WHERE salon_id=$1 AND is_active AND role=ANY($2::text[]) ORDER BY name,id',
       [salonId, finance.GRANTABLE_ROLES],
@@ -141,15 +146,16 @@ async function catalog(salonId) {
       [salonId],
     ),
     listPermissionAccounts(db, salonId),
+    journal.listJournalStaff(salonId),
   ]);
-  return { categories, users, templates: [...systemTemplates, ...rows.map(template)], accounts };
+  return { categories, users, journalStaff, templates: [...systemTemplates, ...rows.map(template)], accounts };
 }
 async function readUser(client, salonId, userId) {
   const {
     rows: [row],
   } = await client.query(
     `SELECT u.id,u.name,u.role,p.policy,
-      ${appointment.projection},${abonement.projection},a.baseline,a.source,COALESCE(a.version,0) AS version
+      ${appointment.projection},${abonement.projection},a.journal_policy,a.baseline,a.source,COALESCE(a.version,0) AS version
     FROM users u LEFT JOIN finance_user_permissions p ON (p.salon_id,p.user_id)=(u.salon_id,u.id)
     LEFT JOIN staff_permission_assignments a ON (a.salon_id,a.user_id)=(u.salon_id,u.id)
     WHERE u.salon_id=$1 AND u.id=$2 AND u.role=ANY($3::text[]) AND u.is_active`,
@@ -163,7 +169,7 @@ async function readUser(client, salonId, userId) {
     allowedAbonementActions: abonement.grantable(row.role),
     version: row.version,
     policy: effective(row.role, row.policy, row),
-    baseline: row.baseline || effective(row.role, null),
+    baseline: row.baseline ? { journal: journal.defaults(row.role), ...row.baseline } : effective(row.role, null),
     source: row.source,
     raw: row.policy,
   };
@@ -230,8 +236,19 @@ async function staleAccounts(client, salonId, policy) {
   const allowed = new Set((await listPermissionAccounts(client, salonId)).map((row) => Number(row.id)));
   return policy.accounts.filter((account) => !allowed.has(account));
 }
+async function checkJournalScope(client, salonId, { staffIds, positions }) {
+  if (!staffIds?.length && !positions?.length) return;
+  const staff = await journal.listJournalStaff(salonId, client);
+  const ids = new Set(staff.map(s => s.id));
+  const titles = new Set(staff.map(s => s.position));
+  if (staffIds?.some(id => !ids.has(id)) || positions?.some(title => !titles.has(title)))
+    fail(400, 'Выберите действующих сотрудников и должности салона.');
+}
 function changed(before, after) {
   return [
+    ...Object.keys(journal.labels)
+      .filter(k => JSON.stringify(before.journal?.[k]) !== JSON.stringify(after.journal[k]))
+      .map(k => 'journal.' + k),
     ...Object.keys(labels).filter((k) => before.actions.includes(k) !== after.actions.includes(k)),
     ...['accounts', 'historyDays']
       .filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]))
@@ -245,7 +262,7 @@ async function audit(client, salonId, actorId, type, subjectId, event, version, 
     [salonId, actorId, type, subjectId, event, version, keys],
   );
 }
-async function persist(client, salonId, actorId, current, next, raw, event) {
+async function persist(client, salonId, actorId, current, next, raw, event, saveJournal = false) {
   const userId = current.user.id;
   if (raw) {
     await client.query(
@@ -256,14 +273,16 @@ async function persist(client, salonId, actorId, current, next, raw, event) {
   }
   const version = current.version + 1;
   await client.query(
-    `INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline,source,appointment_actions,abonement_actions)
-    VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::text[],$7::text[]) ON CONFLICT(salon_id,user_id) DO UPDATE
+    `INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline,source,appointment_actions,abonement_actions,journal_policy)
+    VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::text[],$7::text[],$8::jsonb) ON CONFLICT(salon_id,user_id) DO UPDATE
     SET version=EXCLUDED.version,baseline=EXCLUDED.baseline,source=EXCLUDED.source,
+        journal_policy=COALESCE(EXCLUDED.journal_policy,staff_permission_assignments.journal_policy),
         appointment_actions=COALESCE(EXCLUDED.appointment_actions,staff_permission_assignments.appointment_actions),
         abonement_actions=COALESCE(EXCLUDED.abonement_actions,staff_permission_assignments.abonement_actions)`,
     [salonId, userId, version, JSON.stringify(next.baseline), next.source && JSON.stringify(next.source),
       event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(appointment.labels, k)) : null,
-      event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(abonement.labels, k)) : null],
+      event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(abonement.labels, k)) : null,
+      saveJournal ? JSON.stringify(next.policy.journal) : null],
   );
   const keys = changed(current.policy, next.policy);
   if (raw && hasLegacyOpening(current) !== raw.actions.includes('branch-opening'))
@@ -290,7 +309,7 @@ async function assignment(salonId, actorId, userId, body, save) {
       excluded = [],
     } = body.source ? await readSource(client, salonId, body.source) : current;
     const policy =
-      body.policy === undefined ? (body.source ? baseline : current.policy) : normalizeDraft(body.policy);
+      body.policy === undefined ? (body.source ? baseline : current.policy) : normalizeDraft(body.policy, current.policy.journal);
     const restricted = policy.actions.filter(k =>
       (Object.hasOwn(appointment.labels, k) && !current.allowedAppointmentActions.includes(k)) ||
       (Object.hasOwn(abonement.labels, k) && !current.allowedAbonementActions.includes(k)));
@@ -303,6 +322,9 @@ async function assignment(salonId, actorId, userId, body, save) {
     const next = { ...publicState(current), source, baseline, policy, excluded, staleAccounts: stale };
     if (!save) return next;
     if (stale.length) fail(400, 'Выберите действующие кассы салона.');
+    // A legacy editor submitting its own draft does not know about the journal.
+    const saveJournal = body.policy === undefined ? !!body.source : Object.hasOwn(body.policy, 'journal');
+    if (saveJournal) await checkJournalScope(client, salonId, policy.journal);
     // Freeze all selected keys, including a role default that currently matches.
     const raw = {
       actions: policy.actions.filter(k => finance.ALL_ACTIONS.includes(k)),
@@ -311,7 +333,7 @@ async function assignment(salonId, actorId, userId, body, save) {
       cashboxView: policy.actions.includes('cashbox-view'),
     };
     if (policy.actions.some(k => Object.hasOwn(financeLabels, k)) && hasLegacyOpening(current)) raw.actions.push('branch-opening');
-    next.version = await persist(client, salonId, actorId, current, next, raw, 'save');
+    next.version = await persist(client, salonId, actorId, current, next, raw, 'save', saveJournal);
     return next;
   });
 }
@@ -331,6 +353,7 @@ async function saveLegacyFinance({ salonId, actorId, userId, policy, expectedVer
       (hasAccounts === hadAccounts ? current.policy.actions.includes('cashbox-view') : hasAccounts);
     const raw = { actions, accounts, historyDays, cashboxView };
     const next = { ...current, policy: effective(current.user.role, raw, {
+      journal_policy: current.policy.journal,
       appointment_actions: current.policy.actions,
       abonement_actions: current.policy.actions,
     }) };
@@ -377,6 +400,9 @@ async function writeTemplate(salonId, actorId, templateId, body, remove = false)
     }
     if ((await staleAccounts(client, salonId, policy)).length)
       fail(400, 'Выберите действующие кассы салона.');
+    if (previous?.policy.journal && !Object.hasOwn(body.policy, 'journal'))
+      policy.journal = previous.policy.journal;
+    await checkJournalScope(client, salonId, policy.journal);
     const result = templateKey
       ? await client.query(
           `UPDATE staff_permission_templates SET name=$3,policy=$4::jsonb,version=version+1

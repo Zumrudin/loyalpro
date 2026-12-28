@@ -90,10 +90,14 @@ function summarizeRecords(records, date) {
 
 const money = value => fromCents(toCents(value));
 
-async function load(salonId, date) {
+async function load(salonId, date, scope) {
   const day = m.dateKey(date);
   const row = await db.oneOrNone(SUMMARY_SQL, [salonId, day]) || {};
   const records = overlay.applyOverlay(Array.isArray(row.records) ? row.records : [], Array.isArray(row.outbox) ? row.outbox : []);
+  if (scope) {
+    const visible = records.filter(r => scope.staff(r.staff_id || r.staff?.id));
+    return { date: day, scoped: true, ...summarizeRecords(visible, day) };
+  }
   const recordSummary = summarizeRecords(records, day);
   return {
     date: day,

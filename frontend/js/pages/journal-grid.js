@@ -227,7 +227,7 @@ function jrRender() {
   if (!staff.length) { grid.innerHTML = `<p class="jr-empty">${jrEl('jrWorkingOnly').checked ? 'На выбранную дату нет работающих специалистов. Снимите фильтр «Только работающие», чтобы увидеть остальных.' : 'Специалистов пока нет.'}</p>`; return; }
   const { start, end } = jrBounds(selectedRecords, staff.flatMap(s => s.workRanges || []));
   const now = Date.now();
-  const headings = staff.map(s => `<div class="jr-heading jr-staff-heading">${jrHeadingIdentity(s, journal.data.date)}<small class="jr-heading-schedule">${s.working ? (s.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : 'Выходной'} · ${records.filter(r => r.staffId === s.id).length} записей</small></div>`).join('');
+  const headings = staff.map(s => `<div class="jr-heading jr-staff-heading">${jrHeadingIdentity(s, journal.data.date)}<small class="jr-heading-schedule">${s.working ? (s.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : 'Выходной'}${jrShowStats() ? ' · ' + records.filter(r => r.staffId === s.id).length + ' записей' : ''}</small></div>`).join('');
   const columns = staff.map(s => jrColumnHtml(s, journal.data.date, records.filter(r => r.staffId === s.id), allRecords, start, end, now)).join('');
   grid.innerHTML = jrCalendarHtml({ start, end, columnCount: staff.length, headings, columns });
   jrBindGrid(grid);
@@ -243,8 +243,11 @@ function jrRenderWeek() {
   const { start, end } = jrBounds(w.days.flatMap(d => d.records), w.days.flatMap(d => d.workRanges || []));
   const now = Date.now();
   const column = d => ({ id: w.staff.id, name: w.staff.name, workRanges: d.workRanges || [] });
-  const headings = w.days.map((d, i) => `<div class="jr-heading jr-staff-heading${d.date === journal.data?.date ? ' is-selected' : ''}">${jrStaffMenuButton({ ...w.staff, working: d.working, scheduleSync: d.scheduleSync }, d.date, `${JR_WEEKDAYS[i]} ${d.date.slice(8, 10)}.${d.date.slice(5, 7)}`)}<small class="jr-heading-schedule">${d.working ? (d.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : 'Выходной'} · ${d.records.filter(match).length} записей</small></div>`).join('');
-  const columns = w.days.map(d => jrColumnHtml(column(d), d.date, d.records.filter(match), d.records, start, end, now)).join('');
+  const minimum = jrHistoryMin();
+  const headings = w.days.map((d, i) => d.date < minimum
+    ? `<div class="jr-heading jr-staff-heading">${JR_WEEKDAYS[i]} ${d.date.slice(8, 10)}.${d.date.slice(5, 7)}<small>Нет доступа</small></div>`
+    : `<div class="jr-heading jr-staff-heading${d.date === journal.data?.date ? ' is-selected' : ''}">${jrStaffMenuButton({ ...w.staff, working: d.working, scheduleSync: d.scheduleSync }, d.date, `${JR_WEEKDAYS[i]} ${d.date.slice(8, 10)}.${d.date.slice(5, 7)}`)}<small class="jr-heading-schedule">${d.working ? (d.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : 'Выходной'}${jrShowStats() ? ' · ' + d.records.filter(match).length + ' записей' : ''}</small></div>`).join('');
+  const columns = w.days.map(d => d.date < minimum ? '<div class="jr-column" aria-disabled="true"></div>' : jrColumnHtml(column(d), d.date, d.records.filter(match), d.records, start, end, now)).join('');
   grid.innerHTML = jrCalendarHtml({ start, end, columnCount: 7, headings, columns, corner: w.staff.name, week: true });
   jrBindGrid(grid);
 }
@@ -283,7 +286,9 @@ async function jrMonthPicker(month) {
   if (request !== journal.monthRequest) return;
   const title = new Date(month + '-01T12:00:00Z').toLocaleDateString('ru', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const selected = jrEl('jrDate').value;
-  box.innerHTML = `<div class="jr-month-head"><button type="button" class="btn btn-sec" data-month-shift="-1" aria-label="Предыдущий месяц">←</button><strong>${jrEscape(title)}</strong><button type="button" class="btn btn-sec" data-month-shift="1" aria-label="Следующий месяц">→</button><button type="button" class="btn btn-sec" data-month-close aria-label="Закрыть календарь">✕</button></div><div class="jr-month-grid">${JR_WEEKDAYS.map(d => `<span class="jr-month-wd">${d}</span>`).join('')}${jrMonthCells(month, data.days).map(c => c ? `<button type="button" class="jr-month-day${c.date === selected ? ' is-current' : ''}" data-month-date="${c.date}" title="Записей: ${c.records}"><span>${c.day}</span>${c.density == null ? '<i class="jr-density jr-density-none" aria-hidden="true"></i>' : `<i class="jr-density jr-density-${c.density}" aria-hidden="true">${'•'.repeat(c.density)}</i>`}</button>` : '<span></span>').join('')}</div>`;
+  const minimum = jrHistoryMin();
+  const stats = jrShowStats() && data.journalAccess?.showStats !== false;
+  box.innerHTML = `<div class="jr-month-head"><button type="button" class="btn btn-sec" data-month-shift="-1"${month <= minimum.slice(0,7) ? ' disabled' : ''} aria-label="Предыдущий месяц">←</button><strong>${jrEscape(title)}</strong><button type="button" class="btn btn-sec" data-month-shift="1" aria-label="Следующий месяц">→</button><button type="button" class="btn btn-sec" data-month-close aria-label="Закрыть календарь">✕</button></div><div class="jr-month-grid">${JR_WEEKDAYS.map(d => `<span class="jr-month-wd">${d}</span>`).join('')}${jrMonthCells(month, data.days).map(c => c ? `<button type="button" class="jr-month-day${c.date === selected ? ' is-current' : ''}" data-month-date="${c.date}" ${c.date < minimum ? 'disabled' : stats ? `title="Записей: ${c.records}"` : ''}><span>${c.day}</span>${!stats || c.date < minimum ? '' : c.density == null ? '<i class="jr-density jr-density-none" aria-hidden="true"></i>' : `<i class="jr-density jr-density-${c.density}" aria-hidden="true">${'•'.repeat(c.density)}</i>`}</button>` : '<span></span>').join('')}</div>`;
   box.querySelectorAll('[data-month-date]').forEach(b => { b.onclick = () => { jrEl('jrDate').value = b.dataset.monthDate; box.hidden = true; journal.monthOpen = false; loadJournal(); }; });
   box.querySelectorAll('[data-month-shift]').forEach(b => { b.onclick = () => jrMonthPicker(jrMonthAdd(month, Number(b.dataset.monthShift))); });
   box.querySelectorAll('[data-month-close]').forEach(b => { b.onclick = () => { box.hidden = true; journal.monthOpen = false; }; });
@@ -308,7 +313,7 @@ const jrSnap = minute => Math.round(minute / JR_DRAG_STEP) * JR_DRAG_STEP;
 // The card's rule (jrCanEdit, journal-card.js — loaded before any render), plus:
 // a «continuation» block is only a picture of the visit, never dragged itself.
 function jrDragAllowed(r) {
-  return !!r && !r.continued && jrCanEdit(r) && /^\d\d:\d\d$/.test(r.time || '');
+  return !!r && !r.continued && jrCanMove(r) && (jrRole() === 'specialist' ? jrMovableStatus(r) : jrCanEdit(r)) && /^\d\d:\d\d$/.test(r.time || '');
 }
 // Resizing is a narrower operation than moving: records that are paid, arrived,
 // or marked no-show may only be shortened.  The server still re-checks the
@@ -459,7 +464,7 @@ async function jrDragEnd(ev) {
 }
 // Same session endpoint as the forms; saved locally, sent by «Отправить в YClients».
 async function jrDragSave(body) {
-  if (!jrCanEditJournal()) return false;
+  if (body.move ? !jrCanMove() : !jrCanEditJournal()) return false;
   try {
     await jrApi('sessions', body);
     notify('Сохранено в журнале.');

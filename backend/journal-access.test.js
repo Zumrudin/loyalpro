@@ -1,4 +1,8 @@
 'use strict';
+jest.mock('./services/journal-access', () => ({
+  ...jest.requireActual('./services/journal-access'), getJournalAccess: jest.fn(), listJournalStaff: jest.fn(),
+}));
+const journalPolicy = require('./services/journal-access');
 jest.mock('./services/abonement-access',()=>({getAbonementAccess:async()=>({})}));
 jest.mock('./services/appointment-access', () => ({
   ...jest.requireActual('./services/appointment-access'), getAppointmentAccess: jest.fn(),
@@ -43,6 +47,10 @@ const dto = () => ({
   }], history: [{ before: { phone: '70000000001' }, after: { comment: 'Телефон 70000000001' } }],
 });
 beforeEach(() => { jest.clearAllMocks();
+  // Existing role tests assume calendar access has already been granted.
+  journalPolicy.getJournalAccess.mockImplementation(async ({role}) => ({
+    ...journalPolicy.defaults('admin'), editSchedule: ['admin','owner'].includes(role), moveRecord: role !== 'specialist',
+  }));
   appointment.getAppointmentAccess.mockImplementation(async ({ role }) =>
     Object.fromEntries(Object.keys(appointment.labels).map(k => [k, appointment.roleActions(role).includes(k)])));
 });
@@ -191,4 +199,92 @@ test('phone masking preserves only payment option revisions and still masks text
   expect(data.options.appliedAbonements[0].version).toBe(version);
   expect(data.abonements[0].title).not.toBe(version);
   expect(data.version).not.toBe(version);
+});
+
+describe('journal policy at the API boundary', () => {
+  const full = journalPolicy.defaults('admin');
+  const role = 'admin';
+  const date = '2030-04-01';
+  const restricted = overrides => {
+    journalPolicy.getJournalAccess.mockResolvedValue({ ...full, ...overrides });
+    journalPolicy.listJournalStaff.mockResolvedValue([{id:1, position:'A'}, {id:2, position:'B'}]);
+  };
+  test.each(['specialist','admin_cashier'])('no implicit calendar for %s', async role => {
+    journalPolicy.getJournalAccess.mockResolvedValue(journalPolicy.defaults(role));
+    expect((await call('GET','/day',{role,query:{date,role:'admin'}})).status).toBe(403);
+    expect(service.day).not.toHaveBeenCalled();
+  });
+  test('intersects position and employee, filters records, service staff and hides global changes', async () => {
+    restricted({ positions:['A'], staffIds:[1,2], showPhones:false });
+    service.day.mockResolvedValue({staff:[{id:1},{id:2}],records:[{date,staffId:1,phone:'private'},{date,staffId:2}],
+      services:[{staffIds:[1,2],staffDetails:[{id:1},{id:2}]}],unsent:{packages:9}});
+    const res = await call('GET','/day',{role,query:{date,salonId:88}});
+    expect(journalPolicy.listJournalStaff).toHaveBeenCalledWith(3);
+    expect(res.body).toMatchObject({staff:[{id:1}],records:[{staffId:1}],services:[{staffIds:[1],staffDetails:[{id:1}]}],
+      unsent:null,capabilities:{canViewPhones:false},appointmentAccess:{viewPhone:false}});
+    expect(res.body.records[0]).not.toHaveProperty('phone');
+    expect((await call('GET','/week',{role,query:{date,staffId:2}})).status).toBe(403);
+    restricted({positions:['B'],staffIds:[1]});
+    expect((await call('GET','/day',{role,query:{date}})).status).toBe(403);
+  });
+  test.each(['/records/-9','/records/9/history','/payments/9','/slots'])('checks actual record on %s', async path => {
+    restricted({staffIds:[1]});
+    service.detail.mockResolvedValue({date,staffId:2});
+    const result = await call('GET',path,{role,query:{date,recordId:9,staffId:1}});
+    expect(result.status).toBe(403);
+    expect(service.slots).not.toHaveBeenCalled();
+  });
+  test('move checks both ends, specialist cannot attach other changes', async () => {
+    restricted({staffIds:[1]});
+    const body = {recordId:9,move:{staffId:1,date,time:'11:00'}};
+    service.detail.mockResolvedValue({date,staffId:2});
+    expect((await call('POST','/sessions',{body})).status).toBe(403);
+    service.detail.mockResolvedValue({date,staffId:1});
+    expect((await call('POST','/sessions/validate',{body:{...body,move:{...body.move,staffId:2}}})).status).toBe(403);
+    expect((await call('POST','/sessions',{body:{...body,status:'confirm'}})).status).toBe(403);
+    expect(sessions.enqueue).not.toHaveBeenCalled();
+    sessions.enqueue.mockResolvedValue({ok:true});
+    expect((await call('POST','/sessions',{body})).status).toBe(200);
+    restricted({moveRecord:false});
+    expect((await call('POST','/sessions',{role,body})).status).toBe(403);
+    expect(sessions.enqueue).toHaveBeenCalledTimes(1);
+  });
+  test('Moscow midnight and a visit continuing from the previous day', async () => {
+    const {resolve} = require('./services/journal/scope');
+    const scope = await resolve(3,{...full,historyDays:0},Date.parse('2030-03-31T21:00:00Z'));
+    expect(scope.date('2030-03-31')).toBe(false);
+    expect(scope.date(date)).toBe(true);
+    expect(scope.visible({date,continued:true})).toBe(false);
+    restricted({historyDays:0});
+    expect((await call('GET','/day',{role,query:{date:'2000-01-01'}})).status).toBe(403);
+    expect(service.day).not.toHaveBeenCalled();
+  });
+  test.each([['GET','/day-summary'],['GET','/waitlist'],['POST','/waitlist'],['POST','/waitlist/close'],
+    ['POST','/staff-schedule'],['POST','/dispatch'],['POST','/sessions/9/retry'],['GET','/clients/search']])(
+    'denies disabled rights on %s %s',async (method,path) => {
+      restricted({showStats:false,showWaitlist:false,editSchedule:false,showPhones:false});
+      expect((await call(method,path,{role,query:{date}})).status).toBe(403);
+    });
+  test('waitlist view does not confer modification rights or phone access', async () => {
+    restricted({showPhones:false});
+    const list = jest.spyOn(require('./services/journal/waitlist'),'list').mockResolvedValue({entries:[{id:1,phone:'private'}]});
+    const res = await call('GET','/waitlist',{query:{date}});
+    expect(res.body).toMatchObject({canAdd:false,canClose:false,entries:[{id:1}]});
+    expect(res.body.entries[0]).not.toHaveProperty('phone');
+    expect((await call('POST','/waitlist/close')).status).toBe(403);
+    expect((await call('POST','/waitlist',{role})).status).toBe(403);
+    list.mockRestore();
+  });
+});
+
+test('explicit schedule grant only opens the permitted staff and date, not dispatch', async () => {
+  const schedule = require('./services/journal/staff-schedule');
+  journalPolicy.getJournalAccess.mockResolvedValue({...journalPolicy.defaults('admin'),staffIds:[1]});
+  journalPolicy.listJournalStaff.mockResolvedValue([{id:1}]);
+  schedule.enqueue.mockResolvedValue({ok:true});
+  const body = {date:'2030-04-01',staffId:1};
+  expect((await call('POST','/staff-schedule',{body})).status).toBe(200);
+  expect((await call('POST','/staff-schedule',{body:{...body,staffId:2}})).status).toBe(403);
+  expect(schedule.enqueue).toHaveBeenCalledTimes(1);
+  expect((await call('POST','/dispatch')).status).toBe(403);
 });

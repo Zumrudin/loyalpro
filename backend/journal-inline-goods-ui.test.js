@@ -37,6 +37,7 @@ function harness() {
     journal: { modalRequest: 1 },
     jrEl: (id) => nodes[id] || null,
     jrCanChange: () => true,
+    abonementAllows: () => false,
     jrWithBusy: async (_message, action) => action(),
     stockMoney: (value) => `${value} ₽`,
     stockEsc: String,

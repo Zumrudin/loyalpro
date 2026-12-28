@@ -121,3 +121,78 @@ test('specialist grants expose only service lines, phone and prescription for a 
   await expect(h.context.jrApi('sessions', { ...body, edit: { lines: [], attendance: 1 } })).rejects.toMatchObject({ status: 403 });
   expect(h.context.fetch).toHaveBeenCalledTimes(1);
 });
+
+const journalRights = { positions: null, staffIds: null, historyDays: null, moveRecord: false,
+  editSchedule: false, showPhones: false, showStats: false, showWaitlist: false };
+function withJournal(role, changes = {}) {
+  // The formatter normally comes from the payment script.
+  const h = harness(role);
+  h.context.jrRub = amount => String(amount);
+  h.run('journal.data = ' + JSON.stringify({ staff: [], journalAccess: { ...journalRights, ...changes } }));
+  h.context.jrApplyPermissions();
+  return h;
+}
+
+test('journal permission revocation hides actions and masks phones independently of appointment editing', async () => {
+  const h = withJournal('admin');
+  const html = h.context.jrAppointmentCard(record);
+  expect(html).not.toContain('id="jrMove"');
+  expect(html).toContain('id="jrCancel"');
+  expect(html).not.toContain('tel:');
+  expect(h.context.jrDragAllowed(record)).toBe(false);
+  expect(h.context.jrForm(record)).toBe(false);
+  for (const id of ['jrWaitlist', 'jrScheduleAdd', 'jrScheduleChanges', 'jrDispatch', 'jrSummaryBtn']) {
+    expect(h.get(id).hidden).toBe(true);
+    expect(h.get(id).disabled).toBe(true);
+  }
+  await h.context.jrSummaryLoad(record.date);
+  expect(h.context.fetch).not.toHaveBeenCalled();
+});
+
+test('specialist can move or set a shift only with a grant, without global dispatch or editing adjacent fields', async () => {
+  const h = withJournal('specialist', { moveRecord: true, editSchedule: true, staffIds: [1], showWaitlist: true });
+  const html = h.context.jrAppointmentCard(record);
+  expect(html).toContain('id="jrMove"');
+  expect(html).not.toContain('id="jrCancel"');
+  expect(h.context.jrDragAllowed(record)).toBe(true);
+  expect(h.context.jrDragAllowed({ ...record, paid: true })).toBe(false);
+  expect(h.context.jrResizeAllowed(record)).toBe(false);
+  expect(h.get('jrScheduleAdd').hidden).toBe(false);
+  expect(h.get('jrScheduleChanges').hidden).toBe(true);
+  expect(h.get('jrWaitlist').hidden).toBe(false);
+  const move = {sessionId: 'synthetic', recordId: 1, move: {date: record.date, time: '10:00', staffId: 1}};
+  await h.context.jrApi('slots?recordId=1');
+  await h.context.jrApi('staff-schedule', {});
+  await h.context.jrApi('sessions', move);
+  await h.context.jrApi('waitlist');
+  h.run("journal.view = 'week'; jrApplyPermissions()");
+  expect(h.get('jrWaitlist').hidden).toBe(true);
+  for (const [url, body] of [['waitlist'], ['dispatch', {}], ['staff-schedule/changes'], ['sessions', {...move, edit: {}}], ['slots?serviceIds=1']]) {
+    await expect(h.context.jrApi(url, body)).rejects.toMatchObject({status:403});
+  }
+  expect(h.context.fetch).toHaveBeenCalledTimes(4);
+});
+
+test('scope limits history in Moscow, schedule dispatch and daily totals', () => {
+  const h = withJournal('admin', { editSchedule: true, showStats: true, historyDays: 1 });
+  expect(h.context.jrCanDispatchSchedule()).toBe(false);
+  expect(h.context.jrCanManageSchedule()).toBe(true);
+  const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2030-04-02T21:00:00Z'));
+  try { expect(h.context.jrHistoryMin()).toBe('2030-04-02'); } finally { now.mockRestore(); }
+  h.context.jrSummaryRender({scoped: true, clientCount: 1, date: record.date, completedAmount: 20, bookedAmount: 100});
+  expect(h.get('jrSummaryPopup').innerHTML).toContain('Записей на сумму');
+  expect(h.get('jrSummaryPopup').innerHTML).not.toMatch(/кассу|Всего за день|абонементов/);
+});
+
+test('a failed silent refresh with forbidden access clears the visible journal and pending summary', async () => {
+  const h = withJournal('admin', {showStats:true});
+  h.get('jrGrid').innerHTML = 'stale';
+  h.get('jrSummaryPopup').innerHTML = 'stale';
+  h.context.fetch.mockResolvedValue({ok:false, status:403, json:async () => ({error:'Нет доступа'})});
+  await h.context.loadJournal({silent:true});
+  expect(h.get('jrGrid').innerHTML).toBe('');
+  expect(h.get('jrSummaryPopup').innerHTML).toBe('');
+  expect(h.get('jrState').textContent).toBe('Нет доступа');
+  expect(h.context.jrCanEditJournal()).toBe(false);
+  expect(h.run('journal.data')).toBeNull();
+});

@@ -95,3 +95,12 @@ test('invalid date is rejected before any database read', async () => {
   await expect(summary.load(7, '2030-02-30')).rejects.toMatchObject({ status: 400 });
   expect(db.oneOrNone).not.toHaveBeenCalled();
 });
+
+test('employee scope excludes other staff and salon-wide cash totals', async () => {
+  db.oneOrNone.mockResolvedValueOnce({ total: 99, records: [1,2].map(id => ({
+    id, staff_id:id, datetime:'2030-04-01T10:00:00+03:00', attendance:1, client:{id}, services:[{cost:id}],
+  })) });
+  expect(await summary.load(3,'2030-04-01',{staff:id=>id===1})).toEqual({
+    date:'2030-04-01',scoped:true,clientCount:1,completedAmount:1,bookedAmount:1,
+  });
+});

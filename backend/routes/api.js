@@ -1,6 +1,10 @@
 const router = require('express').Router();
 const { pool, db, botDb } = require('../db');
 const { auth } = require('../middleware/auth');
+const { getJournalAccess } = require('../services/journal-access');
+const { getAppointmentAccess } = require('../services/appointment-access');
+const journalScope = require('../services/journal/scope');
+const { redactPhones } = require('../services/journal/access');
 const finOps = require('../services/finance-ops');
 const bonusLedger = require('../services/bonus-ledger');
 const { buildClientsQuery } = require('../clients-query');
@@ -23,6 +27,18 @@ router.get('/records', auth, async (req, res) => {
     const offset   = (pageNum - 1) * pageSize;
 
     let where = ['r.salon_id=$1'], params = [req.user.salonId], i = 2;
+    const policy = await getJournalAccess(req.user);
+    const scope = await journalScope.resolve(req.user.salonId, policy);
+    const phones = policy.showPhones && (await getAppointmentAccess(req.user)).viewPhone;
+    if (phone && !phones) journalScope.deny();
+    if (scope.ids) {
+      where.push(`COALESCE(NULLIF(r.raw_payload->>'staff_id',''),r.raw_payload->'staff'->>'id') = ANY($${i++}::text[])`);
+      params.push(scope.ids.map(String));
+    }
+    if (scope.earliest) {
+      where.push(`COALESCE((r.visit_datetime AT TIME ZONE 'Europe/Moscow')::date, r.visit_date::date) >= $${i++}::date`);
+      params.push(scope.earliest);
+    }
     if (dateFrom) { where.push(`COALESCE((r.visit_datetime AT TIME ZONE 'Europe/Moscow')::date, r.visit_date::date) >= $${i}::date`); params.push(dateFrom); i++; }
     if (dateTo)   { where.push(`COALESCE((r.visit_datetime AT TIME ZONE 'Europe/Moscow')::date, r.visit_date::date) <= $${i}::date`); params.push(dateTo); i++; }
     if (phone)      { where.push(`c.phone ILIKE $${i}`); params.push('%' + phone.replace(/\D/g,'').slice(-10) + '%'); i++; }
@@ -50,7 +66,7 @@ router.get('/records', auth, async (req, res) => {
       } else { where.push(`r.status=$${i}`); params.push(status); i++; }
     }
     const w = where.join(' AND ');
-    const total = (await db.one(`SELECT COUNT(*) FROM records r LEFT JOIN clients c ON c.id=r.client_id WHERE ${w}`, params)).count;
+    const total = (await db.one(`SELECT COUNT(*) FROM records r LEFT JOIN clients c ON c.salon_id=r.salon_id AND c.id=r.client_id WHERE ${w}`, params)).count;
     // db.any() instead of db.many() — empty result set is valid (no records in range)
     const records = await db.any(
       `SELECT r.*,
@@ -79,7 +95,7 @@ router.get('/records', auth, async (req, res) => {
               END, r.status) as yclients_status,
               CASE WHEN (r.raw_payload->>'paid_full')::int = 1 THEN true ELSE false END as is_paid_full,
               to_char(CASE WHEN r.visit_datetime IS NOT NULL THEN (r.visit_datetime AT TIME ZONE 'Europe/Moscow')::date ELSE r.visit_date END,'YYYY-MM-DD') as visit_date_msk
-       FROM records r LEFT JOIN clients c ON c.id=r.client_id
+       FROM records r LEFT JOIN clients c ON c.salon_id=r.salon_id AND c.id=r.client_id
        WHERE ${w} ORDER BY r.visit_datetime DESC NULLS LAST, r.visit_date DESC, r.id DESC
        LIMIT $${i} OFFSET $${i+1}`,
       [...params, pageSize, offset]
@@ -91,8 +107,11 @@ router.get('/records', auth, async (req, res) => {
       bonus_redeemed: parseFloat(r.real_bonus_redeemed||0) > 0 ? parseFloat(r.real_bonus_redeemed) : parseFloat(r.discount_from_payload||0),
       status: r.yclients_status || r.status,
     }));
-    res.json({ records: enriched, total: parseInt(total), page: pageNum, limit: pageSize, totalPages: Math.ceil(parseInt(total)/pageSize) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    res.json({ showStats: policy.showStats, records: phones ? enriched : redactPhones(enriched), total: parseInt(total), page: pageNum, limit: pageSize, totalPages: Math.ceil(parseInt(total)/pageSize) });
+  } catch (e) {
+    if (e.code === 'journal_forbidden') return res.status(403).json({ error: 'Нет доступа к записям.' });
+    res.status(500).json({ error: 'Не удалось загрузить записи.' });
+  }
 });
 
 // ── Analytics ────────────────────────────────────────────────
