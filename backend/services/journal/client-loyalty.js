@@ -5,12 +5,13 @@
 // Каждая часть читается отдельно: сбой одной (null + текст в errors) не прячет
 // остальные. Отдаются ВСЕ элементы с флагом active, фильтр «только активные» — на фронте.
 const { db } = require('../../db');
-const { ycGet, ycGetClientCardsStrict, ycGetClientAbonements, ycSearchClientIdByPhone } = require('../yclients');
+const { ycGet, ycGetClientCardsStrict, ycSearchClientIdByPhone } = require('../yclients');
+const passes = require('../abonements/journal');
 const clientSummary = require('./client-summary');
 const m = require('./model');
 
 const HISTORY_LIMIT = 200;
-// Статусы YClients, после которых абонемент/сертификат уже не используется.
+// Статусы YClients, после которых сертификат уже не используется.
 const INACTIVE_SLUG = /expired|used|finish|closed|block|cancel|deactiv|archiv/i;
 
 const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
@@ -38,36 +39,6 @@ function cardView(c, linkedCardId) {
     linked: linkedCardId != null && num(c?.id) === Number(linkedCardId),
     active: true,
     history: null,
-  };
-}
-
-function abonementView(a, todayKey) {
-  const links = Array.isArray(a?.balance_container?.links) ? a.balance_container.links : [];
-  const unlimited = !!a?.is_united_balance_unlimited;
-  const balance = unlimited ? 'безлимит'
-    : a?.is_united_balance ? num(a.united_balance_services_count) ?? 0
-    : links.reduce((s, l) => s + (num(l?.count) || 0), 0);
-  const expires = day(a?.expiration_date);
-  const slug = String(a?.status?.slug || '');
-  const services = links.map(l => l?.service
-    ? { category: '', service: String(l.service.title || ''), count: l.is_unlimited ? 'безлимит' : num(l.count) }
-    : { category: String(l?.category?.title || ''), service: 'Все услуги', count: l?.is_unlimited ? 'безлимит' : num(l?.count) });
-  return {
-    kind: 'abonement',
-    id: num(a?.id),
-    number: a?.number != null ? String(a.number) : null,
-    title: String(a?.type?.title || a?.balance_string || 'Абонемент'),
-    status: a?.status ? String(a.status.extended_title || a.status.title || '') : null,
-    created: day(a?.created_date),
-    activated: day(a?.activated_date),
-    expires,
-    expirationType: a?.type?.expiration_type_title ? String(a.type.expiration_type_title) : null,
-    balance,
-    united: !!a?.is_united_balance,
-    frozen: !!a?.is_frozen,
-    cost: num(a?.type?.cost),
-    services,
-    active: (balance === 'безлимит' || balance > 0) && !pastDay(expires, todayKey) && !INACTIVE_SLUG.test(slug),
   };
 }
 
@@ -107,7 +78,7 @@ function historyFor(card, rows, linkedCardId) {
 }
 
 async function load(salonId, query = {}, deps = {}) {
-  const yc = { ycGet, ycGetClientCardsStrict, ycGetClientAbonements, ycSearchClientIdByPhone, ...deps };
+  const yc = { ycGet, ycGetClientCardsStrict, ycSearchClientIdByPhone, ...deps };
   const { salon, client, yc: resolvedYcId, ph } = await clientSummary.resolveClient(salonId, query);
   const requestedYcId = query.ycClientId != null && query.ycClientId !== '' ? Number(query.ycClientId) : null;
   // The cards endpoint has no company id in its path. Never send it a client id
@@ -139,27 +110,22 @@ async function load(salonId, query = {}, deps = {}) {
     } catch (_) { cards = null; errors.cards = 'Не удалось получить карты лояльности.'; }
   } else errors.cards = 'Салон не подключён к YClients.';
 
-  let abonements = null;
   let certificates = null;
   if (live && ph) {
-    const [ab, cert] = await Promise.allSettled([
-      yc.ycGetClientAbonements(salon, ph),
-      yc.ycGet(salon, '/loyalty/certificates/', { company_id: salon.yclients_company_id, phone: ph }),
-    ]);
-    if (ab.status === 'fulfilled') abonements = (Array.isArray(ab.value) ? ab.value : []).map(a => abonementView(a, todayKey));
-    else errors.abonements = 'Не удалось получить абонементы.';
-    if (cert.status === 'fulfilled') certificates = (Array.isArray(cert.value) ? cert.value : []).map(c => certificateView(c, todayKey));
-    else errors.certificates = 'Не удалось получить сертификаты.';
+    try {
+      const list = await yc.ycGet(salon, '/loyalty/certificates/', { company_id: salon.yclients_company_id, phone: ph });
+      certificates = (Array.isArray(list) ? list : []).map(c => certificateView(c, todayKey));
+    } catch { errors.certificates = 'Не удалось получить сертификаты.'; }
   } else {
-    errors.abonements = errors.certificates = live ? 'Телефон клиента неизвестен.' : 'Салон не подключён к YClients.';
+    errors.certificates = live ? 'Телефон клиента неизвестен.' : 'Салон не подключён к YClients.';
   }
 
+  let abonements = [];
   if (client && deps.localPasses) {
     try {
-      const rows = await db.any(`SELECT id,number,external_id,state FROM abonement_passes
-        WHERE salon_id=$1 AND client_id=$2 ORDER BY id DESC`, [salonId, client.id]);
-      if (rows.length) abonements = require('../abonements/journal').combine(rows,abonements,todayKey);
+      abonements = await passes.forClient(salonId, client.id, todayKey);
     } catch {
+      abonements = null;
       errors.abonements = 'Не удалось загрузить локальные абонементы.';
     }
   }
@@ -167,4 +133,4 @@ async function load(salonId, query = {}, deps = {}) {
   return { clientId: client?.id ?? null, name: client?.name || null, phone: ph, cards, abonements, certificates, errors };
 }
 
-module.exports = { load, cardView, abonementView, certificateView, historyFor, HISTORY_SQL, LINKED_CARD_SQL };
+module.exports = { load, cardView, certificateView, historyFor, HISTORY_SQL, LINKED_CARD_SQL };

@@ -92,13 +92,14 @@ router.get('/records/:id/history', handle(req => history.load(req.user.salonId, 
 router.post('/clients/phone-match', handle(req => require('../services/journal/booking-client').lookup(req.user.salonId, req.body?.phone)));
 router.get('/clients/previous', handle(req => clientSummary.previous(req.user.salonId)));
 router.get('/clients/search', handle(req => clientSummary.search(req.user.salonId, req.query.search)));
-router.get('/clients/summary', handle(req => clientSummary.summary(req.user.salonId, req.query)));
+const passAccess = req => ({ localPasses: ['owner','admin'].includes(req.user.role) });
+router.get('/clients/summary', handle(req => clientSummary.summary(req.user.salonId, req.query, passAccess(req))));
 const cardComments = require('../services/journal/card-comments');
 router.get('/clients/:id/comments', handle(req => cardComments.list(req.user.salonId, m.positiveId(req.params.id))));
 router.post('/clients/:id/comments', handle(req => cardComments.add(req.user.salonId, m.positiveId(req.params.id),
   req.user.userId || req.user.id, req.body)));
 router.get('/clients/visits', handle(req => visitHistory.load(req.user.salonId, req.query)));
-router.get('/clients/loyalty', handle(req => clientLoyalty.load(req.user.salonId, req.query, { localPasses: ['owner','admin'].includes(req.user.role) })));
+router.get('/clients/loyalty', handle(req => clientLoyalty.load(req.user.salonId, req.query, passAccess(req))));
 router.get('/slots', handle(req => {
   const draft = { date: m.dateKey(req.query.date), staffId: m.positiveId(req.query.staffId) };
   if (req.query.recordId) draft.recordId = m.nonZeroId(req.query.recordId);

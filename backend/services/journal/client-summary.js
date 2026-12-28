@@ -4,6 +4,7 @@ const { buildClientsQuery } = require('../../clients-query');
 const { db } = require('../../db');
 const bonusLedger = require('../bonus-ledger');
 const m = require('./model');
+const passes = require('../abonements/journal');
 function canonPhone(v) {
   let d = String(v ?? '').replace(/\D/g, '');
   if (d.length === 11 && d[0] === '8') d = '7' + d.slice(1);
@@ -11,21 +12,7 @@ function canonPhone(v) {
   return /^\d{10,15}$/.test(d) ? d : null;
 }
 const countOf = v => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
-// Same filter as the agent tool get-client-abonements: no expired, no used-up;
-// frozen ones stay and are marked.
-function abonementsView(list, nowMs = Date.now()) {
-  return (Array.isArray(list) ? list : []).map(a => {
-    const links = Array.isArray(a?.balance_container?.links) ? a.balance_container.links : [];
-    const unlimited = !!a?.is_united_balance_unlimited;
-    const balance = unlimited ? 'безлимит'
-      : a?.is_united_balance ? Number(a.united_balance_services_count) || 0
-      : links.reduce((s, l) => s + (Number(l.count) || 0), 0);
-    return { title: String(a?.type?.title || a?.balance_string || 'Абонемент'), balance, expires: a?.expiration_date || null,
-      status: (a?.status && (a.status.extended_title || a.status.title)) || null, frozen: !!a?.is_frozen };
-  }).filter(x => x.balance === 'безлимит' || x.balance > 0)
-    .filter(x => { const t = Date.parse(x.expires || ''); return !x.expires || !Number.isFinite(t) || t >= nowMs; });
-}
-const CLIENT_COLS = `id, name, phone, yclients_client_id, yclients_data->'abonements' AS abonements, bonus_balance, yclients_card_balance, loyalty_level, total_spent,
+const CLIENT_COLS = `id, name, phone, yclients_client_id, bonus_balance, yclients_card_balance, loyalty_level, total_spent,
   to_char(birthday, 'YYYY-MM-DD') AS birthday, NULLIF(btrim(yclients_data->>'comment'), '') AS note,
   NULLIF(btrim(yclients_data->'custom_fields'->>'nomer-dogovra'), '') AS contract_no,
   EXISTS (SELECT 1 FROM finance_operations o WHERE o.salon_id=clients.salon_id AND o.client_id=clients.id AND o.kind='bonus_opening') AS ledger_open`;
@@ -74,7 +61,7 @@ function lastArrivedDate(rows) {
   const at = v.raw_payload.datetime || (v.visit_datetime instanceof Date ? v.visit_datetime.toISOString() : v.visit_datetime);
   return m.moscowParts(at)?.date || null;
 }
-async function summary(salonId, query = {}) {
+async function summary(salonId, query = {}, { localPasses = false } = {}) {
   const { client, yc, ph } = await resolveClient(salonId, query);
   const rows = yc ? await db.any(VISITS_BY_ID_SQL, [salonId, yc])
     : ph ? await db.any(VISITS_BY_PHONE_SQL, [salonId, ph]) : [];
@@ -83,6 +70,13 @@ async function summary(salonId, query = {}) {
   if (visits.success === null || visits.fail === null) {
     const c = yc ? await db.oneOrNone(COUNTS_BY_ID_SQL, [salonId, yc]) : ph ? await db.oneOrNone(COUNTS_BY_PHONE_SQL, [salonId, ph]) : null;
     visits = { success: visits.success ?? (Number(c?.success) || 0), fail: visits.fail ?? (Number(c?.fail) || 0) };
+  }
+  let abonements = [];
+  if (client && localPasses) {
+    try {
+      abonements = (await passes.current(salonId, client.id)).map(({title,balance,expires,status,frozen}) =>
+        ({title,balance,expires:expires ?? null,status,frozen}));
+    } catch { abonements = null; }
   }
   const ledger = bonusLedger.isPrimary() && !!client?.ledger_open;
   const bonusBalance = !client ? null : ledger ? Number(client.bonus_balance) || 0
@@ -106,7 +100,7 @@ async function summary(salonId, query = {}) {
         services: (Array.isArray(p.services) ? p.services : []).map(s => String(s?.title || '')).filter(Boolean),
         attendance: Number(p.attendance) || 0 };
     }),
-    abonements: Array.isArray(client?.abonements) ? abonementsView(client.abonements) : null,
+    abonements,
     bonusesSource: ledger ? 'ledger' : 'card',
   };
 }
@@ -178,4 +172,4 @@ async function search(salonId, query = '') {
   return { clients };
 }
 
-module.exports = { previous, search, summary, resolveClient, canonPhone, abonementsView, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };
+module.exports = { previous, search, summary, resolveClient, canonPhone, CLIENT_SQL, CLIENT_SUFFIX_SQL, VISITS_BY_ID_SQL, VISITS_BY_PHONE_SQL, FRESH_CLIENT_SQL, COUNTS_BY_ID_SQL, COUNTS_BY_PHONE_SQL };

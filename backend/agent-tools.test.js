@@ -1008,103 +1008,41 @@ describe('get_bonus_balance', () => {
 describe('get_client_abonements', () => {
   const CTX = { clientPhone: '79200255591',
     nowMs: Date.parse('2026-07-24T12:00:00+03:00') };
-  const salonRow = { id: 1, yclients_company_id: '668791',
-    yclients_partner_token: 'pt', yclients_user_token: 'ut' };
-
   test('schema без аргументов', () => {
     expect(clientAbonements.schema.name).toBe('get_client_abonements');
     expect(Object.keys(clientAbonements.schema.input_schema.properties)).toHaveLength(0);
   });
 
-  test('единый баланс: остаток из united_balance_services_count (links.count нулевые)', async () => {
-    db.one.mockResolvedValue(salonRow);
-    ycGetClientAbonements.mockResolvedValue([{
-      is_united_balance: true, united_balance_services_count: 7,
-      is_frozen: false, expiration_date: null,
-      status: { title: 'Выпущен', extended_title: 'Выпущен' },
-      type: { title: 'RSL Скульптурирование 10' },
-      balance_container: { links: [{ count: 0, service: { title: 'BEAUTYLISER RSL' } }] },
-    }]);
-    const out = await clientAbonements.run(1, {}, CTX);
-    expect(ycGetClientAbonements).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 1 }), '79200255591');
-    expect(out.abonements).toHaveLength(1);
-    expect(out.abonements[0].visits_left).toBe(7);
-    expect(out.abonements[0].title).toBe('RSL Скульптурирование 10');
-    expect(out.abonements[0].status).toBe('Выпущен');
-  });
-
-  test('раздельный баланс: остаток — сумма links[].count', async () => {
-    db.one.mockResolvedValue(salonRow);
-    ycGetClientAbonements.mockResolvedValue([{
-      is_united_balance: false,
-      status: { title: 'Активен' }, type: { title: 'Массаж 5+3' },
-      balance_container: { links: [
-        { count: 2, service: { title: 'Массаж спины' } },
-        { count: 3, service: { title: 'Массаж лица' } },
-      ] },
-    }]);
-    const out = await clientAbonements.run(1, {}, CTX);
-    expect(out.abonements[0].visits_left).toBe(5);
-    expect(out.abonements[0].services).toEqual(['Массаж спины', 'Массаж лица']);
-  });
-
-  test('исхоженные (остаток 0) и истёкшие скрываются', async () => {
-    db.one.mockResolvedValue(salonRow);
-    ycGetClientAbonements.mockResolvedValue([
-      { is_united_balance: true, united_balance_services_count: 0,
-        status: {}, type: { title: 'Пустой' }, balance_container: { links: [] } },
-      { is_united_balance: true, united_balance_services_count: 4,
-        expiration_date: '2026-01-01T00:00:00+03:00',
-        status: {}, type: { title: 'Истёкший' }, balance_container: { links: [] } },
+  test('local passes only, with Moscow expiry date and no external lookup', async () => {
+    const state = {type:{title:'Local',mode:'shared',services:[{id:1,title:'Service'}]},
+      issuedOn:'2026-01-01',activatedOn:'2026-01-01',expiresOn:'2026-07-24',remaining:{shared:7}};
+    db.any.mockResolvedValueOnce([{id:9}]).mockResolvedValueOnce([
+      {state}, {state:{...state,remaining:{shared:null}}}, {state:{...state,remaining:{shared:0}}},
+      {state:{...state,expiresOn:'2026-07-23'}}, {state:{...state,cancelled:true}},
+      {state:{...state,frozenOn:'2026-07-23',frozenUntil:'2026-07-26'}}
     ]);
-    const out = await clientAbonements.run(1, {}, CTX);
-    expect(out.abonements).toEqual([]);
-    expect(out.note).toContain('не найдено');
-  });
-
-  test('безлимитный не скрывается, visits_left = «безлимит»', async () => {
-    db.one.mockResolvedValue(salonRow);
-    ycGetClientAbonements.mockResolvedValue([{
-      is_united_balance: true, is_united_balance_unlimited: true,
-      status: {}, type: { title: 'Безлимит' }, balance_container: { links: [] } }]);
-    const out = await clientAbonements.run(1, {}, CTX);
-    expect(out.abonements[0].visits_left).toBe('безлимит');
-  });
-
-  test('телефон неизвестен → no_phone, YClients не зовём (аргументы игнорируются)', async () => {
-    const out = await clientAbonements.run(1, { phone: '79991234567' }, {});
-    expect(out.reason).toBe('no_phone');
+    const out = await clientAbonements.run(3, {}, CTX);
+    expect(out.abonements).toHaveLength(3);
+    expect(out.abonements[0]).toMatchObject({title:'Local',visits_left:7,services:['Service']});
+    expect(out.abonements[1].visits_left).toBe('безлимит');
+    expect(out.abonements[2].is_frozen).toBe(true);
+    expect(db.any).toHaveBeenCalledWith(expect.stringContaining('abonement_passes'),[3,9]);
     expect(ycGetClientAbonements).not.toHaveBeenCalled();
   });
 
-  test('ошибка YClients → мягкий error без исключения', async () => {
-    db.one.mockResolvedValue(salonRow);
-    ycGetClientAbonements.mockRejectedValue(new Error('boom'));
-    const out = await clientAbonements.run(1, {}, CTX);
-    expect(out.abonements).toEqual([]);
-    expect(out.error).toContain('boom');
+  test('no disclosure for missing or ambiguous identity', async () => {
+    expect((await clientAbonements.run(3,{phone:CTX.clientPhone},{})).reason).toBe('no_phone');
+    expect(db.any).not.toHaveBeenCalled();
+    db.any.mockResolvedValueOnce([{id:1},{id:2}]);
+    expect((await clientAbonements.run(3,{},CTX)).abonements).toEqual([]);
+    expect(db.any).toHaveBeenCalledTimes(1);
   });
 
-  test('непарсибельная дата истечения не прячет абонемент', async () => {
-    db.one.mockResolvedValue(salonRow);
-    ycGetClientAbonements.mockResolvedValue([{
-      is_united_balance: true, united_balance_services_count: 3,
-      expiration_date: 'не дата',
-      status: {}, type: { title: 'Кривой срок' }, balance_container: { links: [] } }]);
-    const out = await clientAbonements.run(1, {}, CTX);
-    expect(out.abonements).toHaveLength(1);
-  });
-
-  test('замороженный показывается с is_frozen:true, не фильтруется', async () => {
-    db.one.mockResolvedValue(salonRow);
-    ycGetClientAbonements.mockResolvedValue([{
-      is_united_balance: true, united_balance_services_count: 2, is_frozen: true,
-      status: { title: 'Заморожен' }, type: { title: 'Морозный' },
-      balance_container: { links: [] } }]);
-    const out = await clientAbonements.run(1, {}, CTX);
-    expect(out.abonements).toHaveLength(1);
-    expect(out.abonements[0].is_frozen).toBe(true);
+  test('lookup errors are sanitized', async () => {
+    db.any.mockRejectedValueOnce(new Error('internal'));
+    const out = await clientAbonements.run(3,{},CTX);
+    expect(out.error).toBeTruthy();
+    expect(out.error).not.toContain('internal');
   });
 });
 

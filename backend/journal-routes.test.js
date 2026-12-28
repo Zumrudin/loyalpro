@@ -152,10 +152,14 @@ test('record history denies anonymous, permits specialist read, and ignores a re
 test('client summary: tenant from JWT, query passed as is (validated in the module)', async () => {
   const cs = require('./services/journal/client-summary');
   cs.summary.mockResolvedValue({ name: 'A' });
-  const res = await call('GET', '/clients/summary', { query: { phone: '79200255591', salonId: 99 } });
+  const res = await call('GET', '/clients/summary', { query: { ycClientId: 7, salonId: 99 } });
   expect(res.status).toBe(200); expect(res.headers['Cache-Control']).toBe('no-store');
-  expect(cs.summary).toHaveBeenCalledWith(3, expect.objectContaining({ phone: '79200255591' }));
-  expect((await call('GET', '/clients/summary', { user: { role: 'admin_cashier', salonId: 3 }, query: { phone: '79200255591' } })).status).toBe(200);
+  expect(cs.summary).toHaveBeenCalledWith(3, expect.objectContaining({ ycClientId: 7 }), { localPasses: true });
+  const cashier = await call('GET', '/clients/summary', {
+    user: { role: 'admin_cashier', salonId: 3 }, query: { ycClientId: 7, localPasses: true }
+  });
+  expect(cashier.status).toBe(200);
+  expect(cs.summary).toHaveBeenLastCalledWith(3, expect.anything(), { localPasses: false });
 });
 
 const schedule = require('./services/journal/staff-schedule');

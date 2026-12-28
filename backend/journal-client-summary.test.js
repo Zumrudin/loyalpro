@@ -29,7 +29,7 @@ test('summary by phone: card, counts from the mirror, last visits, abonements', 
   expect(out).toEqual({ profile:{id:CLIENT.id, name:CLIENT.name, phone:CLIENT.phone}, clientId: 10, name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 650.5, loyaltyLevel: 'Золото', totalSpent: 42000,
     birthday: null, note: null, contractNo: null, lastVisitDate: '2026-11-01',
     lastVisits: [{ date: '2026-11-01', staffName: 'Юлия', services: ['Чистка'], attendance: 1 }],
-    abonements: null, bonusesSource: 'card' });
+    abonements: [], bonusesSource: 'card' });
   expect(ycGetClientAbonements).not.toHaveBeenCalledWith(SALON, '79200255591');
   for (const [sql, args] of [...db.oneOrNone.mock.calls, ...db.any.mock.calls]) if (!/FROM salons/.test(sql)) expect(args[0]).toBe(3);
 });
@@ -43,8 +43,10 @@ test('without counters in the mirror, visits are counted', async () => {
   expect((await cs.summary(3, { phone: '79200255591' })).visits).toEqual({ success: 4, fail: 1 });
 });
 test('opening a card does not send a phone to YClients for subscriptions', async () => {
+  setup({client:{...CLIENT,abonements:[{is_united_balance:true,united_balance_services_count:2}]}});
   const result = await cs.summary(3, {ycClientId: 7});
-  expect(result.abonements).toBeNull();
+  expect(db.any.mock.calls.some(([sql])=>sql.includes('abonement_passes'))).toBe(false);
+  expect(result.abonements).toEqual([]);
   expect(ycGetClientAbonements).not.toHaveBeenCalled();
 });
 test('unknown client still answers; bad input is 400', async () => {
@@ -53,13 +55,6 @@ test('unknown client still answers; bad input is 400', async () => {
   await expect(cs.summary(3, {})).rejects.toMatchObject({ status: 400 });
   await expect(cs.summary(3, { phone: '123' })).rejects.toMatchObject({ status: 400 });
   await expect(cs.summary(3, { ycClientId: 'x' })).rejects.toMatchObject({ status: 400 });
-});
-test('abonement balance: united counter, unlimited, links sum', () => {
-  expect(cs.abonementsView([
-    { type: { title: 'A' }, is_united_balance: true, united_balance_services_count: 4, balance_container: { links: [{ count: 9 }] } },
-    { type: { title: 'B' }, is_united_balance_unlimited: true },
-    { type: { title: 'C' }, balance_container: { links: [{ count: 1 }, { count: 2 }] } },
-  ]).map(a => a.balance)).toEqual([4, 'безлимит', 3]);
 });
 
 const sqls = () => [...db.oneOrNone.mock.calls, ...db.any.mock.calls].map(c => c[0]);
@@ -91,17 +86,6 @@ test('10-digit phone gets leading 7 for YClients', async () => {
   await cs.summary(3, { phone: '9200255591' });
   expect(ycGetClientAbonements).not.toHaveBeenCalledWith(SALON, '79200255591');
 });
-test('abonements: expired and used-up dropped, frozen kept and marked, status passed', () => {
-  const now = Date.parse('2026-11-13T00:00:00Z');
-  const out = cs.abonementsView([
-    { type: { title: 'old' }, balance_container: { links: [{ count: 2 }] }, expiration_date: '2026-10-01' },
-    { type: { title: 'empty' }, balance_container: { links: [{ count: 0 }] } },
-    { type: { title: 'ice' }, is_frozen: true, status: { title: 'Заморожен' }, balance_container: { links: [{ count: 2 }] }, expiration_date: '2027-01-01' },
-    { type: { title: 'inf' }, is_united_balance_unlimited: true },
-  ], now);
-  expect(out.map(a => a.title)).toEqual(['ice', 'inf']);
-  expect(out[0]).toMatchObject({ frozen: true, status: 'Заморожен' });
-});
 test('record queries bind exactly the parameters they use (pg rejects extras)', async () => {
   await cs.summary(3, { phone: '79200255591' });
   for (const [sql, args] of db.any.mock.calls) expect(args).toHaveLength(2);
@@ -123,4 +107,13 @@ test('previous clients include incoming record changes and visit payments regard
   expect(sql).toContain("w.salon_id=$1 AND w.event_type='record' AND w.payload->>'status' IN ('create','update')");
   expect(sql).toContain("f.salon_id=$1 AND f.kind IN ('visit_payment','bonus_redemption')");
   expect(sql).not.toContain('user_id IS NOT NULL');
+});
+
+test('summary uses only active or frozen local passes for authorized staff', async () => {
+  const state = {type:{mode:'shared',title:'Local',activation:'sale',services:[]},
+    issuedOn:'2026-01-01',activatedOn:'2026-01-01',remaining:{shared:2}};
+  db.any.mockResolvedValueOnce([]).mockResolvedValueOnce([{state},{state:{...state,cancelled:true}}]);
+  const out = await cs.summary(3,{ycClientId:555},{localPasses:true});
+  expect(out.abonements).toEqual([{title:'Local',balance:2,frozen:false,status:'Активен',expires:null}]);
+  expect(db.any).toHaveBeenCalledWith(expect.stringContaining('abonement_passes'),[3,10]);
 });

@@ -1,12 +1,15 @@
 'use strict';
+const { db } = require('../../db');
+const { todayMsk } = require('../../utils/period');
 const { view } = require('./store');
 
 const labels = {issued:'Выпущен',active:'Активен',expired:'Срок истёк',exhausted:'Использован',
   cancelled:'Аннулирован',frozen:'Приостановлен'};
 
-function combine(rows,remote,day) {
-  const mirrored = new Set(rows.filter(r=>r.external_id != null).map(r=>String(r.external_id)));
-  const local = rows.map(row=>{
+async function forClient(salonId, clientId, day = todayMsk()) {
+  const rows = await db.any(`SELECT id,number,state FROM abonement_passes
+    WHERE salon_id=$1 AND client_id=$2 ORDER BY id DESC`, [salonId, clientId]);
+  return rows.map(row=>{
     const pass = view(row,day);
     const united = pass.type.mode === 'shared';
     const values = Object.values(pass.remaining);
@@ -26,6 +29,10 @@ function combine(rows,remote,day) {
         category:typeof key==='string'?'Общий остаток группы':'',count:pass.remaining[united?'shared':key]??'безлимит'}))
     };
   });
-  return [...local,...(remote || []).filter(r=>!mirrored.has(String(r.id)))];
 }
-module.exports = {combine};
+
+async function current(salonId, clientId, day) {
+  return (await forClient(salonId, clientId, day)).filter(a => a.active || a.frozen);
+}
+
+module.exports = {forClient, current};
