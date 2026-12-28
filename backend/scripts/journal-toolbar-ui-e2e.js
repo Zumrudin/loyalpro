@@ -130,6 +130,24 @@ async function main() {
       })));
       await page.keyboard.press('Escape');
     }
+    await page.evaluate(async () => {
+      const savedAbonements = [{passId:4,title:'Курс',number:'А-1',quantity:3,amount:900,version:'a'.repeat(64)}];
+      const options = {savedAbonements,paid:[],methods:[],items:[],due:0,summary:{hasAbonement:true,total:0}};
+      const originalApi = jrApi;
+      jrApi = async (path,body) => {
+        if (path.startsWith('payments/')) return options;
+        if (path==='sessions/validate' && body.removeAbonements?.[0]?.passId===4)
+          return {options:{...options,due:900,summary:{total:900}}};
+        return originalApi(path,body);
+      };
+      await jrOpenPayment(101);
+    });
+    await page.click('[data-undo-pass]');
+    await page.waitForFunction(()=>document.querySelector('#jrModalBody').textContent.includes('Вернётся на баланс: 3'),{timeout:3000});
+    assert.equal(await page.evaluate(()=>journal.payment.data.due),900);
+    await page.click('[data-undo-pass]');
+    await page.waitForFunction(()=>!jrSessionPending(),{timeout:3000});
+    assert.equal(await page.evaluate(()=>journal.payment.data.due),0);
     assert.deepEqual(errors, []);
     assert.deepEqual(writes, []);
     console.log('PASS: desktop/mobile, popups, keyboard, 5/10/15 scales, day/week, hidden appointments remain busy, add-staff form, summary, dark theme; no API writes.');

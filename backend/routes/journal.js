@@ -50,7 +50,7 @@ router.post('/operations/review', requireRole('owner'), handle(req => {
 }));
 const canRedeem = req => ['owner','admin'].includes(req.user.role) && req.appointmentAccess.editDiscount === true;
 function paymentSession(req) {
-  if (req.body?.abonements?.length && !canRedeem(req)) m.fail('Нет права применять абонементы.',403);
+  if ((req.body?.abonements?.length || req.body?.removeAbonements?.length) && !canRedeem(req)) m.fail('Нет права применять абонементы.',403);
   return sessions.parseSession(req.body);
 }
 router.get('/payments/:id', handle(req => {

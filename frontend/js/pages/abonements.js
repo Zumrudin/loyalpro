@@ -11,7 +11,7 @@ const abonementsPage = (() => {
   const save = document.getElementById('abSave');
   const statuses = { issued:'Ожидает активации', active:'Активен', frozen:'Заморожен', expired:'Срок истёк', exhausted:'Посещения закончились', cancelled:'Аннулирован' };
   const labels = { use:'Списать посещения', adjust:'Скорректировать остаток', freeze:'Заморозить', unfreeze:'Разморозить', cancel:'Аннулировать', activate:'Активировать', extend:'Продлить' };
-  const events = { services_added:'Добавлены услуги', import:'Перенос из YClients', refund:'Возврат', transfer:'Перенос', edit:'Изменение', expire:'Окончание срока', price:'Изменение цены', revalue:'Переоценка', issue:'Выдача', use:'Списание посещений', adjust:'Корректировка', freeze:'Заморозка', unfreeze:'Разморозка', cancel:'Аннулирование', activate:'Активация', extend:'Продление' };
+  const events = { undo_use:'Отмена списания посещений', services_added:'Добавлены услуги', import:'Перенос из YClients', refund:'Возврат', transfer:'Перенос', edit:'Изменение', expire:'Окончание срока', price:'Изменение цены', revalue:'Переоценка', issue:'Выдача', use:'Списание посещений', adjust:'Корректировка', freeze:'Заморозка', unfreeze:'Разморозка', cancel:'Аннулирование', activate:'Активация', extend:'Продление' };
   const units = { day:'дн.', week:'нед.', month:'мес.', year:'г.' };
   const currency = new Intl.NumberFormat('ru-RU', { style:'currency', currency:'RUB', maximumFractionDigits:2 });
   const timestamp = new Intl.DateTimeFormat('ru-RU', { timeZone:'Europe/Moscow', dateStyle:'short', timeStyle:'short' });

@@ -2734,3 +2734,21 @@ test('move form loads times on opening and changing the date without a button', 
   h.get('jrTime').onchange();
   expect(h.get('jrApply').disabled).toBe(false);
 });
+
+test('saved pass deletion previews all visits, can be undone and saves only the versioned selection', async()=>{
+ const h=harness();h.context.loadJournal=jest.fn();
+ const saved={...passPaymentOptions(true),due:0,summary:{hasAbonement:true,total:0},appliedAbonements:[],savedAbonements:[passOption]};
+ const restored={...passPaymentOptions(),savedAbonements:[passOption]};
+ h.context.jrApi=jest.fn().mockResolvedValueOnce(saved).mockResolvedValueOnce({options:restored})
+  .mockResolvedValueOnce(saved).mockResolvedValueOnce({options:restored}).mockResolvedValueOnce({outboxId:6,recordId:8});
+ await h.context.jrOpenPayment(8);
+ expect(h.get('jrModalBody').innerHTML).toContain('data-undo-pass');
+ await h.context.jrUndoPass(0);
+ expect(h.get('jrModalBody').innerHTML).toContain('Вернётся на баланс: 2');
+ expect(h.run('journal.payment.data.due')).toBe(100);
+ await h.context.jrUndoPass(0);
+ expect(h.context.jrSessionPending()).toBe(false);
+ await h.context.jrUndoPass(0);
+ await h.context.jrPayDone();
+ expect(h.context.jrApi.mock.calls[4]).toEqual(['sessions',{sessionId:expect.any(String),recordId:8,removeAbonements:[{passId:7,version:passOption.version}]}]);
+});

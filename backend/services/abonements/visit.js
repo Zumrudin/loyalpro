@@ -70,7 +70,7 @@ async function preview(salon,ctx,selection,due,day=todayMsk()) {
   let cents = Math.round(due*100);
   const rows = !ctx.syncedAlias && cents>0 && services.length && !ctx.record.deleted && Number(ctx.record.attendance)!==-1
     ? (await candidates(salon,ctx.record)).map(row=>({...row,original:row.state})) : [];
-  const applied = [];
+  const applied = [], originals = [];
   const available = ()=>options(rows,services,cents,day,ctx.recordId);
   for (const choice of selection) {
     const item = available().find(v=>v.passId===choice.passId && v.serviceId===choice.serviceId && v.version===choice.version);
@@ -82,10 +82,12 @@ async function preview(salon,ctx,selection,due,day=todayMsk()) {
     services[item.lineIndex] = {...line,first_cost:gross,discount:100,cost:0,cost_to_pay:0,manual_cost:0,
       abonementTitle:item.title};
     cents -= Math.round(item.amount*100);
+    originals.push({lineId:line.id,originalPrice:Object.fromEntries(
+      ['cost','first_cost','cost_to_pay','discount','manual_cost'].filter(k=>line[k]!==undefined).map(k=>[k,line[k]]))});
     applied.push(item);
   }
   const at = m.moscowParts(ctx.record.datetime || ctx.record.date);
-  return {available:available(),applied,services,day,visitAt:at && new Date(at.ms),
+  return {available:available(),applied,originals,services,day,visitAt:at && new Date(at.ms),
     staffId:ctx.record.staff_id || ctx.record.staff?.id,changed:rows.filter(r=>r.original!==r.state)};
 }
 
@@ -97,8 +99,8 @@ async function commit(client,salon,actor,recordId,outboxId,plan) {
     if (!locked || !isDeepStrictEqual(locked.state,row.original)) conflict();
     await client.query('UPDATE abonement_passes SET state=$3 WHERE salon_id=$1 AND id=$2',[salon,row.id,row.state]);
   }
-  for (const item of plan.applied) {
-    const payload = {kind:'use',recordId,serviceId:item.serviceId,quantity:item.quantity,amount:item.amount,reason:'Визит № '+recordId};
+  for (const [index,item] of plan.applied.entries()) {
+    const payload = {...plan.originals[index],kind:'use',recordId,serviceId:item.serviceId,quantity:item.quantity,amount:item.amount,reason:'Визит № '+recordId};
     const result = await client.query(`INSERT INTO abonement_events(salon_id,pass_id,actor_id,payload)
       VALUES($1,$2,$3,$4) RETURNING id`,[salon,item.passId,actor,payload]);
     const used = await client.query(`INSERT INTO abonement_visit_uses
@@ -109,4 +111,4 @@ async function commit(client,salon,actor,recordId,outboxId,plan) {
   }
 }
 
-module.exports = {parse,preview,commit};
+module.exports = {parse,preview,commit,candidates};

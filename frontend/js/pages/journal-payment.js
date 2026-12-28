@@ -69,8 +69,16 @@ function jrPaymentBreakdown(data, session, readOnly = false, heading = 'Опла
     return `<div class="jr-paid-row jr-pay-queued jr-pay-server${cancel ? ' jr-pay-cancel' : ''}${gone ? ' jr-pay-removed' : ''}"><span>${cancel ? 'Отмена оплаты · ' : ''}${jrEscape(t.title)}${gone ? '<small>будет удалено</small>' : jrPayBadge(t.status)}</span><strong>${cancel ? '−' : ''}${jrRub(t.amount)}</strong>${button}</div>`;
   });
   const queued = (session?.payments || []).map((t, i) => `<div class="jr-paid-row jr-pay-queued"><span>${jrEscape(jrPayTitle(t))}<small>будет передано${t.confirmArrival ? ' · с отметкой прихода' : ''}</small></span><strong>${jrRub(t.amount)}</strong><button type="button" data-drop-payment="${i}" title="Убрать оплату" aria-label="Убрать оплату ${jrEscape(jrPayTitle(t))}">×</button></div>`);
+  const passes = (data.savedAbonements || []).map((a,i) => {
+    const gone = session?.removeAbonements?.some(r=>r.passId===a.passId);
+    const name = jrEscape(a.title+' · № '+a.number);
+    const label = gone ? 'Не отменять списание' : 'Отменить списание';
+    const control = readOnly || !jrCanApplyVisitAbonement() ? '' :
+      `<button type="button" data-undo-pass="${i}" title="${label}" aria-label="${label} · ${name}"${session?.payments?.length || session?.abonements?.length ? ' disabled' : ''}>${gone ? '↺' : jrIcon('trash')}</button>`;
+    return `<div class="jr-paid-row${gone ? ' jr-pay-queued jr-pay-removed' : ''}"><span>${name}<small>${gone ? 'Вернётся на баланс' : 'Списано посещений'}: ${a.quantity}</small></span><strong>${jrRub(a.amount)}</strong>${control}</div>`;
+  });
   const hint = data.summary?.hasAbonement ? 'Скидка по абонементу учтена в стоимости услуг' : 'Оплат пока нет';
-  return `<h4>${jrEscape(heading)}</h4>${[...real, ...server, ...queued].join('') || `<p class="jr-hint">${hint}</p>`}`;
+  return `<h4>${jrEscape(heading)}</h4>${[...real, ...passes, ...server, ...queued].join('') || `<p class="jr-hint">${hint}</p>`}`;
 }
 function jrPaymentShow(base, opts = {}) {
   const prev = journal.payment;
@@ -162,6 +170,7 @@ function jrBindPaymentRows() {
   body.querySelectorAll('[data-drop-payment]').forEach(b => b.onclick = () => jrDropPayment(Number(b.dataset.dropPayment)));
   body.querySelectorAll('[data-unqueue-payment]').forEach(b => b.onclick = () => jrUnqueuePayment(Number(b.dataset.unqueuePayment), true));
   body.querySelectorAll('[data-undrop-payment]').forEach(b => b.onclick = () => jrUnqueuePayment(Number(b.dataset.undropPayment), false));
+  body.querySelectorAll('[data-undo-pass]').forEach(b => b.onclick = () => jrUndoPass(Number(b.dataset.undoPass)));
   body.querySelectorAll('[data-apply-abonement]').forEach(b => b.onclick = () => jrChooseAbonement(Number(b.dataset.applyAbonement)));
   body.querySelectorAll('[data-remove-abonement]').forEach(b => b.onclick = () => jrChooseAbonement(Number(b.dataset.removeAbonement), true));
   const reload = jrEl('jrPayReloadAbonements');
@@ -178,9 +187,17 @@ function jrChooseAbonement(index, remove = false) {
     return jrPreviewAbonements([...selections, { passId, serviceId, version }]);
   }
 }
-async function jrPreviewAbonements(selections) {
+function jrUndoPass(index) {
+  const s = journal.session, item = journal.payment?.base.savedAbonements?.[index];
+  if (!item || !s || s.payments?.length || s.abonements?.length) return;
+  const removed = s.removeAbonements || [];
+  const {passId,version} = item;
+  return jrPreviewAbonements([],removed.some(r=>r.passId===passId)
+    ? removed.filter(r=>r.passId!==passId) : [...removed,{passId,version}]);
+}
+async function jrPreviewAbonements(selections, removals = []) {
   const p = journal.payment, session = journal.session, request = journal.modalRequest;
-  if (!p || p.readOnly || !session || journal.busy || !jrCanApplyVisitAbonement() || jrAbonementChoicesLocked(session)) return;
+  if (!p || p.readOnly || !session || journal.busy || !jrCanApplyVisitAbonement() || session.payments?.length || (selections.length && jrAbonementChoicesLocked(session))) return;
   const current = () => p === journal.payment && session === journal.session && request === journal.modalRequest;
   const focused = document.activeElement;
   let updated = false, conflict = false;
@@ -189,8 +206,13 @@ async function jrPreviewAbonements(selections) {
       const body = jrSessionBody();
       if (selections.length) body.abonements = selections;
       else delete body.abonements;
+      if (removals.length) body.removeAbonements = removals;
+      else delete body.removeAbonements;
+      // The payment view applies pending payment removals separately.
+      delete body.removePayments;
+      delete body.dropPayments;
       let options;
-      if (body.create || body.abonements) {
+      if (body.create || body.abonements || body.removeAbonements) {
         const result = await jrSubmitSession('sessions/validate', body);
         if (!result) return;
         options = result.options;
@@ -200,6 +222,7 @@ async function jrPreviewAbonements(selections) {
       if (!current()) return;
       if (!options) throw new Error('Не удалось пересчитать оплату. Повторите действие.');
       session.abonements = selections;
+      session.removeAbonements = removals;
       p.base = options;
       p.abonementRefresh = false;
       updated = true;

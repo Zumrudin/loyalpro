@@ -141,6 +141,10 @@ function build({ session, overlay, beforeRecord, droppedPayments = [], accounts 
     const arrival = (steps || []).find(s => s?.kind === 'pay' && s.params?.confirmArrival === true);
     events.push(withStep({ action: 'edit', changes: fields(beforeRecord, after, ['attendance']) }, arrival?.opId));
   }
+  for (const item of session.removeAbonements || []) {
+    events.push(withStep({action:'edit',changes:fields(beforeRecord,after,['services','total','discount'],true),
+      details:{passId:item.passId,undoAbonement:true}},stepFor('undo_abonement')));
+  }
   for (const use of session.abonements || []) {
     events.push(withStep({action:'edit',changes:fields(beforeRecord,after,['services','total','discount'],true),
       details:{passId:use.passId,serviceId:use.serviceId}},stepFor('abonement')));

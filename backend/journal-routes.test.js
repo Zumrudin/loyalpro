@@ -287,6 +287,7 @@ test('cashier and users without discount rights cannot see or submit membership 
     expect(local.localPaymentOptions).toHaveBeenLastCalledWith(3,8,false);
     for(const path of ['/sessions','/sessions/validate']){
       expect((await call('POST',path,{user,body:{abonements:[{}]}})).status).toBe(403);
+      expect((await call('POST',path,{user,body:{removeAbonements:[{}]}})).status).toBe(403);
     }
   }
 });

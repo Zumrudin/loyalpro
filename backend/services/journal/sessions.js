@@ -13,6 +13,7 @@ const sources = require('./sources');
 const index = require('./index');
 const localCatalog = require('../service-catalog');
 const passes = require('../abonements/visit');
+const reversal = require('../abonements/reversal');
 const paymentsLocal = require('./payments-local');
 const finOps = require('../finance-ops');
 const audit = require('./audit');
@@ -124,7 +125,13 @@ function parseSession(body) {
     if (new Set(selections.map(x=>x.serviceId)).size!==selections.length) m.fail('Услуга уже выбрана.');
     out.abonements = selections;
   }
-  if (!out.abonements && !out.edit && !out.create && !out.move && !out.status && !out.payments.length && !out.removePayments.length && !out.dropPayments.length) m.fail('Нет изменений для сохранения.');
+  const removals = listOf(body.removeAbonements,10,reversal.parse,'отмена списаний');
+  if (removals.length) {
+    if (!hasRecord || out.edit || out.move || out.status || selections.length ||
+        new Set(removals.map(x=>x.passId)).size!==removals.length) m.fail('Проверьте отмену списаний абонемента.');
+    out.removeAbonements = removals;
+  }
+  if (!out.removeAbonements && !out.abonements && !out.edit && !out.create && !out.move && !out.status && !out.payments.length && !out.removePayments.length && !out.dropPayments.length) m.fail('Нет изменений для сохранения.');
   return out;
 }
 
@@ -146,6 +153,7 @@ function buildSteps(session) {
     ...(session.edit?.technicalBreak !== undefined ? { technicalBreak: session.edit.technicalBreak } : {}) }));
   if (session.edit) steps.push(step('edit', session.edit));
   if (session.status) steps.push(step(session.status, {}));
+  for (const item of session.removeAbonements || []) steps.push(step('undo_abonement',item));
   for (const use of session.abonements || []) steps.push(step('abonement',use));
   for (const p of orderedPayments(session)) {
     steps.push(step('pay', { method: p.method, methodId: p.methodId, amount: p.amount, ...(p.confirmArrival ? { confirmArrival: true } : {}) }));
@@ -197,7 +205,7 @@ function compositionOf(services) {
 }
 
 async function validate(salonId, session, appointmentAccess, offerPasses=false) {
-  if (session.abonements && appointmentAccess && !appointmentAccess.editDiscount) m.fail('Нет права применять абонементы.',403);
+  if ((session.abonements || session.removeAbonements) && appointmentAccess && !appointmentAccess.editDiscount) m.fail('Нет права применять абонементы.',403);
   const salon = await salonFor(salonId);
   // Local when local-first is on and the cache is warm, else live (rollback).
   const src = await sources.forSalon(salon);
@@ -303,7 +311,12 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     attendance = patch.attendance ?? (session.status === 'confirm' ? 2 : Number(record.attendance) || 0);
   }
   const beforeRecord = session.create ? null : ctx.record;
-  let redemption;
+  let redemption, undone;
+  if (session.removeAbonements) {
+    undone = await reversal.preview(salonId,ctx,session.removeAbonements);
+    overlay.patch.services = undone.services;
+    ctx = {...ctx,record:{...ctx.record,services:undone.services}};
+  }
   if (session.abonements || (offerPasses && session.create)) {
     redemption = await passes.preview(salonId,ctx,session.abonements || [],paymentsLocal.localOptions(ctx).due);
     if (redemption.applied.length) {
@@ -362,11 +375,12 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
   }
   const postConsumables = attendance === 1 && (session.payments.length > 0 || session.edit?.attendance === 1 || compositionChanged);
   const options = paymentsLocal.localOptions(state());
+  if (undone) options.savedAbonements = undone.saved;
   if (redemption) {
     options.abonements = redemption.available.filter(item=>kop(item.amount)<=kop(options.due));
     options.appliedAbonements = redemption.applied;
   }
-  return { steps, overlay, postConsumables, options, redemption, drops: session.dropPayments || [],
+  return { steps, overlay, postConsumables, options, redemption, undone, drops: session.dropPayments || [],
     audit: audit.build({ session, overlay, beforeRecord, droppedPayments, accounts: ctx.accounts, steps }) };
 }
 
@@ -517,7 +531,7 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
       // All appointment and settlement decisions for a salon see the previous committed save.
       await lockSalon(client, salonId);
       if ((await client.query(OUTBOX_BY_SESSION, [salonId, session.sessionId])).rows.length) return {};
-      const { steps, overlay, drops, postConsumables, redemption, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+      const { steps, overlay, drops, postConsumables, redemption, undone, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
       const storedOverlay = { ...audit.attach(overlay, auditDraft, actor), localVisit: true };
       const onlyDrops = drops.length > 0 && !steps.length;
       for (const step of steps) step.state = 'done';
@@ -529,6 +543,7 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
           JSON.stringify(storedOverlay), onlyDrops ? 'cancelled' : 'queued']);
       const row = result.rows[0];
       if (!row) return {};
+      if (undone) await reversal.commit(client,salonId,owner,session.recordId,undone);
       if (redemption?.applied.length) {
         await passes.commit(client,salonId,owner,recordId ?? session.recordId ?? -Number(row.id),row.id,redemption);
       }

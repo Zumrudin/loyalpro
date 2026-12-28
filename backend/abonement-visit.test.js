@@ -53,3 +53,12 @@ test('a synced local alias cannot consume a second visit',async()=>{
   const choice=(await visit.preview(1,ctx,[],400,day)).available[0];
   await expect(visit.preview(1,{...ctx,syncedAlias:true},[choice],400,day)).rejects.toMatchObject({status:409});
 });
+
+test('undo restores each pool, leaves unlimited lines unlimited and rejects cancelled passes',()=>{
+  const {restoreBalance}=require('./services/abonements/reversal');
+  const state={type:{mode:'split',services:[{id:7,poolId:'category:1'},{id:8,poolId:'category:1'},{id:9},{id:10}]},
+    remaining:{'category:1':0,9:null,10:1}};
+  const uses=[{service_id:7,quantity:2},{service_id:8,quantity:3},{service_id:9,quantity:1},{service_id:10,quantity:2}];
+  expect(restoreBalance(state,uses).remaining).toEqual({'category:1':5,9:null,10:3});
+  expect(()=>restoreBalance({...state,cancelled:true},uses)).toThrow(/изменилось/);
+});

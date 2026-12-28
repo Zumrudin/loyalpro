@@ -203,8 +203,9 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
   });
   test('a paid sale supplies an eligible pass for its owner and service, redeeming creates no new revenue', async()=>{
     const visit = require('./services/abonements/visit');
-    const doc = await sales.create(1,4,draft());
-    const ctx = {recordId:-10,record:{client:{localId:7},datetime:'2026-12-27T12:00:00+03:00',staff_id:14,
+    const past = new Date(Date.now()-60000).toISOString();
+    const doc = await sales.create(1,4,draft({docDate:past}));
+    const ctx = {recordId:-10,record:{client:{localId:7},datetime:past,staff_id:14,
       services:[{id:-8,title:'Test service',amount:2,cost:130,first_cost:150}]}};
     const options = await visit.preview(1,ctx,[],130);
     const choice = options.available.find(a=>a.passId===doc.abonements[0].passId);
@@ -223,6 +224,18 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
       WHERE p.salon_id=$1 AND p.id=$2`,[1,choice.passId,doc.id]);
     expect(result).toEqual({remaining:1,amount:'130.00',revenue:'250.00'});
     await expect(docs.cancel(1,4,doc.id,'Test')).rejects.toMatchObject({code:'abonement_already_used'});
+    const reversal = require('./services/abonements/reversal');
+    const quote = ()=>docs.transaction(1,query=>require('./services/abonements/refund').processRefund({query},1,4,choice.passId));
+    expect((await quote()).amount).toBe(90);
+    // A pass applied before price snapshots were introduced still has the original line total.
+    await mockPool.query(`UPDATE abonement_events SET payload=payload-'originalPrice'-'lineId'
+      WHERE salon_id=1 AND pass_id=$1 AND payload->>'kind'='use'`,[choice.passId]);
+    const paid = {...ctx,record:{...ctx.record,services:plan.services}};
+    const {saved} = await reversal.preview(1,paid);
+    const undo = await reversal.preview(1,paid,saved);
+    expect(undo.services[0]).toMatchObject({cost:130,amount:2,first_cost:150});
+    await docs.transaction(1,query=>reversal.commit({query},1,4,-10,undo));
+    expect((await quote()).amount).toBe(250);
   });
 
   test('refund prices every use at full price, protects other lines and concurrent retries', async () => {

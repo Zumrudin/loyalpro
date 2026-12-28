@@ -52,7 +52,9 @@ async function processRefund(client,salonId,userId,id,body) {
   if (!pass || pass.state.cancelled) fail('Абонемент уже аннулирован или недоступен.');
   const {rows:uses} = await q(`WITH used AS (
     SELECT (payload->>'serviceId')::int AS service_id, SUM((payload->>'quantity')::bigint) AS quantity
-    FROM abonement_events WHERE salon_id=$1 AND pass_id=$2 AND payload->>'kind'='use' GROUP BY 1
+    FROM abonement_events e WHERE e.salon_id=$1 AND e.pass_id=$2 AND e.payload->>'kind'='use'
+      AND (NOT (payload ? 'recordId') OR EXISTS (SELECT 1 FROM abonement_visit_uses a
+        WHERE a.salon_id=e.salon_id AND a.pass_id=e.pass_id AND a.event_id=e.id)) GROUP BY 1
   ) SELECT u.quantity,s.id,s.title,s.price_min,s.price_max FROM used u
     LEFT JOIN LATERAL (SELECT id,title,price_min,price_max FROM service_catalog
       WHERE salon_id=$1 AND id=u.service_id AND active FOR SHARE) s ON true ORDER BY u.service_id`,[salonId,id]);
