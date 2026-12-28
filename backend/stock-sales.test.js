@@ -5,6 +5,7 @@ jest.mock('./services/stock/ledger', () => ({ postDocument: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycSearchClientIdByPhone: jest.fn() }));
 jest.mock('./services/finance-ops', () => ({ recordStockSalePayment: jest.fn(), cancelByStockDocument: jest.fn() }));
 jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn() }));
+jest.mock('./services/abonement-access', () => ({ getAbonementAccess: jest.fn() }));
 const { pool, db } = require('./db');
 const store = require('./services/stock/store');
 const ledger = require('./services/stock/ledger');
@@ -14,6 +15,7 @@ const sales = require('./services/stock/sales');
 const documents = require('./services/stock/documents');
 const appointmentGoods = require('./services/stock/appointment-goods');
 const { getReference } = require('./services/journal/reference-cache');
+const { getAbonementAccess } = require('./services/abonement-access');
 const client = { id: 7, yclients_client_id: 70 };
 const REQUEST_ID = '10000000-0000-4000-8000-000000000001';
 const PAYMENT_ID = '20000000-0000-4000-8000-000000000002';
@@ -371,6 +373,104 @@ describe('sale API', () => {
     expect(store.insertDocument).not.toHaveBeenCalled();
     expect(store.documentById).not.toHaveBeenCalled();
   });
+  test('cashier can open narrow sale options without gaining warehouse access', async () => {
+    getAbonementAccess.mockResolvedValue({ sellAbonement: true });
+    getReference.mockResolvedValue([{ id: 14, name: 'Test staff', email: 'private' }, { id: 15, fired: true }]);
+    const options = await request('/sales/abonement-options', 'admin_cashier');
+    expect(options).toEqual({ status: 200, data: { staff: [{ id: 14, name: 'Test staff' }], paymentMethods: { cash: true, card: true }, canViewPhone: true } });
+    expect(await request('/dictionaries', 'admin_cashier')).toMatchObject({ status: 403 });
+    expect(await request('/clients/7', 'admin_cashier')).toMatchObject({ status: 403 });
+    expect(getAbonementAccess).toHaveBeenCalledWith(expect.objectContaining({ salonId: 1, userId: 4, role: 'admin_cashier' }), undefined);
+  });
+  test('cashier with phone access revoked sees client names and cannot search by phone', async () => {
+    getAbonementAccess.mockResolvedValue({ sellAbonement: true });
+    const lookup = db.oneOrNone.getMockImplementation();
+    db.oneOrNone.mockImplementation((sql, args) => sql.includes('staff_permission_assignments')
+      ? Promise.resolve({ appointment_actions: [] }) : lookup(sql, args));
+    db.any.mockResolvedValue([{ id: 7, name: 'Test Client' }]);
+    expect(await request('/sales/abonement-options', 'admin_cashier')).toMatchObject({ data: { canViewPhone: false } });
+    expect(await request('/sales/abonement-clients?q=Test&salonId=99', 'admin_cashier')).toEqual({
+      status: 200, data: { clients: [{ id: 7, name: 'Test Client' }] },
+    });
+    const [sql, params] = db.any.mock.lastCall;
+    expect(sql).toMatch(/SELECT id,name FROM clients WHERE salon_id=\$1/);
+    expect(sql).not.toContain('regexp_replace');
+    expect(params).toEqual([1, 'Test']);
+    expect((await request('/sales/abonement-clients/7?viewPhone=true', 'admin_cashier')).data).toEqual({
+      id: 7, displayName: 'Test Client', firstName: 'Test', lastName: 'Client', patronymic: '',
+    });
+  });
+  test('pass sale authorization ignores client-supplied permissions and restricts cashier to fully paid pass-only sales', async () => {
+    const payload = body({ abonements: [{ typeId: 9, qty: 1 }], sellAbonement: true, role: 'owner' });
+    getAbonementAccess.mockResolvedValue({ sellAbonement: false });
+    expect(await request('/sales?sellAbonement=true', 'admin', payload)).toMatchObject({ status: 403 });
+    getAbonementAccess.mockResolvedValue({ sellAbonement: true });
+    expect(await request('/sales', 'admin_cashier', payload)).toMatchObject({ status: 403 });
+    for (const flags of [{ gift: true }, { unpaid: true }]) {
+      expect(await request('/sales', 'admin_cashier', { ...payload, ...flags, lines: [] })).toMatchObject({ status: 403 });
+    }
+    expect(store.insertDocument).not.toHaveBeenCalled();
+  });
+  test('cashier completes a pass sale using the tenant client and catalog price', async () => {
+    getAbonementAccess.mockResolvedValue({ sellAbonement: true });
+    getReference.mockResolvedValue([{ id: 14, name: 'Test staff' }]);
+    const phone = ['+7', '000', '000', '00', '00'].join('');
+    const type = { title: 'Test pass', price: 250, mode: 'shared', limit: 3,
+      services: [{ id: 8, title: 'Test service' }], duration: 30, unit: 'day', activation: 'sale', freezeDays: 0 };
+    q.mockImplementation(async (sql, args) => {
+      if (sql.includes('FROM clients')) return { rows: args[0] === 1 && args[1] === 7 ? [{ ...client, phone }] : [] };
+      if (sql.includes('FROM abonement_types')) return { rows: [{ definition: type, group_id: null }] };
+      if (sql.includes('FROM service_catalog')) return { rows: [{ id: 8, title: 'Test service' }] };
+      if (sql.includes('INSERT INTO abonement_passes')) return { rows: [{ id: 30, number: '123456' }] };
+      if (sql.includes('FROM stock_sale_abonements a')) return { rows: [{ line_no: 1, type_id: 9, type_snapshot: type, cost: 250 }] };
+      return { rows: [] };
+    });
+    const draft = { salonId: 99, userId: 55, clientId: 7, masterStaffYcId: 14, requestId: REQUEST_ID,
+      abonements: [{ typeId: 9, qty: 1, cost: 1, discount: 100 }], payments: [{ method: 'cash', amount: 250 }] };
+    expect(await request('/sales', 'admin_cashier', { ...draft, clientId: 99 })).toMatchObject({ status: 404 });
+    expect(await request('/sales', 'admin_cashier', { ...draft, payments: [{ method: 'cash', amount: 1 }] })).toMatchObject({ status: 400 });
+    expect(store.insertDocument).not.toHaveBeenCalled();
+    expect(await request('/sales', 'admin_cashier', draft)).toMatchObject({ status: 201,
+      data: { document: { total_cost: 250, salon_id: 1, client_id: 7, abonements: [{ passId: 30 }] } },
+    });
+    expect(fin.recordStockSalePayment).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ salonId: 1, userId: 4, amount: 250, kind: 'abonement_sale' }));
+    expect(ledger.postDocument).not.toHaveBeenCalled();
+    expect(store.listGoods).not.toHaveBeenCalled();
+  });
+  test('late payment and document cancellation enforce separate permissions using stored sale rows', async () => {
+    q.mockImplementation(async sql => ({ rows: /FROM stock_sale_abonements/.test(sql) ? [{ line_no: 1, pass_id: null }] : [] }));
+    const payment = { paymentId: PAYMENT_ID, method: 'cash', amount: 1, sellAbonement: true };
+    getAbonementAccess.mockResolvedValue({ refundAbonement: true, sellAbonement: false });
+    expect(await request('/sales/10/payments', 'admin', payment)).toMatchObject({ status: 403 });
+    getAbonementAccess.mockResolvedValue({ refundAbonement: false, sellAbonement: true });
+    expect(await request('/documents/10/cancel', 'admin', { reason: 'Test cancellation', refundAbonement: true })).toMatchObject({ status: 403 });
+    expect(fin.recordStockSalePayment).not.toHaveBeenCalled();
+    expect(store.cancelDocument).not.toHaveBeenCalled();
+  });
+  test.each([
+    [{ accounts: [5] }, new Date()],
+    [{ accounts: [9], historyDays: 2 }, new Date('2020-01-01T00:00:00Z')],
+  ])('document cancellation preserves pass refund scope %j', async (policy, occurredAt) => {
+    getAbonementAccess.mockResolvedValue({ refundAbonement: true });
+    q.mockImplementation(async sql => ({ rows: /FROM stock_sale_abonements/.test(sql) ? [{ line_no: 1 }] :
+      /FROM finance_user_permissions/.test(sql) ? [{ policy }] : [] }));
+    store.listDocumentPayments.mockResolvedValue([{ account_id: 9, occurred_at: occurredAt, status: 'confirmed' }]);
+    expect(await request('/documents/10/cancel', 'admin', { reason: 'Test cancellation', accounts: [9], historyDays: null })).toMatchObject({ status: 403 });
+    expect(q).toHaveBeenCalledWith(expect.stringContaining('FROM finance_user_permissions WHERE salon_id=$1 AND user_id=$2'), [1, 4]);
+    expect(store.listDocumentPayments).toHaveBeenCalledWith(1, 10, expect.any(Function));
+    expect(store.cancelDocument).not.toHaveBeenCalled();
+    expect(fin.cancelByStockDocument).not.toHaveBeenCalled();
+  });
+  test('legacy abonement goods and code reservations cannot bypass the sale permission', async () => {
+    getAbonementAccess.mockResolvedValue({ sellAbonement: false });
+    const good = { id: 3, stock_active: true, unit_equals: 1, loyalty_abonement_type_id: 9 };
+    store.listGoods.mockResolvedValue([good]);
+    expect(await request('/sales', 'admin', body())).toMatchObject({ status: 403 });
+    q.mockImplementation(async sql => ({ rows: /FROM yclients_goods_catalog/.test(sql) ? [good] : [] }));
+    expect(await request('/goods/3/code-reservations', 'admin', { requestId: REQUEST_ID })).toMatchObject({ status: 403 });
+    expect(q.mock.calls.some(([sql]) => sql.includes('INSERT INTO appointment_goods_codes'))).toBe(false);
+    expect(store.insertDocument).not.toHaveBeenCalled();
+  });
   test('unpaid create, late payment and client detail use authenticated salon and roles', async () => {
     expect((await request('/sales', 'admin', body({ unpaid: true, payments: [], requestId: REQUEST_ID, salonId: 99 }))).data.document)
       .toMatchObject({ salon_id: 1, status: 'posted', paymentStatus: 'unpaid', outstandingAmount: 1 });
@@ -410,9 +510,9 @@ describe('sale API', () => {
     expect((await request('/records/90/goods?clientId=7', 'admin')).status).toBe(200);
     expect(getSpy).toHaveBeenCalledWith(1, 90, 7);
     expect((await request('/records/90/goods', 'owner', { version: 0, clientId: 7, requestId: REQUEST_ID, lines: [], salonId: 99 }, 'PUT')).status).toBe(200);
-    expect(saveSpy).toHaveBeenCalledWith(1, 4, 90, expect.objectContaining({ salonId: 99 }));
+    expect(saveSpy).toHaveBeenCalledWith(1, 4, 90, expect.objectContaining({ salonId: 99 }), expect.any(Object));
     expect((await request('/goods/3/code-reservations', 'admin', { requestId: REQUEST_ID, salonId: 99 })).status).toBe(201);
-    expect(reserveSpy).toHaveBeenCalledWith(1, 4, 3, REQUEST_ID);
+    expect(reserveSpy).toHaveBeenCalledWith(1, 4, 3, REQUEST_ID, expect.any(Function));
     getSpy.mockRestore(); saveSpy.mockRestore(); reserveSpy.mockRestore();
   });
 });

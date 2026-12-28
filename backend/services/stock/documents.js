@@ -1,6 +1,7 @@
 'use strict';
 const crypto = require('crypto');
 const { accounts } = require('../finance-manual');
+const { scoped } = require('../finance-access-policy');
 const { pool } = require('../../db');
 const store = require('./store');
 const ledger = require('./ledger');
@@ -39,9 +40,13 @@ async function document(salonId, id, q, inventory = false) {
 async function detail(salonId, id, inventory = false, q) {
   const d = await document(salonId, id, q, inventory);
   let sale = {};
-  if (d.kind === 'sale') sale = { payments: await store.listDocumentPayments(salonId, id, q),
-    ...(await store.salePaymentSummary(q, salonId, id, d.total_cost, d.status)),
-    ...saleAbonements.response(await saleAbonements.read(salonId, id, q)) };
+  if (d.kind === 'sale') {
+    const passLines = await saleAbonements.read(salonId, id, q);
+    const hasAbonements = passLines.length > 0 || (d.origin === 'loyalpro' && await saleAbonements.hasLegacyLines(salonId, id, q));
+    sale = { payments: await store.listDocumentPayments(salonId, id, q),
+      ...(await store.salePaymentSummary(q, salonId, id, d.total_cost, d.status)),
+      ...saleAbonements.response(passLines), ...(hasAbonements ? { hasAbonements: true } : {}) };
+  }
   if (d.kind === 'receipt') sale.payments = await store.listDocumentPayments(salonId, id, q);
   const supplier = d.supplier_id == null ? null : await store.supplierById(salonId, d.supplier_id, q);
   const lines = await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id, q));
@@ -147,7 +152,7 @@ async function cancelReceiptPayment(salonId, id, paymentId) {
     return { ok: true };
   });
 }
-async function cancel(salonId, userId, id, reason) {
+async function cancel(salonId, userId, id, reason, authorizeAbonement) {
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 500) validation(['Причина: от 1 до 500 символов.']);
   await transaction(salonId, async q => {
     const d = await document(salonId, id, q);
@@ -156,9 +161,20 @@ async function cancel(salonId, userId, id, reason) {
     // Opening меняет снимок: обычной отмены движений недостаточно.
     if (!['receipt', 'writeoff', 'move', 'inventory', 'sale'].includes(d.kind)) m.fail('Для этого вида нужна отдельная отмена.', 409, 'kind');
     if (d.kind === 'sale') {
-      try { await require('../finance-refunds').assertUnrefunded(q, salonId, { documentId: id }); }
-      catch (error) {
-        if (error.code === 'refund_unavailable') m.fail(error.message, error.status, error.code);
+      try {
+        if (authorizeAbonement && ((await saleAbonements.read(salonId, d.id, q)).length ||
+            await saleAbonements.hasLegacyLines(salonId, d.id, q))) {
+          const access = await authorizeAbonement(q);
+          if (scoped(access)) {
+            const { assertScope } = require('../finance-cashboxes');
+            for (const payment of await store.listDocumentPayments(salonId, d.id, q)) {
+              if (payment.status !== 'cancelled') assertScope(access, payment.account_id, payment.occurred_at);
+            }
+          }
+        }
+        await require('../finance-refunds').assertUnrefunded(q, salonId, { documentId: id });
+      } catch (error) {
+        if (['forbidden','refund_unavailable'].includes(error.code)) m.fail(error.message, error.status, error.code);
         throw error;
       }
       await saleAbonements.cancel(q, salonId, userId, d.id, reason.trim());

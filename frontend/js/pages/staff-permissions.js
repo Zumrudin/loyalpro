@@ -225,14 +225,16 @@ function openStaffPermissions(id) {
   }
 
   function availableActions(cat) {
-    return cat.key === 'appointment' && !templateEdit && assignment?.allowedAppointmentActions
-      ? cat.actions.filter(a => assignment.allowedAppointmentActions.includes(a.key)) : cat.actions;
+    const allowed = !templateEdit && (cat.key === 'appointment' ? assignment?.allowedAppointmentActions
+      : cat.key === 'abonements' ? assignment?.allowedAbonementActions : null);
+    return allowed ? cat.actions.filter(a => allowed.includes(a.key)) : cat.actions;
   }
   function categories() {
     const { policy, baseline } = current();
     const query = find('search').value.trim().toLocaleLowerCase('ru');
     find('categories').innerHTML = catalog.categories.map(category => {
       const cat = {...category, actions:availableActions(category)};
+      if (cat.key === 'abonements' && !cat.actions.length) return '';
       const match = cat.title.toLocaleLowerCase('ru').includes(query);
       const visible = cat.actions.filter(a => match || a.title.toLocaleLowerCase('ru').includes(query));
       if (!match && !visible.length) return '';

@@ -3,6 +3,7 @@
 const {createHash} = require('node:crypto');
 const {FinanceInputError, paymentKey} = require('../finance-manual');
 const cashboxes = require('../finance-cashboxes');
+const financePolicy = require('../finance-access-policy');
 const {postReversals} = require('../finance-refunds');
 const stock = require('../stock/store');
 const passes = require('./store');
@@ -12,6 +13,7 @@ const {todayMsk} = require('../../utils/period');
 const fail = message => { throw new FinanceInputError(message,409,'refund_unavailable'); };
 const cents = value => Math.round(Number(value)*100);
 const fingerprint = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
+const forbidden = () => { throw new FinanceInputError('Недостаточно прав для операции.',403,'forbidden'); };
 
 function calculate(cost, uses) {
   let left = cents(cost);
@@ -28,16 +30,24 @@ function calculate(cost, uses) {
 }
 
 // Preview and confirmation use the same pricing and source payment checks.
-async function processRefund(client,salonId,userId,id,body) {
+async function processRefund(client,salonId,userId,id,body,access) {
   const q = client.query.bind(client);
   const requestKey = body ? paymentKey(body.requestId) : null;
   if (requestKey) await cashboxes.lockTenant(q,salonId);
-  await cashboxes.actor(q,salonId,userId,null,'refund');
+  const actor = await q(`SELECT id FROM users WHERE salon_id=$1 AND id=$2
+    AND is_active=TRUE AND role IN ('owner','admin','admin_cashier') FOR SHARE`,[salonId,userId]);
+  if (!actor.rowCount) forbidden();
   if (requestKey) {
     const {rows:[prior]} = await q('SELECT pass_id,actor_id,payload FROM abonement_events WHERE salon_id=$1 AND request_id=$2',[salonId,requestKey]);
     if (prior) {
       if (prior.pass_id!==id || prior.actor_id!==userId || prior.payload.kind!=='refund' || prior.payload.version!==body.version)
         fail('Ключ уже использован для другой операции.');
+      if (financePolicy.scoped(access)) {
+        const {rows:payments} = await q(`SELECT account_id,occurred_at FROM finance_operations
+          WHERE salon_id=$1 AND stock_document_id=$2 AND kind='abonement_sale' AND status='confirmed'`,[salonId,prior.payload.stockDocumentId]);
+        if (!payments.length) forbidden();
+        for (const payment of payments) cashboxes.assertScope(access,payment.account_id,payment.occurred_at);
+      }
       return {id,amount:prior.payload.amount,replayed:true};
     }
   }
@@ -50,6 +60,11 @@ async function processRefund(client,salonId,userId,id,body) {
     JOIN clients c ON c.salon_id=p.salon_id AND c.id=p.client_id
     WHERE p.salon_id=$1 AND p.id=$2 AND p.client_id=$3 FOR UPDATE OF p`,[salonId,id,doc.client_id]);
   if (!pass || pass.state.cancelled) fail('Абонемент уже аннулирован или недоступен.');
+  const {rows:payments} = await q(`SELECT f.*,now() AS now,
+    f.amount-COALESCE((SELECT SUM(r.amount) FROM finance_refunds r WHERE r.salon_id=f.salon_id AND r.source_id=f.id),0) AS available
+    FROM finance_operations f WHERE f.salon_id=$1 AND f.stock_document_id=$2 AND f.status<>'cancelled'
+    ORDER BY f.id DESC FOR UPDATE OF f`,[salonId,doc.id]);
+  for (const payment of payments) cashboxes.assertScope(access,payment.account_id,payment.occurred_at);
   const {rows:uses} = await q(`WITH used AS (
     SELECT (payload->>'serviceId')::int AS service_id, SUM((payload->>'quantity')::bigint) AS quantity
     FROM abonement_events e WHERE e.salon_id=$1 AND e.pass_id=$2 AND e.payload->>'kind'='use'
@@ -61,16 +76,12 @@ async function processRefund(client,salonId,userId,id,body) {
   const future = await q(`SELECT 1 FROM abonement_visit_uses
     WHERE salon_id=$1 AND pass_id=$2 AND visit_at>now() LIMIT 1`,[salonId,id]);
   if (future.rowCount) fail('Есть списание за будущий визит. Проверьте его до возврата.');
-  const quote = calculate(doc.cost,uses);
-  const {rows:payments} = await q(`SELECT f.*,now() AS now,
-    f.amount-COALESCE((SELECT SUM(r.amount) FROM finance_refunds r WHERE r.salon_id=f.salon_id AND r.source_id=f.id),0) AS available
-    FROM finance_operations f WHERE f.salon_id=$1 AND f.stock_document_id=$2 AND f.status<>'cancelled'
-    ORDER BY f.id DESC FOR UPDATE OF f`,[salonId,doc.id]);
   if (!payments.length || payments.some(p=>p.kind!=='abonement_sale' || p.origin!=='loyalpro' ||
       p.status!=='confirmed' || !['cash','card'].includes(p.method) || p.client_id!==doc.client_id ||
       p.occurred_at>p.now || cents(p.amount)<=0 || cents(p.available)<0) ||
       payments.reduce((sum,p)=>sum+cents(p.amount),0)!==cents(doc.total_cost))
     fail('Проверьте полную оплату продажи и дату платежей.');
+  const quote = calculate(doc.cost,uses);
   let left = cents(quote.amount);
   const allocations = [];
   for (const op of payments) {

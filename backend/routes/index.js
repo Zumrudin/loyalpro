@@ -21,7 +21,13 @@ function apiAuthGuard(req, res, next) {
       );
       // The finance router enforces each employee's salon-specific grants.
       const financeRoute = fullPath === '/api/finance' || fullPath.startsWith('/api/finance/');
-      const allowed = cashierWorkday || financeRoute || prefixes.some(p => fullPath.startsWith(p));
+      // Both routers enforce the employee's current action grants.
+      const cashierPasses = req.user.role === 'admin_cashier' && (
+        fullPath.startsWith('/api/abonements/') ||
+        (['GET','HEAD'].includes(req.method) && /^\/api\/stock\/sales\/abonement-(?:options|clients(?:\/[1-9]\d*)?)$/.test(fullPath)) ||
+        (req.method === 'POST' && fullPath === '/api/stock/sales')
+      );
+      const allowed = cashierPasses || cashierWorkday || financeRoute || prefixes.some(p => fullPath.startsWith(p));
       if (!allowed) return res.status(403).json({ error: 'Нет доступа' });
     }
     next();

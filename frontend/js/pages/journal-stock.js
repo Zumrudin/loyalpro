@@ -147,6 +147,11 @@ function jrStockStaffOptions(selected) {
     })
     .join("")}`;
 }
+function jrStockCanPayDocument(documentId) {
+  return abonementAllows('sellAbonement') || !jrStockState.goods?.lines?.some(
+    line => Number(line.documentId) === Number(documentId) && line.kind === 'abonement',
+  );
+}
 function jrStockRenderLines() {
   const el = jrEl("jrGoodsLines");
   if (!el) return;
@@ -158,7 +163,9 @@ function jrStockRenderLines() {
         total = jrStockLineTotal(line),
         code = line.code?.value || "",
         readonly = !!(line.readonly || line.readOnly || line.locked);
-      return `<article class="jr-goods-line" data-jr-good-line="${index}"><header class="jr-goods-line-head"><span><strong>${jrEscape(line.title || line.goodTitle || "Товар")}</strong><small>${jrEscape(jrStockKindLabel(kind))}</small></span><button class="jr-goods-line-remove" type="button" data-jr-good-remove="${index}" ${editable && !readonly ? "" : "disabled"} aria-label="Удалить">${jrIcon("trash")}</button></header><div class="jr-goods-line-fields"><label>Кол-во<input data-jr-good-field="qty" data-jr-good-index="${index}" type="number" min="0.001" ${kind === "good" ? 'step="any"' : 'max="1" step="1"'} value="${Number(line.qty) || 1}" ${editable && !readonly ? "" : "disabled"}></label><label>Ед.<input value="${jrEscape(line.unitTypeName || line.unit || "шт")}" readonly></label><label>Цена<input data-jr-good-field="price" data-jr-good-index="${index}" type="number" min="0" step="0.01" value="${Number(line.price) || 0}" ${editable && !readonly ? "" : "disabled"}></label><label>Скидка, %<input data-jr-good-field="discount" data-jr-good-index="${index}" type="number" min="0" max="100" step="0.01" value="${Number(line.discount) || 0}" ${editable && !readonly ? "" : "disabled"}></label><label>Итого<input value="${total.toFixed(2)}" readonly></label><label>Оплачено<input value="${Number(line.paid || 0).toFixed(2)}" readonly></label></div><div class="jr-goods-line-meta"><label>Специалист<select data-jr-good-field="masterStaffYcId" data-jr-good-index="${index}" ${editable && !readonly ? "" : "disabled"}>${jrStockStaffOptions(line.masterStaffYcId)}</select></label><label>Склад<select data-jr-good-field="storageId" data-jr-good-index="${index}" ${editable && !readonly ? "" : "disabled"}>${jrStockStorageOptions(line.storageId)}</select></label></div>${kind === "good" ? "" : `<div class="jr-goods-line-code"><label>Уникальный код<input value="${jrEscape(code)}" readonly placeholder="Код отсутствует"></label><button class="jr-goods-generate-code" type="button" data-jr-good-code="${index}" ${editable && !readonly ? "" : "disabled"}>${code ? "Сгенерировать новый код" : "Сгенерировать код"}</button></div>`}</article>`;
+      const canChange = editable && !readonly && (kind !== 'abonement' || abonementAllows('sellAbonement'));
+      const canRemove = editable && !readonly && (kind !== 'abonement' || !line.documentId || abonementAllows('refundAbonement'));
+      return `<article class="jr-goods-line" data-jr-good-line="${index}"><header class="jr-goods-line-head"><span><strong>${jrEscape(line.title || line.goodTitle || "Товар")}</strong><small>${jrEscape(jrStockKindLabel(kind))}</small></span><button class="jr-goods-line-remove" type="button" data-jr-good-remove="${index}" ${canRemove ? "" : "disabled"} aria-label="Удалить">${jrIcon("trash")}</button></header><div class="jr-goods-line-fields"><label>Кол-во<input data-jr-good-field="qty" data-jr-good-index="${index}" type="number" min="0.001" ${kind === "good" ? 'step="any"' : 'max="1" step="1"'} value="${Number(line.qty) || 1}" ${canChange ? "" : "disabled"}></label><label>Ед.<input value="${jrEscape(line.unitTypeName || line.unit || "шт")}" readonly></label><label>Цена<input data-jr-good-field="price" data-jr-good-index="${index}" type="number" min="0" step="0.01" value="${Number(line.price) || 0}" ${canChange ? "" : "disabled"}></label><label>Скидка, %<input data-jr-good-field="discount" data-jr-good-index="${index}" type="number" min="0" max="100" step="0.01" value="${Number(line.discount) || 0}" ${canChange ? "" : "disabled"}></label><label>Итого<input value="${total.toFixed(2)}" readonly></label><label>Оплачено<input value="${Number(line.paid || 0).toFixed(2)}" readonly></label></div><div class="jr-goods-line-meta"><label>Специалист<select data-jr-good-field="masterStaffYcId" data-jr-good-index="${index}" ${canChange ? "" : "disabled"}>${jrStockStaffOptions(line.masterStaffYcId)}</select></label><label>Склад<select data-jr-good-field="storageId" data-jr-good-index="${index}" ${canChange ? "" : "disabled"}>${jrStockStorageOptions(line.storageId)}</select></label></div>${kind === "good" ? "" : `<div class="jr-goods-line-code"><label>Уникальный код<input value="${jrEscape(code)}" readonly placeholder="Код отсутствует"></label><button class="jr-goods-generate-code" type="button" data-jr-good-code="${index}" ${canChange ? "" : "disabled"}>${code ? "Сгенерировать новый код" : "Сгенерировать код"}</button></div>`}</article>`;
     })
     .join("");
   el.querySelectorAll("[data-jr-good-field]").forEach((n) => {
@@ -181,7 +188,7 @@ function jrStockRenderLines() {
       : "";
   const payment = jrEl("jrGoodsPayment");
   const docs = (jrStockState.goods?.documents || []).filter(
-    (document) => Number(document.outstanding) > 0 && !document.locked,
+    (document) => Number(document.outstanding) > 0 && !document.locked && jrStockCanPayDocument(document.id),
   );
   if (payment) {
     payment.innerHTML = docs
@@ -200,6 +207,7 @@ function jrStockRenderLines() {
   }
 }
 async function jrStockPayDocument(documentId) {
+  if (!jrStockCanPayDocument(documentId)) return;
   if (jrStockHasDirtyGoods()) {
     if (jrEl("jrGoodsError"))
       jrEl("jrGoodsError").textContent = "Сначала сохраните изменения товаров.";
@@ -255,6 +263,7 @@ function jrStockChangeLine(e) {
   if (
     !line ||
     !jrStockCanEdit() ||
+    (line.kind === 'abonement' && !abonementAllows('sellAbonement')) ||
     line.readonly ||
     line.readOnly ||
     line.locked
@@ -274,6 +283,8 @@ function jrStockChangeLine(e) {
 }
 function jrStockRemoveLine(i) {
   if (!jrStockCanEdit()) return;
+  const line = jrStockState.goods.lines[i];
+  if (line?.kind === 'abonement' && line.documentId && !abonementAllows('refundAbonement')) return;
   jrStockState.goods.lines.splice(i, 1);
   jrStockMarkDirty();
   jrStockRenderLines();
@@ -283,6 +294,7 @@ async function jrStockReserveCode(i) {
   if (
     !line ||
     !["certificate", "abonement"].includes(line.kind) ||
+    (line.kind === 'abonement' && !abonementAllows('sellAbonement')) ||
     !jrStockCanEdit() ||
     line.readonly ||
     line.readOnly ||
@@ -375,7 +387,9 @@ async function jrStockFetchCatalog() {
       jrStockState.tab !== "goods"
     )
       return;
-    jrStockState.catalog = data.goods || [];
+    jrStockState.catalog = (data.goods || []).filter(good =>
+      (good.kind !== 'abonement' && good.loyalty_abonement_type_id == null) || abonementAllows('sellAbonement'),
+    );
     const groups = new Map();
     for (const good of jrStockState.catalog) {
       const path = Array.isArray(good.category_path) ? good.category_path : [];
@@ -420,6 +434,7 @@ function jrStockAddCatalogGood(id) {
         : g.loyalty_abonement_type_id
           ? "abonement"
           : "good");
+  if (kind === 'abonement' && !abonementAllows('sellAbonement')) return;
   jrStockState.goods.lines.push({
     lineId: jrStockUuid(),
     goodRowId: Number(g.id),

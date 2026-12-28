@@ -13,9 +13,9 @@ async function main() {
   const start = index.indexOf('<div class="page" id="page-journal">');
   const end = index.indexOf('<!-- ── RECORDS', start);
   assert(start > 0 && end > start);
-  const scripts = ['js/core/static-events.js', 'js/core/ui-events.js', 'js/core/dynamic-events.js', ...[...index.matchAll(/<script src="(js\/pages\/journal[^"?]*\.js)[^"]*"><\/script>/g)].map(m => m[1])];
+  const scripts = ['js/core/utils.js', 'js/core/static-events.js', 'js/core/ui-events.js', 'js/core/dynamic-events.js', ...[...index.matchAll(/<script src="(js\/pages\/journal[^"?]*\.js)[^"]*"><\/script>/g)].map(m => m[1])];
   const styles = ['css/journal.css', 'css/base.css', 'css/features.css', 'css/ivory-brass.css'];
-  const html = `<!doctype html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(f => `<link rel="stylesheet" href="/${f}">`).join('')}</head><body data-page="journal"><main style="padding:12px">${index.slice(start, end)}</main><script>const TOKEN='synthetic';const ME={role:'owner'};function notify(){};</script>${scripts.map(f => `<script src="/${f}"></script>`).join('')}<style>#page-journal{display:block!important}body{margin:0}</style></body></html>`;
+  const html = `<!doctype html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(f => `<link rel="stylesheet" href="/${f}">`).join('')}</head><body data-page="journal"><main style="padding:12px">${index.slice(start, end)}</main><script>const TOKEN='synthetic';const ME={role:'owner',abonementAccess:{sellAbonement:true,undoAbonement:true}};function notify(){};</script>${scripts.map(f => `<script src="/${f}"></script>`).join('')}<style>#page-journal{display:block!important}body{margin:0}</style></body></html>`;
   const date = '2030-04-02';
   const staff = [
     { id: 1, name: 'Специалист А', working: true, workRanges: [{ start: 600, end: 1320 }] },

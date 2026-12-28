@@ -23,7 +23,16 @@ const abonementsPage = (() => {
     return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
   const apiCall = (method, path, data) => api(method, '/api/abonements' + path, data);
-  const allowed = () => typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role);
+  const manual = () => ['owner', 'admin'].includes(ME?.role);
+  const canIssue = () => manual() && abonementAllows('sellAbonement');
+  const canCatalog = () => abonementAllows('manageAbonementTypes') || abonementAllows('manageAbonementGroups');
+  const canAct = kind => {
+    if (kind === 'adjust') return abonementAllows('adjustAbonement');
+    if (!manual()) return false;
+    if (kind === 'use') return abonementAllows('redeemAbonement');
+    if (kind === 'cancel') return abonementAllows('refundAbonement');
+    return ['activate', 'freeze', 'unfreeze', 'extend'].includes(kind) && abonementAllows('adjustAbonement');
+  };
   const date = value => value ? String(value).slice(0,10).split('-').reverse().join('.') : '—';
   const visits = value => value == null ? 'Безлимитно' : String(value);
   const balanceText = (remaining,limit) => visits(remaining)+(limit==null?'':' из '+limit);
@@ -45,12 +54,15 @@ const abonementsPage = (() => {
     body.replaceChildren(); fields.replaceChildren(); status.textContent = '';
   }
   async function render(nextTab = tab, id = null) {
-    if (!allowed()) return reset();
+    if (!abonementRegisterAllowed()) return reset();
+    const catalogAllowed = canCatalog();
+    if (nextTab === 'catalog' && !catalogAllowed) nextTab = 'passes';
     const version = ++revision;
-    if (nextTab!=='passes' || id!=null) refundMode = false;
+    if (nextTab!=='passes' || id!=null || !abonementAllows('refundAbonement')) refundMode = false;
     tab = nextTab;
     selected = null;
     page.querySelectorAll('.ab-tabs button').forEach(el => {
+      if (el.dataset.ab === 'catalog') el.hidden = !catalogAllowed;
       if (el.dataset.ab === tab) el.setAttribute('aria-current','page');
       else el.removeAttribute('aria-current');
     });
@@ -58,11 +70,11 @@ const abonementsPage = (() => {
     body.replaceChildren();
     try {
       const [dictionary, data] = await Promise.all([
-        apiCall('GET','/catalog'),
+        tab === 'catalog' || canIssue() ? apiCall('GET','/catalog') : null,
         tab === 'catalog' ? null : apiCall('GET', id == null
           ? '/passes?q='+encodeURIComponent(query)+'&offset='+offset : '/passes/'+encodeURIComponent(id))
       ]);
-      if (revision !== version || !allowed()) return;
+      if (revision !== version || !abonementRegisterAllowed()) return;
       catalog = dictionary;
       if (tab === 'catalog') showCatalog();
       else if (id != null) showPass(data);
@@ -77,7 +89,8 @@ const abonementsPage = (() => {
 
   function showPasses(data) {
     body.innerHTML = (refundMode ? heading('Выберите абонемент для возврата',button('passes','Отменить выбор')) :
-      heading('Выданные абонементы',button('issue','Выдать абонемент','',true)+button('refundMode','Вернуть абонемент'))) +
+      heading('Выданные абонементы',(canIssue() ? button('issue','Выдать абонемент','',true) : '')+
+        (abonementAllows('refundAbonement') ? button('refundMode','Вернуть абонемент') : ''))) +
       '<form class="ab-tools" id="abSearch"><input name="query" type="search" maxlength="100" aria-label="Поиск по клиенту или номеру" placeholder="Клиент или номер абонемента" value="'+html(query)+'"><button class="btn btn-sec">Найти</button></form>'+
       '<div class="ab-list">'+data.passes.map(p => row(p.type.title+' · № '+p.number, [p.clientName,statuses[p.status],p.expiresOn?'До '+date(p.expiresOn):''].filter(Boolean).join(' · '),refundMode && p.status!=='cancelled' ? button('quote','Рассчитать возврат',p.id) : button('pass','Открыть',p.id))).join('')+'</div>'+
       (data.passes.length ? '<div class="ab-tools"><span>Показано '+(offset+1)+'–'+(offset+data.passes.length)+' из '+html(data.total)+'</span>'+
@@ -85,15 +98,19 @@ const abonementsPage = (() => {
         '<p>'+ (query?'По этому запросу абонементов нет.':'Выданных абонементов пока нет.')+'</p>'+(offset?button('prev','Назад'):''));
   }
   function showCatalog() {
+    const manageTypes = abonementAllows('manageAbonementTypes');
+    const manageGroups = abonementAllows('manageAbonementGroups');
     const groups = new Map(catalog.groups.map(g=>[String(g.id),g.title]));
     const typeRow = t => row(t.title, [groups.get(String(t.groupId)) || 'Без группы', currency.format(t.price), term(t),
       t.mode==='shared'?'Общий баланс · '+visits(t.limit):'Баланс по услугам'].join(' · '),
-      button('type','Изменить',t.id)+button('typeArchive',t.archived?'Восстановить':'В архив',t.id));
+      manageTypes ? button('type','Изменить',t.id)+button('typeArchive',t.archived?'Восстановить':'В архив',t.id) : '');
     const active = catalog.types.filter(t=>!t.archived), archived = catalog.types.filter(t=>t.archived);
-    body.innerHTML = heading('Типы абонементов',button('type','Создать тип','',true))+
+    body.innerHTML = heading('Типы абонементов',manageTypes ? button('type','Создать тип','',true) : '')+
       '<div class="ab-list">'+active.map(typeRow).join('')+'</div>'+(!active.length?'<p>Активных типов пока нет.</p>':'')+
       (archived.length?'<details><summary>Архив ('+archived.length+')</summary><div class="ab-list">'+archived.map(typeRow).join('')+'</div></details>':'')+
-      heading('Группы',button('group','Добавить группу'))+'<div class="ab-list">'+catalog.groups.map(g=>row(g.title,'',button('group','Переименовать',g.id)+button('groupArchive','В архив',g.id))).join('')+'</div>';
+      heading('Группы',manageGroups ? button('group','Добавить группу') : '')+
+      '<div class="ab-list">'+catalog.groups.map(g=>row(g.title,'',manageGroups ?
+        button('group','Переименовать',g.id)+button('groupArchive','В архив',g.id) : '')).join('')+'</div>';
   }
 
   function modal(title, markup, label, handler) {
@@ -259,7 +276,7 @@ const abonementsPage = (() => {
       hint.textContent = q?'Поиск…':'';
       if (!q) return;
       timer = setTimeout(async()=>{
-        if (!dialog.open || !input.isConnected || !allowed()) return;
+        if (!dialog.open || !input.isConnected || !canIssue()) return;
         try {
           const result = await apiCall('GET','/clients?q='+encodeURIComponent(q));
           if (n!==searchVersion || !input.isConnected) return;
@@ -305,7 +322,7 @@ const abonementsPage = (() => {
       (p.frozenOn?line('Заморожен с',date(p.frozenOn)):'')+
       (p.frozenUntil?line('Разморозка',date(p.frozenUntil)):'')+
       balances+
-      '</dl><div class="ab-tools">'+actions.map(k=>button('action',labels[k],k,k==='use')).join('')+'</div></section>'+
+      '</dl><div class="ab-tools">'+actions.filter(canAct).map(k=>button('action',labels[k],k,k==='use')).join('')+'</div></section>'+
       heading('История операций')+'<div class="ab-list">'+history.map(ev=>{
         const service = p.type.services.find(s=>Number(s.id)===Number(ev.serviceId));
         const when = new Date(ev.occurredAt);
@@ -319,7 +336,7 @@ const abonementsPage = (() => {
     status.textContent = 'Расчёт возврата…';
     try {
       const q = await api('GET',url);
-      if (revision!==version || !allowed()) return;
+      if (revision!==version || !abonementAllows('refundAbonement')) return;
       status.textContent = '';
       const requestId = crypto.randomUUID();
       const items = q.lines.map(l=>'<li>'+html(l.title)+' · '+l.quantity+' × '+currency.format(l.price)+' = '+currency.format(l.total)+'</li>').join('');
@@ -359,26 +376,27 @@ const abonementsPage = (() => {
   dialog.addEventListener('cancel',e=>{ if (writing) e.preventDefault(); });
   page.addEventListener('click',event=>{
     const b = event.target.closest('button[data-ab]');
-    if (!b || writing || !allowed()) return;
+    if (!b || writing || !abonementRegisterAllowed()) return;
     const id = b.dataset.id;
     switch (b.dataset.ab) {
-      case 'refundMode': refundMode = true; render(); break;
-      case 'quote': refundQuote(id); break;
+      case 'refundMode': if (abonementAllows('refundAbonement')) { refundMode = true; render(); } break;
+      case 'quote': if (abonementAllows('refundAbonement')) refundQuote(id); break;
       case 'passes': case 'catalog': refundMode = false; render(b.dataset.ab); break;
       case 'pass': case 'retry': render(tab,id || null); break;
       case 'next': offset+=50; render(); break;
       case 'prev': offset=Math.max(0,offset-50); render(); break;
       case 'close': dialog.close(); break;
-      case 'issue': issue(); break;
-      case 'action': action(id); break;
-      case 'group': editGroup(id); break;
-      case 'type': editType(id); break;
-      case 'groupArchive': case 'typeArchive': archive(b.dataset.ab,id); break;
+      case 'issue': if (canIssue()) issue(); break;
+      case 'action': if (selected && canAct(id)) action(id); break;
+      case 'group': if (abonementAllows('manageAbonementGroups')) editGroup(id); break;
+      case 'type': if (abonementAllows('manageAbonementTypes')) editType(id); break;
+      case 'groupArchive': if (abonementAllows('manageAbonementGroups')) archive(b.dataset.ab,id); break;
+      case 'typeArchive': if (abonementAllows('manageAbonementTypes')) archive(b.dataset.ab,id); break;
     }
   });
   page.addEventListener('submit',async e=>{
     e.preventDefault();
-    if (writing || !allowed()) return;
+    if (writing || !abonementRegisterAllowed()) return;
     if (e.target.id==='abSearch') {
       query = e.target.elements.query.value.trim(); offset = 0; return render();
     }
@@ -388,7 +406,7 @@ const abonementsPage = (() => {
     try {
       const result = await draft(e.submitter===applyExisting);
       if (result===null) return;
-      if (version!==revision || !allowed()) return;
+      if (version!==revision || !abonementRegisterAllowed()) return;
       dialog.close(); submitDraft = null;
       await render(tab,tab==='passes'?result.id:null);
       if (revision===version+1 && !status.textContent && result.amount!=null)

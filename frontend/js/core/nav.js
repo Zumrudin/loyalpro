@@ -204,7 +204,8 @@ async function refreshFinanceAccess() {
   catch (_) { /* Existing role defaults remain available. */ }
 }
 function applyRoleNav(role) {
-  if (!['owner','admin'].includes(role) && typeof resetAbonements === 'function') resetAbonements();
+  const canOpenAbonements = abonementRegisterAllowed();
+  if (!canOpenAbonements && typeof resetAbonements === 'function') resetAbonements();
   const rightsItem = document.querySelector('.stg-item[data-sec="access-rights"]');
   if (rightsItem) rightsItem.style.display = role === 'owner' ? '' : 'none';
   if (role !== 'owner') {
@@ -216,8 +217,9 @@ function applyRoleNav(role) {
   const navItems = document.querySelectorAll('#mainNav .tn, #mnavList .tn');
   navItems.forEach(item => {
     const roles = (item.dataset.roles || '').split(',').map(r => r.trim());
-    const allowed = item.dataset.p === 'finance' && window.financeGrants != null
-      ? window.financeGrants.granted === true : roles.includes(role);
+    let allowed = roles.includes(role);
+    if (item.dataset.p === 'finance' && window.financeGrants != null) allowed = window.financeGrants.granted === true;
+    if (item.dataset.p === 'abonements') allowed = canOpenAbonements;
     const visible = allowed && (!item.dataset.financeTab || financeMenuVisible(item.dataset.financeTab));
     item.style.display = visible ? '' : 'none';
     item.classList.remove('active');

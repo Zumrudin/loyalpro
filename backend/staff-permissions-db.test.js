@@ -31,6 +31,12 @@ isolated('staff permission editor against PostgreSQL', () => {
   const schema = 'staff_permissions_test_' + process.pid;
   const templatePolicy = { actions: ['view', 'export'], accounts: [-2], historyDays: 15 };
   const employeePolicy = { actions: ['view'], accounts: [-2], historyDays: 7 };
+  const operationalAbonementActions = [
+    'viewAbonements', 'sellAbonement', 'redeemAbonement', 'refundAbonement', 'undoAbonement', 'adjustAbonement'
+  ];
+  const managementAbonementActions = ['manageAbonementTypes', 'manageAbonementGroups'];
+  const abonementActions = [...operationalAbonementActions, ...managementAbonementActions];
+  const abonementAccess = (actions) => Object.fromEntries(abonementActions.map(key => [key, actions.includes(key)]));
   async function request(method, path, body, session = 'owner') {
     const response = await fetch(origin + path, { method, headers: {
       'content-type': 'application/json', 'x-test-session': session
@@ -61,7 +67,8 @@ isolated('staff permission editor against PostgreSQL', () => {
       INSERT INTO salons VALUES(1),(2);
       INSERT INTO finance_cashboxes(salon_id,account_id,title,method) VALUES(1,-2,'Desk','cash'),(2,-3,'Foreign','cash');
       INSERT INTO users(id,salon_id,role,name) VALUES (10,1,'owner','Owner'),(11,1,'admin','Administrator'),
-        (12,1,'specialist','A'),(13,1,'admin_cashier','B'),(20,2,'owner','Owner B'),(21,2,'admin','Other salon');
+        (12,1,'specialist','A'),(13,1,'admin_cashier','B'),(20,2,'owner','Owner B'),(21,2,'admin','Other salon'),
+        (14,1,'admin','C'),(15,1,'admin_cashier','D'),(16,1,'specialist','E'),(22,2,'admin','Other editor');
     `);
     await pool.query(ddl.FINANCE_SETTINGS_DDL);
     await pool.query(ddl.STAFF_PERMISSIONS_DDL);
@@ -94,12 +101,13 @@ isolated('staff permission editor against PostgreSQL', () => {
     const catalog = await ok('GET', staff + '/catalog');
     expect(catalog.categories.map(c => c.title)).toEqual([
       'Журнал записей','Окно записи','Финансы','Склад','Настройки','Клиентская база',
-      'Раздел «Обзор»','Медицинские документы','Лояльность','Лицензия','Чаевые','Онлайн-запись'
+      'Раздел «Обзор»','Медицинские документы','Лояльность','Абонементы','Лицензия','Чаевые','Онлайн-запись'
     ]);
-    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Окно записи','Финансы']);
+    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Окно записи','Финансы','Абонементы']);
     expect(catalog.categories.find(c => c.key === 'appointment').actions.map(a => a.key)).toEqual([
       'viewPrescription', 'editPrescription', 'editClientName', 'editClientPhone', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount'
     ]);
+    expect(catalog.categories.find(c => c.key === 'abonements').actions.map(a => a.key)).toEqual(abonementActions);
     expect(catalog.accounts.map(a => Number(a.id))).toContain(-2);
     expect(catalog.accounts.map(a => Number(a.id))).not.toContain(-3);
     const target = staff + '/users/12';
@@ -172,7 +180,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect(before.data.cashboxesWrite).toBe(false);
     expect(before.data.actions).toContain('accounts');
     const saved = await ok('PUT', target, {
-      version: current.version, source: { type: 'template', id: 'role-admin', version: 3 }
+      version: current.version, source: { type: 'template', id: 'role-admin', version: 4 }
     });
     const after = await request('GET', '/api/finance/access', undefined, 'admin');
     expect(after.data.cashboxesWrite).toBe(false);
@@ -191,6 +199,86 @@ isolated('staff permission editor against PostgreSQL', () => {
     await pool.query(`INSERT INTO staff_permission_audit(salon_id,actor_id,subject_type,subject_id,event,version,changed_keys)
       VALUES(2,20,'user',21,'save',1,'{}')`);
     expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(8).fill(false));
+  });
+  test('abonement defaults are granted only within the role and legacy finance saves keep them', async () => {
+    const { getAbonementAccess } = require('./services/abonement-access');
+    for (const [userId, role, actions] of [
+      [10, 'owner', abonementActions], [14, 'admin', abonementActions],
+      [15, 'admin_cashier', operationalAbonementActions], [16, 'specialist', []]
+    ]) {
+      expect(await getAbonementAccess({ salonId: 1, userId, role })).toEqual(abonementAccess(actions));
+    }
+    const catalog = await ok('GET', staff + '/catalog');
+    expect(catalog.templates.find(t => t.id === 'role-admin_cashier').policy.actions.filter(k => abonementActions.includes(k)))
+      .toEqual(operationalAbonementActions);
+    await ok('PUT', '/api/finance/permissions/14', employeePolicy);
+    const target = staff + '/users/14';
+    expect((await ok('GET', target)).policy.actions).toEqual(expect.arrayContaining(abonementActions));
+    expect(await getAbonementAccess({ salonId: 1, userId: 14, role: 'admin' })).toEqual(abonementAccess(abonementActions));
+    expect((await request('PUT', staff + '/users/10', { version: 0, policy: employeePolicy })).status).toBe(404);
+  });
+  test('existing explicit snapshots leave new abonement actions off without clearing appointment grants', async () => {
+    const { getAbonementAccess } = require('./services/abonement-access');
+    const { getAppointmentAccess } = require('./services/appointment-access');
+    const session = { salonId: 2, userId: 22, role: 'admin' };
+    await pool.query(`INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline,appointment_actions)
+      VALUES(2,22,1,$1,$2)`, [employeePolicy, ['viewPhone']]);
+    await pool.query(`INSERT INTO staff_permission_audit(salon_id,actor_id,subject_type,subject_id,event,version,changed_keys)
+      VALUES(2,20,'user',22,'save',1,'{}')`);
+    expect((await getAppointmentAccess(session)).viewPhone).toBe(true);
+    expect(await getAbonementAccess(session)).toEqual(abonementAccess([]));
+    expect(await getAbonementAccess({ salonId: 1, userId: 14, role: 'admin' })).toEqual(abonementAccess(abonementActions));
+  });
+  test('abonement assignment enforces role ceilings for direct grants, custom templates and staff copies', async () => {
+    const { getAbonementAccess } = require('./services/abonement-access');
+    const all = { actions: abonementActions, accounts: null, historyDays: null };
+    const sourcePath = staff + '/users/14';
+    const source = await ok('PUT', sourcePath, { version: (await ok('GET', sourcePath)).version, policy: all });
+    const template = await ok('POST', staff + '/templates', { name: 'Abonements', policy: all });
+
+    const cashierPath = staff + '/users/15';
+    const cashier = await ok('GET', cashierPath);
+    expect(cashier.allowedAbonementActions).toEqual(operationalAbonementActions);
+    expect((await request('PUT', cashierPath, { version: cashier.version, policy: all })).status).toBe(400);
+    const fromTemplate = { type: 'template', id: template.id, version: template.version };
+    const preview = await ok('POST', cashierPath + '/preview', { version: cashier.version, source: fromTemplate });
+    expect(preview.policy.actions).toEqual(operationalAbonementActions);
+    expect(preview.excluded).toEqual(managementAbonementActions);
+    const saved = await ok('PUT', cashierPath, { version: cashier.version, source: fromTemplate });
+    expect(saved.policy.actions).toEqual(operationalAbonementActions);
+    const cashierSession = { salonId: 1, userId: 15, role: 'admin_cashier' };
+    expect(await getAbonementAccess(cashierSession)).toEqual(abonementAccess(operationalAbonementActions));
+
+    const specialistPath = staff + '/users/16';
+    const specialist = await ok('GET', specialistPath);
+    expect(specialist.allowedAbonementActions).toEqual([]);
+    const copied = await ok('PUT', specialistPath, { version: specialist.version,
+      source: { type: 'user', id: 14, version: source.version }
+    });
+    expect(copied.policy.actions).toEqual([]);
+    expect(copied.excluded).toEqual(abonementActions);
+    expect(await getAbonementAccess({ salonId: 1, userId: 16, role: 'specialist' })).toEqual(abonementAccess([]));
+    expect((await ok('GET', sourcePath)).policy).toEqual(all);
+
+    await ok('PUT', cashierPath, { version: saved.version, policy: { ...all, actions: ['redeemAbonement'] } });
+    await ok('PUT', '/api/finance/permissions/15', employeePolicy);
+    expect(await getAbonementAccess(cashierSession)).toEqual(abonementAccess(['redeemAbonement']));
+    expect((await ok('GET', cashierPath)).policy.actions).toEqual(['view', 'redeemAbonement']);
+
+    await pool.query('UPDATE users SET role=$1 WHERE salon_id=$2 AND id=$3', ['admin_cashier', 1, 14]);
+    expect(await getAbonementAccess({ salonId: 1, userId: 14, role: 'admin_cashier' }))
+      .toEqual(abonementAccess(operationalAbonementActions));
+    expect((await ok('GET', sourcePath)).policy.actions).toEqual(operationalAbonementActions);
+
+    await pool.query('UPDATE users SET role=$1 WHERE salon_id=$2 AND id=$3', ['admin', 1, 14]);
+    const adminSession = { salonId: 1, userId: 14, role: 'admin' };
+    expect(await getAbonementAccess(adminSession)).toEqual(abonementAccess(abonementActions));
+
+    await pool.query('UPDATE users SET role=$1 WHERE salon_id=$2 AND id=$3', ['admin_cashier', 1, 14]);
+    const demoted = await ok('GET', sourcePath);
+    await ok('PUT', sourcePath, { version: demoted.version, policy: demoted.policy });
+    await pool.query('UPDATE users SET role=$1 WHERE salon_id=$2 AND id=$3', ['admin', 1, 14]);
+    expect(await getAbonementAccess(adminSession)).toEqual(abonementAccess(operationalAbonementActions));
   });
   test('appointment overrides are salon scoped and survive independent finance edits', async () => {
     const { getAppointmentAccess } = require('./services/appointment-access');

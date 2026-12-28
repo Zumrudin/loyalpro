@@ -55,7 +55,7 @@ async function main() {
           record.servicesVersion = 'b'.repeat(64);
           return send({recordId: 101});
         }
-        if (url.pathname === '/api/auth/me') return send({ id: 1, role, name: 'Синтетический сотрудник', salon_id: 1 });
+        if (url.pathname === '/api/auth/me') return send({ id: 1, role, abonementAccess: specialist ? {} : {sellAbonement:true,redeemAbonement:true,undoAbonement:true,refundAbonement:true,adjustAbonement:true}, name: 'Синтетический сотрудник', salon_id: 1 });
         if (url.pathname === '/api/journal/day') return send({ date: url.searchParams.get('date'), staff, records: [record], services: [{ id: 1, title: 'Синтетическая услуга', duration: 60, cost: 100, staffIds: [1] }], capabilities, appointmentAccess, fetchedAt: date + 'T06:00:00Z' });
         if (url.pathname === '/api/journal/day-summary') return send({ date: url.searchParams.get('date'), total: 100, clientCount: 1, capabilities });
         if (url.pathname === '/api/journal/records/101') return send(record);
@@ -66,7 +66,9 @@ async function main() {
         if (url.pathname === '/api/journal/clients/summary') return send({ clientId: 7, visits: { success: 1, fail: 0 }, lastVisits: [], abonements: [] });
         if (url.pathname === '/api/home-care/journal-context') return send({ client_name: 'Тест', client_id: 7, record_id: 101 });
         if (url.pathname === '/api/home-care') return send({ total: 1, rows: [{ id: 1, record_id: 101, created_at: date }] });
-        if (url.pathname === '/api/stock/dictionaries') return send({ storages: [{id:1,title:'Косметика',for_sale:true}], staff: [{id:3,title:'Сотрудник'}] });
+        if (['/api/stock/dictionaries','/api/stock/sales/abonement-options'].includes(url.pathname)) return send({ storages: [{id:1,title:'Косметика',for_sale:true}], staff: [{id:3,title:'Сотрудник'}] });
+        if (url.pathname === '/api/stock/sales/abonement-clients') return send({clients:[{id:7,name:'Тест'}]});
+        if (url.pathname === '/api/stock/sales/abonement-clients/7') return send({id:7,displayName:'Тест',firstName:'Тест'});
         if (url.pathname === '/api/stock/clients/7') return send({id:7,displayName:'Тест',phone:String(7*10**10)});
         if (url.pathname === '/api/clients') return send({clients:[{id:7,name:'Тест'}]});
         if (url.pathname === '/api/stock/goods') return send({goods:[{id:1,title:'Крем',category_path:[{title:'Косметика'}],sale_price:100}]});
@@ -147,6 +149,29 @@ async function main() {
         assert.equal(await page.$$('.jr-draggable, .jr-resize, [data-staff-action]').then(elements => elements.length), 0);
       }
       if (role === 'admin_cashier') {
+        await page.click('#jrSummaryPlus');
+        await page.waitForSelector('#jrSalePopup:not([hidden])');
+        assert.equal(await page.$eval('[data-jr-sale="goods"]',el=>getComputedStyle(el).display),'none');
+        await page.click('[data-jr-sale="abonement"]');
+        await page.waitForSelector('[data-stock-sale-pass="1"]', {visible:true,timeout:5000});
+        assert.equal(await page.$('[data-stock-sale-good]'),null);
+        await page.click('[data-stock-sale-pass="1"]');
+        await page.click('#stockSalePicker footer button');
+        assert.equal(await page.$('#stockSaleGift'),null);
+        assert(await page.$eval('#stockSaleSaveUnpaid',el=>el.hidden));
+        await page.type('#stockSaleClientSearch','Тест');
+        await page.locator('[data-stock-sale-client="0"]').click();
+        await page.waitForFunction(()=>document.getElementById('stockSaleName').value);
+        assert.equal(await page.$('#stockSalePhone'),null);
+        await page.select('#stockSaleStaff','3');
+        await page.click('#stockSaleSave');
+        await page.locator('#stockSaleCheckout [data-method="card"]').click();
+        const draft=await page.evaluate(()=>stockSaleDraft());
+        assert.deepEqual(draft.lines,[]);
+        assert.equal(draft.abonements[0].typeId,1);
+        assert.deepEqual(draft.payments,[{method:'card',amount:200}]);
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#stockSaleModal:not([open])');
         await page.locator('.jr-cell-free[data-time]').click();
         await page.waitForSelector('#jrClientSearch', { visible: true });
         await page.type('#jrClientSearch', 'test');
@@ -239,9 +264,9 @@ async function main() {
         assert(journalRequests.every(request => granted && request.method === 'POST' && request.path === '/api/journal/sessions' || request.method === 'GET' && /^\/api\/journal\/(?:day|day-summary|week|month|records\/101(?:\/history)?)$/.test(request.path)));
         assert(!requests.some(request => /^\/api\/(?:clients|stock|chat)/.test(request.path)));
       }
-      if (role === 'admin_cashier') assert(!requests.some(request => /^\/api\/(?:clients|stock)/.test(request.path)));
+      if (role === 'admin_cashier') assert(!requests.some(request => /^\/api\/(?:clients|stock)/.test(request.path) && !['/api/stock/sales/abonement-options','/api/stock/sales/abonement-clients','/api/stock/sales/abonement-clients/7'].includes(request.path)));
       assert(requests.every(request => request.method === 'GET' || (request.method === 'POST' && (
-        (role === 'owner' && request.path === '/api/abonements/codes/suggest') ||
+        (['owner','admin_cashier'].includes(role) && request.path === '/api/abonements/codes/suggest') ||
         (granted && request.path === '/api/journal/sessions')
       ))), 'Only code previews and the synthetic service edit may be submitted');
       assert.deepEqual(errors, [], 'No uncaught browser errors');

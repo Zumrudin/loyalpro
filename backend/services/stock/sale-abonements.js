@@ -82,6 +82,16 @@ async function read(salonId, documentId, q = (sql, args) => db.query(sql, args))
   return rows;
 }
 
+async function hasLegacyLines(salonId, documentId, q = (sql, args) => db.query(sql, args)) {
+  const { rows: [result] } = await q(`SELECT EXISTS(
+    SELECT 1 FROM stock_movements m JOIN yclients_goods_catalog g ON g.salon_id=m.salon_id AND g.id=m.good_row_id
+    WHERE m.salon_id=$1 AND m.document_id=$2 AND m.deleted_at IS NULL AND g.loyalty_abonement_type_id IS NOT NULL
+    UNION ALL SELECT 1 FROM appointment_goods_codes
+    WHERE salon_id=$1 AND document_id=$2 AND kind='abonement'
+  ) AS has_abonement`, [salonId, documentId]);
+  return result?.has_abonement === true;
+}
+
 function response(rows) {
   return rows.length ? { abonements: rows.map(row => ({
     typeId: row.type_id, title: row.type_snapshot.title, cost: Number(row.cost),
@@ -133,4 +143,4 @@ async function cancel(q, salonId, userId, documentId, reason) {
   }
 }
 
-module.exports = { requested, price, insert, read, response, issue, cancel, MAX_SALE_KOP };
+module.exports = { requested, price, insert, read, hasLegacyLines, response, issue, cancel, MAX_SALE_KOP };

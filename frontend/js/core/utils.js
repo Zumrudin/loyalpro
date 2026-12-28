@@ -54,6 +54,14 @@ function g(id) {
   return el ? el.value : '';
 }
 
+function abonementAllows(action) {
+  return typeof ME !== 'undefined' && ME?.abonementAccess?.[action] === true;
+}
+
+function abonementRegisterAllowed() {
+  return abonementAllows('viewAbonements') && ['owner', 'admin', 'admin_cashier'].includes(ME.role);
+}
+
 // ── Counter Animation ─────────────────────────────────────────
 function animateCount(el, toRaw, opts = {}) {
   if (!el) return;

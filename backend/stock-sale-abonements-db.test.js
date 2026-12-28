@@ -246,6 +246,29 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
     expect((await quote()).amount).toBe(250);
   });
 
+  test('cashier sells by local client id, refund scope is rechecked on preview, save and replay', async () => {
+    await mockPool.query("INSERT INTO users(id,salon_id,role) VALUES(6,1,'admin_cashier')");
+    const options={paidAbonementsOnly:true,authorizeAbonement:jest.fn()};
+    const sale=draft({phone:undefined,docDate:new Date(Date.now()-60000).toISOString()});
+    const result=await sales.abonementClients(1,'Synthetic',false);
+    expect(result.clients).toEqual([{id:7,name:'Synthetic client'}]);
+    expect((await sales.abonementClients(1,phone,false)).clients).toEqual([]);
+    await expect(sales.create(1,6,{...sale,clientId:17},options)).rejects.toMatchObject({status:404});
+    const doc=await sales.create(1,6,sale,options);
+    expect(options.authorizeAbonement).toHaveBeenCalled();
+    const id=doc.abonements[0].passId;
+    const run=(body,access)=>docs.transaction(1,query=>require('./services/abonements/refund')
+      .processRefund({query},1,6,id,body,access));
+    const denied={granted:true,accounts:[],historyDays:null,actions:[]};
+    await expect(run(null,denied)).rejects.toMatchObject({status:403});
+    const {version}=await run();
+    const body={version,requestId:randomUUID()};
+    await expect(run(body,denied)).rejects.toMatchObject({status:403});
+    await expect(run(body)).resolves.toMatchObject({amount:250});
+    await expect(run(body,denied)).rejects.toMatchObject({status:403});
+    await expect(run(body)).resolves.toMatchObject({replayed:true});
+  });
+
   test('refund prices every use at full price, protects other lines and concurrent retries', async () => {
     const {processRefund,calculate} = require('./services/abonements/refund');
     expect(calculate(54000,[{quantity:3,price_min:5500}]).amount).toBe(37500);

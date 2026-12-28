@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '../frontend');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const nav = fs.readFileSync(path.join(root, 'js/core/nav.js'), 'utf8');
+const utils = fs.readFileSync(path.join(root, 'js/core/utils.js'), 'utf8');
 const workday = fs.readFileSync(path.join(root, 'js/pages/workday.js'), 'utf8');
 
 function navigation(role) {
@@ -20,6 +21,7 @@ function navigation(role) {
       return requested ? items.filter(item => item.dataset.p === requested[1]) : items;
     },
   } });
+  vm.runInContext(utils, context);
   vm.runInContext(nav, context);
   return { context, items, start: context.applyRoleNav(role) };
 }

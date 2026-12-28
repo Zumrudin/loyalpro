@@ -13,12 +13,13 @@ const operations = require('../services/stock/operations');
 const operationsExport = require('../services/stock/operations-export');
 const stockHistory = require('../services/stock/history');
 const { StockError } = require('../services/stock/model');
+const { getAbonementAccess } = require('../services/abonement-access');
+const { getAppointmentAccess } = require('../services/appointment-access');
+const { normalizePolicy } = require('../services/finance-access-policy');
 const { parseGoodsQuery, parseDocsQuery, parseTurnoverQuery, parseOperationsQuery } = require('../services/stock/query');
 const { getReference } = require('../services/journal/reference-cache');
 const { createLogger } = require('../logger');
 const logger = createLogger('StockAPI');
-
-router.use(auth, requireRole('owner', 'admin'));
 
 const wrap = (label, fn) => async (req, res) => {
   try { await fn(req, res); } catch (e) {
@@ -33,6 +34,48 @@ const id = (req) => { const n = Number(req.params.id); return Number.isInteger(n
 const bodyOf = (req) => (req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {});
 const optId = (v) => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n > 0 ? n : NaN; };
 const optStr = (v, max) => (v === undefined || v === null || v === '' ? null : (typeof v === 'string' && v.length <= max ? v : NaN));
+
+async function assertAbonementAccess(req, permission, q) {
+  if ((await getAbonementAccess(req.user, q))[permission] !== true)
+    throw new StockError('Недостаточно прав для работы с абонементами.', 403, 'forbidden');
+}
+async function authorizeAbonementCancellation(req, q) {
+  await assertAbonementAccess(req, 'refundAbonement', q);
+  if (req.user.role === 'owner') return;
+  const { rows: [row] } = await q('SELECT policy FROM finance_user_permissions WHERE salon_id=$1 AND user_id=$2',
+    [req.user.salonId, req.user.userId]);
+  return row?.policy ? normalizePolicy(row.policy) : undefined;
+}
+const saleStaff = requireRole('owner', 'admin', 'admin_cashier');
+const canViewPhone = async req => (await getAppointmentAccess(req.user)).viewPhone === true;
+const passSaleLookup = (label, handler) => wrap(label, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  await assertAbonementAccess(req, 'sellAbonement');
+  res.json(await handler(req));
+});
+
+router.get('/sales/abonement-options', auth, saleStaff, passSaleLookup('pass-sale-options', async req => {
+  const salonId = req.user.salonId;
+  const [staffRaw, paymentMethods, viewPhone] = await Promise.all([getReference(salonId, 'staff'), salePaymentMethods(salonId), canViewPhone(req)]);
+  const staff = (Array.isArray(staffRaw) ? staffRaw : []).filter(s => s && !s.fired).map(s => ({ id: s.id, name: s.name }));
+  return { staff, paymentMethods, canViewPhone: viewPhone };
+}));
+router.get('/sales/abonement-clients', auth, saleStaff, passSaleLookup('pass-sale-clients', async req =>
+  sales.abonementClients(req.user.salonId, req.query.q, await canViewPhone(req))));
+router.get('/sales/abonement-clients/:clientId', auth, saleStaff, passSaleLookup('pass-sale-client', async req => {
+  const viewPhone = await canViewPhone(req);
+  const { email, phone, ...client } = await sales.clientDetail(req.user.salonId, req.params.clientId);
+  return viewPhone ? { ...client, phone } : client;
+}));
+router.post('/sales', auth, saleStaff, wrap('sale-create', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.status(201).json({ document: await sales.create(req.user.salonId, req.user.userId, bodyOf(req), {
+    authorizeAbonement: q => assertAbonementAccess(req, 'sellAbonement', q),
+    paidAbonementsOnly: req.user.role === 'admin_cashier',
+  }) });
+}));
+
+router.use(auth, requireRole('owner', 'admin'));
 
 // ── Настройки ──
 router.get('/settings', wrap('settings', async (req, res) => res.json(await store.getSettings(req.user.salonId))));
@@ -237,7 +280,8 @@ router.post('/documents/:id/payments/:paymentId/cancel', wrap('receipt-payment-c
 router.post('/documents/:id/cancel', wrap('document-cancel', async (req, res) => {
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
   res.set('Cache-Control', 'no-store');
-  res.json(await documents.cancel(req.user.salonId, req.user.userId, did, bodyOf(req).reason));
+  res.json(await documents.cancel(req.user.salonId, req.user.userId, did, bodyOf(req).reason,
+    q => authorizeAbonementCancellation(req, q)));
 }));
 router.post('/inventories', wrap('inventory-create', async (req, res) => {
   res.status(201).json(await documents.inventoryCreate(req.user.salonId, req.user.userId, bodyOf(req)));
@@ -260,12 +304,12 @@ router.post('/openings/reset', requireRole('owner'), wrap('opening-reset', async
   res.json(await documents.openingReset(salon, req.user.userId, bodyOf(req)));
 }));
 
-router.get('/sales/payment-methods', wrap('sale-payment-methods', async (req, res) => {
+async function salePaymentMethods(salonId) {
   const { get } = require('../services/finance-payment-defaults');
-  const settings = await get(req.user.salonId);
+  const settings = await get(salonId);
   const methods = { cash: settings.sale?.cash?.enabled !== false, card: settings.sale?.card?.enabled !== false };
   if (['cash','card'].some(method => settings.sale?.[method]?.accountId != null)) {
-    const accounts = await require('../services/finance-cashboxes').available(req.user.salonId);
+    const accounts = await require('../services/finance-cashboxes').available(salonId);
     methods.titles = {};
     for (const method of ['cash','card']) {
       const id = settings.sale?.[method]?.accountId;
@@ -275,21 +319,22 @@ router.get('/sales/payment-methods', wrap('sale-payment-methods', async (req, re
       else methods[method] = false;
     }
   }
-  res.json(methods);
-}));
-router.post('/sales', wrap('sale-create', async (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.status(201).json({ document: await sales.create(req.user.salonId, req.user.userId, bodyOf(req)) });
+  return methods;
+}
+router.get('/sales/payment-methods', wrap('sale-payment-methods', async (req, res) => {
+  res.json(await salePaymentMethods(req.user.salonId));
 }));
 router.post('/sales/:id/payments', wrap('sale-payment', async (req, res) => {
   const saleId = id(req); if (!saleId) return bad(res, ['Некорректный id продажи.']);
   res.set('Cache-Control', 'no-store');
-  res.status(201).json(await sales.addPayment(req.user.salonId, req.user.userId, saleId, bodyOf(req)));
+  res.status(201).json(await sales.addPayment(req.user.salonId, req.user.userId, saleId, bodyOf(req),
+    q => assertAbonementAccess(req, 'sellAbonement', q)));
 }));
 router.post('/goods/:id/code-reservations', wrap('goods-code-reservation', async (req, res) => {
   const goodId = id(req); if (!goodId) return bad(res, ['Некорректный id товара.']);
   const b = bodyOf(req);
-  res.status(201).json(await appointmentGoods.reserveCode(req.user.salonId, req.user.userId, goodId, b.requestId));
+  res.status(201).json(await appointmentGoods.reserveCode(req.user.salonId, req.user.userId, goodId, b.requestId,
+    q => assertAbonementAccess(req, 'sellAbonement', q)));
 }));
 router.get('/clients/:clientId', wrap('sale-client', async (req, res) => {
   res.json(await sales.clientDetail(req.user.salonId, req.params.clientId));
@@ -307,7 +352,10 @@ router.get('/records/:recordId/goods', wrap('record-goods', async(req,res) => {
   res.json(await appointmentGoods.get(req.user.salonId, recordIdOf(req), clientId));
 }));
 router.put('/records/:recordId/goods', wrap('record-goods-save', async(req,res) => {
-  res.json(await appointmentGoods.save(req.user.salonId, req.user.userId, recordIdOf(req), bodyOf(req)));
+  res.json(await appointmentGoods.save(req.user.salonId, req.user.userId, recordIdOf(req), bodyOf(req), {
+    authorizeAbonement: q => assertAbonementAccess(req, 'sellAbonement', q),
+    authorizeAbonementCancel: q => assertAbonementAccess(req, 'refundAbonement', q),
+  }));
 }));
 router.get('/records/:recordId/consumables', wrap('record-consumables', async(req,res)=>res.json(await consumables.forRecord(req.user.salonId,recordIdOf(req)))));
 router.put('/records/:recordId/consumables', wrap('record-consumables-save', async(req,res) => {

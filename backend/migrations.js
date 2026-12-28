@@ -4209,6 +4209,7 @@ CREATE TABLE IF NOT EXISTS staff_permission_assignments (
   FOREIGN KEY(salon_id,user_id) REFERENCES users(salon_id,id) ON DELETE CASCADE
 );
 ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS appointment_actions TEXT[];
+ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS abonement_actions TEXT[];
 CREATE OR REPLACE FUNCTION bump_staff_permission_role_version() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
 BEGIN

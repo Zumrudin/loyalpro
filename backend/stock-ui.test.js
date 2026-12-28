@@ -43,7 +43,7 @@ function harness() {
     api: jest.fn(),
     fetch: jest.fn(),
     TOKEN: 'synthetic-token',
-    ME: { role: 'owner' },
+    ME: { role: 'owner', abonementAccess: { sellAbonement: true, refundAbonement: true } },
     location: { hash: '#stock' },
     window: { confirm: jest.fn(() => true) },
     URLSearchParams,
@@ -51,6 +51,7 @@ function harness() {
     setTimeout,
     clearTimeout,
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/core/utils.js'), 'utf8'), ctx);
   for (const file of files)
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/pages', file), 'utf8'), ctx, {
       filename: file,
@@ -279,13 +280,54 @@ test('sale UI renders a calculated row amount and read-only client fields', () =
   expect(html).toContain('readonly');
   expect(html).not.toContain('undefined');
 });
-test('only the owner and administrators see the abonement picker', () => {
+test('the abonement picker requires a granted sale permission', () => {
   const { ctx } = harness();
-  for (const role of ['owner', 'admin', 'admin_cashier', 'specialist']) {
-    ctx.ME.role = role;
+  for (const [role, sellAbonement] of [['owner', true], ['admin', false], ['admin_cashier', true], ['specialist', false]]) {
+    ctx.ME = { role, abonementAccess: { sellAbonement } };
     const form = ctx.stockSaleFormHtml({ staff: [], storages: [] }, {});
-    expect(form.includes('stockSaleChooseAbonement')).toBe(['owner', 'admin'].includes(role));
+    expect(form.includes('stockSaleChooseAbonement')).toBe(sellAbonement);
   }
+});
+test('cashier opens a paid abonement sale with only its scoped data', async () => {
+  const h = harness();
+  h.ctx.ME = { role: 'admin_cashier', abonementAccess: { sellAbonement: true } };
+  h.ctx.stockApi = jest.fn().mockResolvedValue({ staff: [{id: 10, name: 'Synthetic'}], paymentMethods: { cash: true } });
+  h.ctx.stockSaleShowGoods = jest.fn();
+  h.get('stockSaleModal').setAttribute = jest.fn();
+  await h.ctx.stockSaleOpen();
+  expect(h.ctx.stockApi).not.toHaveBeenCalled();
+  await h.ctx.stockSaleOpen({ kind: 'abonement', fromJournal: true });
+  expect(h.ctx.stockApi.mock.calls).toEqual([['/sales/abonement-options']]);
+  expect(h.ctx.stockSaleShowGoods).toHaveBeenCalledWith(true);
+  expect(h.get('stockSaleSaveUnpaid').hidden).toBe(true);
+  expect(h.get('stockSaleSaveUnpaid').disabled).toBe(true);
+  const form = h.get('stockSaleBody').innerHTML;
+  expect(form).toContain('Продажа абонемента');
+  expect(form).toContain('Synthetic');
+  for (const control of ['stockSaleStorage', 'stockSalePhone', 'stockSaleEmail', 'stockSaleGift', 'Добавить товар']) expect(form).not.toContain(control);
+  h.run('_stockSale.clientId = 7; _stockSale.client = { displayName: "Synthetic" };');
+  h.get('stockSaleStaff').value = '10';
+  h.get('stockSaleCash').value = '40';
+  h.ctx.stockReadLines = () => [{ typeId: 5, qty: 1, costPerUnit: 40, discount: 0 }];
+  const draft = h.ctx.stockSaleDraft();
+  expect(draft).toMatchObject({ clientId: 7, lines: [], payments: [{method: 'cash', amount: 40}] });
+  expect(draft).not.toHaveProperty('phone');
+});
+test('stock abonement document controls use the separate refund and sale permissions', () => {
+  const { ctx } = harness();
+  const document = { id: 8, kind: 'sale', origin: 'loyalpro', status: 'posted', outstandingAmount: 10, abonements: [{ title: 'Synthetic pass' }] };
+  ctx.ME = { role: 'admin', abonementAccess: { refundAbonement: true } };
+  expect(ctx.stockDocumentHtml(document)).toContain('Отменить документ');
+  expect(ctx.stockDocumentHtml(document)).not.toContain('Принять оплату');
+  ctx.ME.abonementAccess = { sellAbonement: true };
+  expect(ctx.stockDocumentHtml(document)).toContain('Принять оплату');
+  expect(ctx.stockDocumentHtml(document)).not.toContain('Отменить документ');
+  const legacy = { ...document, abonements: [], hasAbonements: true };
+  expect(ctx.stockDocumentHtml(legacy)).toContain('Принять оплату');
+  expect(ctx.stockDocumentHtml(legacy)).not.toContain('Отменить документ');
+  const goods = { ...document, abonements: [] };
+  expect(ctx.stockDocumentHtml(goods)).toContain('Принять оплату');
+  expect(ctx.stockDocumentHtml(goods)).toContain('Отменить документ');
 });
 test('mixed sale uses one payment total and sends only the selected types and quantities', () => {
   const h = harness();

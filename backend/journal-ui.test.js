@@ -9,6 +9,7 @@ const readJr = file => fs.readFileSync(path.join(__dirname, '../frontend/js/page
 const JR_SOURCES = JR_FILES.map(file => ({ file, code: readJr(file) }));
 const JR_ALL = JR_SOURCES.map(s => s.code).join('\n');
 const phoneBundle = fs.readFileSync(path.join(__dirname, '../frontend/vendor/libphonenumber-1.13.19.js'), 'utf8');
+const utils = fs.readFileSync(path.join(__dirname, '../frontend/js/core/utils.js'), 'utf8');
 function harness(documentOverrides = {}) {
   const nodes = new Map();
   const get = id => {
@@ -18,7 +19,9 @@ function harness(documentOverrides = {}) {
     return nodes.get(id);
   };
   let uuid = 0;
-  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get, createElement: () => ({}), ...documentOverrides }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner' }, notify: jest.fn(), fetch: jest.fn(), confirm: jest.fn(() => false) });
+  const context = vm.createContext({ UIEvents: require('../frontend/js/core/ui-events.js'), document: { getElementById: get, createElement: () => ({}), ...documentOverrides }, Date, URL, URLSearchParams, AbortController, setTimeout, clearTimeout, encodeURIComponent, crypto: { randomUUID: () => 'synthetic-uuid-' + (++uuid) }, TOKEN: 'synthetic-token', ME: { role: 'owner', abonementAccess: { sellAbonement: true, redeemAbonement: true, undoAbonement: true } }, fetch: jest.fn(), confirm: jest.fn(() => false) });
+  vm.runInContext(utils, context);
+  context.notify = jest.fn();
   vm.runInContext(phoneBundle, context);
   for (const s of JR_SOURCES) vm.runInContext(s.code, context, { filename: s.file });
   // Financial request races are covered separately; these tests isolate grid/card APIs.
@@ -471,6 +474,50 @@ function passPaymentOptions(applied = false) {
   methods:options.methods.map(method => ({...method,limit:Math.min(method.limit,due)})),
  };
 }
+test.each([
+  [{ redeemAbonement:true }, true, false],
+  [{ undoAbonement:true }, false, true],
+  [undefined, false, false],
+])('cashier visit can apply and undo passes independently with %j', async (access, redeem, undo) => {
+  const h = harness();
+  h.context.ME = { role:'admin_cashier', abonementAccess:access };
+  h.run('journal.data = { appointmentAccess: { editDiscount: false } }');
+  const options = { ...passPaymentOptions(), savedAbonements:[passOption] };
+  h.context.jrApi = jest.fn().mockResolvedValueOnce(options).mockResolvedValue({ options });
+  await h.context.jrOpenPayment(8);
+  const html = h.get('jrModalBody').innerHTML;
+  expect(html.includes('data-apply-abonement')).toBe(redeem);
+  expect(html.includes('data-undo-pass')).toBe(undo);
+  await h.context.jrChooseAbonement(0);
+  await h.context.jrUndoPass(0);
+  expect(h.context.jrApi.mock.calls.slice(1).map(([, body]) => ({
+    abonements: body.abonements, removeAbonements: body.removeAbonements,
+  }))).toEqual(redeem ? [{ abonements:[passChoice] }] : undo ? [{ removeAbonements:[{ passId:7,version:passOption.version }] }] : []);
+});
+test('cashier can open an abonement sale from the journal without the goods sale', async () => {
+  const h = harness({ querySelectorAll: () => [] });
+  h.context.ME = { role:'admin_cashier', abonementAccess:{ sellAbonement:true } };
+  h.context._navAllowed = jest.fn(() => false);
+  h.context.stockSaleOpen = jest.fn(async () => { h.get('stockSaleModal').open = true; });
+  const plus = h.get('jrSummaryPlus');
+  h.context.jrToolbarSummarySync();
+  await h.context.jrOpenSale('goods', plus);
+  await h.context.jrOpenSale('abonement', plus);
+  expect(h.context.stockSaleOpen.mock.calls).toEqual([[{ kind:'abonement', fromJournal:true }]]);
+});
+test('a visit goods sale shows the separate legacy abonement permissions', () => {
+  const h = harness();
+  h.context.ME = { role:'admin', abonementAccess:{ refundAbonement:true } };
+  h.context.stockMoney = String;
+  h.run(`jrStockState.record = { id: 8 }; jrStockState.goods = {
+    lines: [{ kind:'abonement', documentId:32, title:'Synthetic', qty:1, price:40 }],
+    documents: [{ id:32, outstanding:40 }, { id:33, outstanding:20 }],
+  }; jrStockRenderLines();`);
+  expect(h.get('jrGoodsPayment').innerHTML).not.toContain('data-jr-good-pay="32"');
+  expect(h.get('jrGoodsPayment').innerHTML).toContain('data-jr-good-pay="33"');
+  expect(h.get('jrGoodsLines').innerHTML).toMatch(/data-jr-good-field="price"[^>]+disabled/);
+  expect(h.get('jrGoodsLines').innerHTML).not.toMatch(/data-jr-good-remove="0"[^>]+disabled/);
+});
 test('eligible pass appears automatically, explicit preview discounts the full service, and save includes cash for the remainder', async () => {
  const h=harness();h.context.loadJournal=jest.fn();
  h.context.jrApi=jest.fn()
@@ -564,9 +611,10 @@ test('changed pass on saving offers refresh and keeps the selected pass visible'
  expect(h.context.jrSessionPending()).toBe(false);
  expect(h.run('journal.payment.data.due')).toBe(100);
 });
-test.each(['admin_cashier','owner'])('pass choices are unavailable without discount rights for %s', async role => {
+test.each(['admin_cashier','admin'])('pass choices are unavailable without the redeem permission for %s', async role => {
  const h=harness();h.context.ME.role=role;
- h.run("journal.data = { appointmentAccess: { editDiscount: false } };");
+ h.context.ME.abonementAccess.redeemAbonement = false;
+ h.run("journal.data = { appointmentAccess: { editDiscount: true } };");
  h.context.jrApi=jest.fn().mockResolvedValue(passPaymentOptions());
  await h.context.jrOpenPayment(8);
  expect(h.get('jrModalBody').innerHTML).not.toContain('TEST-7');

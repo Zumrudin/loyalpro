@@ -1,4 +1,5 @@
 'use strict';
+jest.mock('./services/abonement-access',()=>({getAbonementAccess:async()=>({})}));
 jest.mock('./services/appointment-access', () => ({
   ...jest.requireActual('./services/appointment-access'), getAppointmentAccess: jest.fn(),
 }));

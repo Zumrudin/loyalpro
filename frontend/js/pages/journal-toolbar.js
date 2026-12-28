@@ -19,24 +19,26 @@ function jrToolbarSync() {
   jrMobileWeekRender(input.value, mobile);
   jrMobileStockSync(mobile);
 }
-function jrSaleAllowed() {
+function jrSaleAllowed(kind) {
+  if (typeof stockSaleOpen !== 'function') return false;
+  if (kind === 'abonement') return abonementAllows('sellAbonement');
   return typeof jrCanUseStock === 'function' && jrCanUseStock() &&
-    typeof _navAllowed === 'function' && _navAllowed('stock') && typeof stockSaleOpen === 'function';
+    typeof _navAllowed === 'function' && _navAllowed('stock');
 }
 function jrMobileStockSync(mobile) {
   let button = document.getElementById('jrMobileStock');
-  const allowed = mobile && jrSaleAllowed();
-  if (!allowed) { if (button) button.hidden = true; return; }
+  const kind = jrSaleAllowed('goods') ? 'goods' : jrSaleAllowed('abonement') ? 'abonement' : null;
+  if (!mobile || !kind) { if (button) button.hidden = true; return; }
   if (!button) {
     button = document.createElement('button');
     button.id = 'jrMobileStock';
     button.className = 'jr-mobile-stock';
     button.type = 'button';
-    button.setAttribute('aria-label', 'Продажа товара');
     button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m7 8 2-5m8 5-2-5M4 8h16l-2 12H6L4 8Z"/><circle cx="18" cy="18" r="4"/><path d="M18 16v4m-2-2h4"/></svg>';
-    button.onclick = () => jrOpenSale('goods', button);
     document.getElementById('page-journal')?.appendChild(button);
   }
+  button.setAttribute('aria-label', kind === 'goods' ? 'Продажа товара' : 'Продажа абонемента');
+  button.onclick = () => jrOpenSale(kind, button);
   button.hidden = false;
 }
 // Calendar dates stay in UTC; a device's local timezone must not move a day.
@@ -118,7 +120,8 @@ function jrToolbarPopupToggle(kind, button) {
   journal.toolbarPopupButton = button;
   journal.toolbarPopupId = popup.id;
   button?.setAttribute('aria-expanded', 'true');
-  popup.querySelector('input,button')?.focus();
+  const first = kind === 'sale' ? `[data-jr-sale="${jrSaleAllowed('goods') ? 'goods' : 'abonement'}"]` : 'input,button';
+  popup.querySelector(first)?.focus();
 }
 function jrToolbarScaleRender(popup) {
   const current = Number(journal.gridStep) || (typeof jrGridStep === 'function' ? Number(jrGridStep()) : 15) || 15;
@@ -194,7 +197,7 @@ function jrToolbarDate(value) {
 }
 function jrToolbarEscape(value) { return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 async function jrOpenSale(kind, button) {
-  if (!jrSaleAllowed() || button.disabled) return;
+  if (!jrSaleAllowed(kind) || button.disabled) return;
   jrToolbarPopupClose(true);
   button.disabled = true;
   try {
@@ -207,7 +210,10 @@ async function jrOpenSale(kind, button) {
 function jrToolbarSummarySync() {
   const button = document.getElementById('jrSummaryPlus');
   if (!button) return;
-  const sale = jrSaleAllowed();
+  const sale = jrSaleAllowed('goods') || jrSaleAllowed('abonement');
+  document.getElementById('jrSalePopup')?.querySelectorAll('[data-jr-sale]').forEach(item => {
+    item.style.display = jrSaleAllowed(item.dataset.jrSale) ? '' : 'none';
+  });
   const booking = typeof jrCanCreateAppointment === 'function' && jrCanCreateAppointment();
   button.hidden = !sale && !booking;
   button.disabled = !sale && (!booking || !journal.data?.staff?.length);
@@ -215,7 +221,7 @@ function jrToolbarSummarySync() {
   button.setAttribute?.('aria-label', button.title);
   if (!sale && journal.toolbarPopupId === 'jrSalePopup') jrToolbarPopupClose(false);
   button.onclick = () => {
-    if (jrSaleAllowed()) jrToolbarPopupToggle('sale', button);
+    if (jrSaleAllowed('goods') || jrSaleAllowed('abonement')) jrToolbarPopupToggle('sale', button);
     else if (jrCanCreateAppointment()) jrForm();
   };
 }

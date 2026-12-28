@@ -6,6 +6,7 @@ const { lockTenant } = require('./finance-cashboxes');
 const { listPermissionAccounts } = require('./finance-permission-accounts');
 
 const appointment = require('./appointment-access');
+const abonement = require('./abonement-access');
 const financeLabels = {
   view: 'Просмотр операций',
   export: 'Выгрузка',
@@ -22,7 +23,8 @@ const financeLabels = {
   import: 'Импорт',
   kkm: 'Работа с ККМ',
 };
-const labels = { ...financeLabels, ...appointment.labels };
+const categoryLabels = { finance: financeLabels, appointment: appointment.labels, abonements: abonement.labels };
+const labels = { ...financeLabels, ...appointment.labels, ...abonement.labels };
 const roles = { admin: 'Администратор', admin_cashier: 'Администратор-кассир', specialist: 'Специалист' };
 const categories = [
   ['journal', 'Журнал записей'],
@@ -34,13 +36,14 @@ const categories = [
   ['overview', 'Раздел «Обзор»'],
   ['medical-documents', 'Медицинские документы'],
   ['loyalty', 'Лояльность'],
+  ['abonements', 'Абонементы'],
   ['license', 'Лицензия'],
   ['tips', 'Чаевые'],
   ['online-booking', 'Онлайн-запись'],
 ].map(([key, title]) => ({
   key,
   title,
-  actions: Object.entries(key === 'finance' ? financeLabels : key === 'appointment' ? appointment.labels : {}).map(([key, title]) => ({ key, title })),
+  actions: Object.entries(categoryLabels[key] || {}).map(([key, title]) => ({ key, title })),
 }));
 
 class PermissionError extends Error {
@@ -112,13 +115,15 @@ function effective(role, raw, assignment) {
   const actions = access.actions.filter((k) => k !== 'accounts');
   if (raw && access.actions.includes('accounts')) actions.push('accounts');
   if (raw?.cashboxView ?? access.actions.includes('accounts')) actions.push('cashbox-view');
-  return canonical([...actions, ...appointment.selectedActions(role, assignment)], stored.accounts, stored.historyDays);
+  return canonical([
+    ...actions, ...appointment.selectedActions(role, assignment), ...abonement.selectedActions(role, assignment),
+  ], stored.accounts, stored.historyDays);
 }
 // Increment the built-in version whenever its effective action list changes.
 const systemTemplates = Object.entries(roles).map(([role, name]) => ({
   id: 'role-' + role,
   name,
-  version: 3,
+  version: 4,
   system: true,
   policy: effective(role, null),
 }));
@@ -144,7 +149,7 @@ async function readUser(client, salonId, userId) {
     rows: [row],
   } = await client.query(
     `SELECT u.id,u.name,u.role,p.policy,
-      ${appointment.projection},a.baseline,a.source,COALESCE(a.version,0) AS version
+      ${appointment.projection},${abonement.projection},a.baseline,a.source,COALESCE(a.version,0) AS version
     FROM users u LEFT JOIN finance_user_permissions p ON (p.salon_id,p.user_id)=(u.salon_id,u.id)
     LEFT JOIN staff_permission_assignments a ON (a.salon_id,a.user_id)=(u.salon_id,u.id)
     WHERE u.salon_id=$1 AND u.id=$2 AND u.role=ANY($3::text[]) AND u.is_active`,
@@ -155,6 +160,7 @@ async function readUser(client, salonId, userId) {
   return {
     user,
     allowedAppointmentActions: appointment.grantable(row.role),
+    allowedAbonementActions: abonement.grantable(row.role),
     version: row.version,
     policy: effective(row.role, row.policy, row),
     baseline: row.baseline || effective(row.role, null),
@@ -250,12 +256,14 @@ async function persist(client, salonId, actorId, current, next, raw, event) {
   }
   const version = current.version + 1;
   await client.query(
-    `INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline,source,appointment_actions)
-    VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::text[]) ON CONFLICT(salon_id,user_id) DO UPDATE
+    `INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline,source,appointment_actions,abonement_actions)
+    VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::text[],$7::text[]) ON CONFLICT(salon_id,user_id) DO UPDATE
     SET version=EXCLUDED.version,baseline=EXCLUDED.baseline,source=EXCLUDED.source,
-        appointment_actions=COALESCE(EXCLUDED.appointment_actions,staff_permission_assignments.appointment_actions)`,
+        appointment_actions=COALESCE(EXCLUDED.appointment_actions,staff_permission_assignments.appointment_actions),
+        abonement_actions=COALESCE(EXCLUDED.abonement_actions,staff_permission_assignments.abonement_actions)`,
     [salonId, userId, version, JSON.stringify(next.baseline), next.source && JSON.stringify(next.source),
-      event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(appointment.labels, k)) : null],
+      event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(appointment.labels, k)) : null,
+      event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(abonement.labels, k)) : null],
   );
   const keys = changed(current.policy, next.policy);
   if (raw && hasLegacyOpening(current) !== raw.actions.includes('branch-opening'))
@@ -283,8 +291,9 @@ async function assignment(salonId, actorId, userId, body, save) {
     } = body.source ? await readSource(client, salonId, body.source) : current;
     const policy =
       body.policy === undefined ? (body.source ? baseline : current.policy) : normalizeDraft(body.policy);
-    const grantable = appointment.grantable(current.user.role);
-    const restricted = policy.actions.filter(k => Object.hasOwn(appointment.labels,k) && !grantable.includes(k));
+    const restricted = policy.actions.filter(k =>
+      (Object.hasOwn(appointment.labels, k) && !current.allowedAppointmentActions.includes(k)) ||
+      (Object.hasOwn(abonement.labels, k) && !current.allowedAbonementActions.includes(k)));
     if (restricted.length) {
       if (body.policy && save) badPolicy();
       excluded.push(...restricted);
@@ -321,7 +330,10 @@ async function saveLegacyFinance({ salonId, actorId, userId, policy, expectedVer
       policy.cashboxView ??
       (hasAccounts === hadAccounts ? current.policy.actions.includes('cashbox-view') : hasAccounts);
     const raw = { actions, accounts, historyDays, cashboxView };
-    const next = { ...current, policy: effective(current.user.role, raw, { appointment_actions: current.policy.actions }) };
+    const next = { ...current, policy: effective(current.user.role, raw, {
+      appointment_actions: current.policy.actions,
+      abonement_actions: current.policy.actions,
+    }) };
     if ((await staleAccounts(client, salonId, next.policy)).length)
       fail(400, 'Выберите действующие кассы салона.');
     const modified =

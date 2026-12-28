@@ -8,8 +8,8 @@ const root = path.resolve(__dirname, '../../frontend');
 const read = f => fs.readFileSync(path.join(root, f), 'utf8');
 async function main() {
   const original = read('index.html');
-  const scripts = ['js/core/static-events.js', 'js/core/ui-events.js', 'js/core/dynamic-events.js', 'js/core/nav.js', 'js/core/sidebar.js', 'js/core/sidebar-calendar.js', ...Array.from(original.matchAll(/<script src="(js\/pages\/journal[^"?]*\.js)[^"]*"><\/script>/g), m => m[1]), ...Array.from(original.matchAll(/<script src="(js\/pages\/stock[^"?]*\.js)[^"]*"><\/script>/g), m => m[1])];
-  const html = original.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '').replace('<html lang="ru">', '<html lang="ru" data-skin="ivory">').replace('</body>', `<script>const TOKEN='synthetic';let ME={role:'owner'};function notify(){};</script>${scripts.map(f => `<script src="/${f}"></script>`).join('')}<script>document.getElementById('loginScreen').style.display='none';document.getElementById('app').style.display='flex';applyRoleNav('owner');sidebarInit();sideCalendarInit();navTo('journal');</script></body>`);
+  const scripts = ['js/core/utils.js','js/core/static-events.js', 'js/core/ui-events.js', 'js/core/dynamic-events.js', 'js/core/nav.js', 'js/core/sidebar.js', 'js/core/sidebar-calendar.js', ...Array.from(original.matchAll(/<script src="(js\/pages\/journal[^"?]*\.js)[^"]*"><\/script>/g), m => m[1]), ...Array.from(original.matchAll(/<script src="(js\/pages\/stock[^"?]*\.js)[^"]*"><\/script>/g), m => m[1])];
+  const html = original.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '').replace('<html lang="ru">', '<html lang="ru" data-skin="ivory">').replace('</body>', `<script>const TOKEN='synthetic';let ME={role:'owner'};function notify(){};function financeMenuVisible(){return true};</script>${scripts.map(f => `<script src="/${f}"></script>`).join('')}<script>document.getElementById('loginScreen').style.display='none';document.getElementById('app').style.display='flex';applyRoleNav('owner');sidebarInit();sideCalendarInit();navTo('journal');</script></body>`);
   const browser = await puppeteer.launch({headless:true, executablePath:process.env.CHROME_PATH || '/usr/bin/google-chrome', args:['--no-sandbox','--disable-dev-shm-usage']});
   const errors = [], writes = [], days = [];
   try {
@@ -91,8 +91,9 @@ async function main() {
     await page.click('#mobileSidebarCalendar [data-date]:not(.outside)');
     assert.equal(await page.$eval('#mnavDrawer',el=>el.classList.contains('open')),false,'selecting date closes mobile drawer');
     await page.evaluate(()=>{ME={role:'specialist'};applyRoleNav('specialist');sidebarInit();sideCalendarInit();});
-    assert(await page.$eval('#sidebarCalendar',el=>el.hidden));
-    assert(await page.$eval('#mobileSidebarCalendar',el=>el.hidden));
+    assert(await page.$eval('#sidebarCalendar',el=>!el.hidden));
+    assert(await page.$eval('#mobileSidebarCalendar',el=>!el.hidden));
+    assert.equal(await page.evaluate(()=>_navAllowed('abonements')),false);
     assert(await page.$$eval('#mainNav [data-grp="stock"], #mnavList [data-grp="stock"]',els=>els.length===2 && els.every(el=>el.style.display==='none' && !el.getClientRects().length)),'both stock items are hidden from specialist');
     assert.deepEqual(writes,[]);
     assert.deepEqual(errors,[]);

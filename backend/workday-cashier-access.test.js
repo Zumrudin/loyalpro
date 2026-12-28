@@ -23,3 +23,13 @@ test.each(['specialist','admin_cashier'])('%s reaches the finance permission gua
   }
   expect(check(role,'GET','/finance-other').res.status).toHaveBeenCalledWith(403);
 });
+
+test.each([['GET','/abonements/passes'],['POST','/stock/sales'],['GET','/stock/sales/abonement-options'],
+ ['GET','/stock/sales/abonement-clients'],['GET','/stock/sales/abonement-clients/1']])('cashier reaches action guard %s %s',(method,path)=>{
+ expect(check('admin_cashier',method,path).next).toHaveBeenCalled();
+ expect(check('specialist',method,path).res.status).toHaveBeenCalledWith(403);
+});
+test.each([['GET','/stock/sales'],['GET','/stock/sales/options'],['GET','/stock/sales/abonement-clients/1/history'],
+ ['POST','/stock/sales/abonement-clients'],['POST','/stock/sales/1/payments'],['GET','/abonements-other']])('cashier denied %s %s',(method,path)=>{
+ expect(check('admin_cashier',method,path).res.status).toHaveBeenCalledWith(403);
+});

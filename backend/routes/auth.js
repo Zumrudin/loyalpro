@@ -1,3 +1,4 @@
+const { getAbonementAccess } = require('../services/abonement-access');
 const { resolveGivenName } = require('../utils/person-name');
 const router    = require('express').Router();
 const bcrypt    = require('bcryptjs');
@@ -65,7 +66,7 @@ router.post('/register', registerLimiter, async (req, res) => {
       [user.id, token, req.ip, req.headers['user-agent'] || '']
     );
     await pg.query('COMMIT');
-    res.json({ token, user: { ...user, salonName } });
+    res.json({ token, user: { ...user, salonName, abonementAccess: await getAbonementAccess(user) } });
   } catch (e) {
     if (pg) await pg.query('ROLLBACK');
     if (e.status === 403) return res.status(403).json({ error: 'Приглашение недействительно или истекло.' });
@@ -91,6 +92,7 @@ router.post('/login', loginLimiter, async (req, res) => {
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) return res.status(401).json({ error: 'Неверный email или пароль' });
 
+    const abonementAccess = await getAbonementAccess({ userId: user.id, salonId: user.salon_id, role: user.role });
     const token = jwt.sign(
       { userId: user.id, salonId: user.salon_id, role: user.role },
       JWT_SECRET, { expiresIn: '7d' }
@@ -103,7 +105,7 @@ router.post('/login', loginLimiter, async (req, res) => {
     );
     res.json({ token, user: {
       id: user.id, name: user.name, email: user.email,
-      role: user.role, salonName: user.salon_name,
+      role: user.role, salonName: user.salon_name, abonementAccess,
       must_change_password: user.must_change_password || false,
     }});
   } catch (e) { console.error('[auth]', e.message); res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
@@ -161,12 +163,14 @@ router.get('/me', auth, async (req, res) => {
     const user = await db.one(
       `SELECT u.id,u.name,u.email,u.role,u.must_change_password,
               s.name as salon_name,s.yclients_company_id
-       FROM users u JOIN salons s ON s.id=u.salon_id WHERE u.id=$1`,
-      [req.user.userId]
+       FROM users u JOIN salons s ON s.id=u.salon_id WHERE u.id=$1 AND u.salon_id=$2`,
+      [req.user.userId, req.user.salonId]
     );
     // Личное имя для приветствия: в users.name бывает и «Имя Фамилия», и
     // «Фамилия Имя» — разбор тот же, что у обращения Милы к пациентам.
     if (user) user.given_name = resolveGivenName(user.name || '') || null;
+    if (user) user.abonementAccess = await getAbonementAccess(req.user);
+    res.set('Cache-Control', 'no-store');
     res.json(user);
   } catch (e) { console.error('[auth]', e.message); res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
 });

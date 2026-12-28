@@ -63,7 +63,8 @@ async function run(){
   assert.equal(initial.abonements.length,1);
   assert.equal((await payments.localPaymentOptions(1,43,true)).abonements.length,0);
   const draft=sessions.parseSession({sessionId:randomUUID(),recordId:42,abonements:initial.abonements});
-  const save=body=>sessions.enqueue(1,9,body,{editDiscount:true});
+  await assert.rejects(sessions.enqueue(1,9,draft,{editDiscount:true,undoAbonement:true}),{status:403});
+  const save=body=>sessions.enqueue(1,9,body,{editDiscount:false,redeemAbonement:true,undoAbonement:true});
   await assert.rejects(save({...draft,payments:[{method:'account',methodId:1,amount:50}]}),/synthetic payment failure/);
   assert.equal((await db.any('SELECT id FROM abonement_events WHERE salon_id=1')).length,0);
   const saved=await save(draft);
@@ -88,8 +89,12 @@ async function run(){
   assert.equal((await db.any('SELECT id FROM abonement_events WHERE salon_id=1')).length,2);
   const undo = (recordId,items)=>sessions.parseSession({sessionId:randomUUID(),recordId,removeAbonements:items});
   assert.equal(after.savedAbonements[0].quantity,1);
+  assert.equal((await payments.localPaymentOptions(1,42,true,false)).savedAbonements,undefined);
+  const undoOnly=await payments.localPaymentOptions(1,42,false,true);
+  assert.equal(undoOnly.abonements,undefined);
+  assert.deepEqual(undoOnly.savedAbonements,after.savedAbonements);
   const cancellation = undo(42,after.savedAbonements);
-  await assert.rejects(sessions.enqueue(1,9,cancellation,{editDiscount:false}),{status:403});
+  await assert.rejects(sessions.enqueue(1,9,cancellation,{editDiscount:true,redeemAbonement:true}),{status:403});
   await assert.rejects(save(undo(43,after.savedAbonements)),{status:409});
   await assert.rejects(save({...cancellation,payments:[{method:'account',methodId:1,amount:50}]}),/synthetic payment failure/);
   assert.equal((await payments.localPaymentOptions(1,42,true)).due,50);
@@ -114,7 +119,7 @@ async function run(){
   assert.equal(full.savedAbonements[0].quantity,3);
   const removal=undo(46,full.savedAbonements);
   const balance=async()=> (await db.oneOrNone("SELECT state FROM abonement_passes WHERE salon_id=1 AND number='C'")).state.remaining.shared;
-  assert.equal((await sessions.validate(1,removal,{editDiscount:true})).options.due,125);
+  assert.equal((await sessions.validate(1,removal,{editDiscount:false,redeemAbonement:true,undoAbonement:true})).options.due,125);
   assert.equal(await balance(),1);
   const race=await Promise.allSettled([save(removal),save(undo(46,full.savedAbonements))]);
   assert.equal(race.filter(r=>r.status==='fulfilled').length,1);

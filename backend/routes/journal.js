@@ -15,6 +15,7 @@ const clientLoyalty = require('../services/journal/client-loyalty');
 const staffSchedule = require('../services/journal/staff-schedule');
 const daySummary = require('../services/journal/day-summary');
 const access = require('../services/journal/access');
+const { getAbonementAccess } = require('../services/abonement-access');
 const { getAppointmentAccess } = require('../services/appointment-access');
 router.use(auth, requireRole('owner', 'admin', 'admin_cashier', 'specialist'));
 router.use(async (req, res, next) => {
@@ -48,25 +49,26 @@ router.post('/operations/review', requireRole('owner'), handle(req => {
   if (req.body?.checkedInYclients !== true || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.operationId || '')) m.fail('Подтвердите сверку операции в YClients.');
   return service.review(req.user.salonId, req.user.userId || req.user.id, req.body.operationId);
 }));
-const canRedeem = req => ['owner','admin'].includes(req.user.role) && req.appointmentAccess.editDiscount === true;
-function paymentSession(req) {
-  if ((req.body?.abonements?.length || req.body?.removeAbonements?.length) && !canRedeem(req)) m.fail('Нет права применять абонементы.',403);
+const withPassAccess = fn => handle(async req => fn(req, await getAbonementAccess(req.user)));
+function paymentSession(req, rights) {
+  if (req.body?.abonements?.length && !rights.redeemAbonement) m.fail('Нет права применять абонементы.',403);
+  if (req.body?.removeAbonements?.length && !rights.undoAbonement) m.fail('Нет права отменять оплату абонементом.',403);
   return sessions.parseSession(req.body);
 }
-router.get('/payments/:id', handle(req => {
+router.get('/payments/:id', withPassAccess((req, rights) => {
   const id = m.nonZeroId(req.params.id);
-  return paymentsLocal.localPaymentOptions(req.user.salonId,id,canRedeem(req));
+  return paymentsLocal.localPaymentOptions(req.user.salonId,id,rights.redeemAbonement,rights.undoAbonement);
 }));
 const localSessionsOnly = handle(() => m.fail('Сохраните изменения через форму журнала LoyalPro.', 410, 'local_sessions_only'));
 router.post('/payments', localSessionsOnly);
 router.post('/payments/review', requireRole('owner'), handle(req => payments.review(req.user.salonId, req.user.userId || req.user.id, req.body)));
 // Appointment sessions use local data.
-router.post('/sessions/validate', handle(async req => {
-  const { options, overlay } = await sessions.validate(req.user.salonId, paymentSession(req), req.appointmentAccess, canRedeem(req));
+router.post('/sessions/validate', withPassAccess(async (req, rights) => {
+  const { options, overlay } = await sessions.validate(req.user.salonId, paymentSession(req, rights), { ...req.appointmentAccess, ...rights }, rights.redeemAbonement);
   return req.user.role === 'specialist' ? { ok: true } : { ok: true, options, overlay };
 }));
 // Appointment sessions are excluded from dispatch.
-router.post('/sessions', handle(req => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, paymentSession(req), req.appointmentAccess)));
+router.post('/sessions', withPassAccess((req, rights) => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, paymentSession(req, rights), { ...req.appointmentAccess, ...rights })));
 // Saved locally only; explicit dispatch executes the stored full-day snapshot.
 router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
 for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), handle(req =>
@@ -92,14 +94,14 @@ router.get('/records/:id/history', handle(req => history.load(req.user.salonId, 
 router.post('/clients/phone-match', handle(req => require('../services/journal/booking-client').lookup(req.user.salonId, req.body?.phone)));
 router.get('/clients/previous', handle(req => clientSummary.previous(req.user.salonId)));
 router.get('/clients/search', handle(req => clientSummary.search(req.user.salonId, req.query.search)));
-const passAccess = req => ({ localPasses: ['owner','admin'].includes(req.user.role) });
-router.get('/clients/summary', handle(req => clientSummary.summary(req.user.salonId, req.query, passAccess(req))));
+const passAccess = rights => ({ localPasses: Object.values(rights).some(Boolean) });
+router.get('/clients/summary', withPassAccess((req, rights) => clientSummary.summary(req.user.salonId, req.query, passAccess(rights))));
 const cardComments = require('../services/journal/card-comments');
 router.get('/clients/:id/comments', handle(req => cardComments.list(req.user.salonId, m.positiveId(req.params.id))));
 router.post('/clients/:id/comments', handle(req => cardComments.add(req.user.salonId, m.positiveId(req.params.id),
   req.user.userId || req.user.id, req.body)));
 router.get('/clients/visits', handle(req => visitHistory.load(req.user.salonId, req.query)));
-router.get('/clients/loyalty', handle(req => clientLoyalty.load(req.user.salonId, req.query, passAccess(req))));
+router.get('/clients/loyalty', withPassAccess((req, rights) => clientLoyalty.load(req.user.salonId, req.query, passAccess(rights))));
 router.get('/slots', handle(req => {
   const draft = { date: m.dateKey(req.query.date), staffId: m.positiveId(req.query.staffId) };
   if (req.query.recordId) draft.recordId = m.nonZeroId(req.query.recordId);

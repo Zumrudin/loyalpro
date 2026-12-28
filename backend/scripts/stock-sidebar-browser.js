@@ -9,9 +9,9 @@ const root = path.resolve(__dirname, '../../frontend');
 const original = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const tabs = ['storages','goods','tech-cards','docs','inventory','labels','reports','settings'];
 const labels = ['Склады','Товары','Технологические карты','Складские операции','Инвентаризация','Печать товарных ценников','Отчеты','Настройки'];
-const scripts = ['js/core/api.js','js/core/static-events.js','js/core/ui-events.js','js/core/dynamic-events.js','js/core/nav.js','js/core/sidebar.js', 'js/pages/economics-table.js','js/pages/economics.js', ...[...original.matchAll(/<script src="(js\/pages\/stock[^"?]*\.js)[^"]*"><\/script>/g)].map(m=>m[1])];
+const scripts = ['js/core/utils.js','js/core/api.js','js/core/static-events.js','js/core/ui-events.js','js/core/dynamic-events.js','js/core/nav.js','js/core/sidebar.js', 'js/pages/economics-table.js','js/pages/economics.js', ...[...original.matchAll(/<script src="(js\/pages\/stock[^"?]*\.js)[^"]*"><\/script>/g)].map(m=>m[1])];
 function shell(role) {
-  return original.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,'').replace('<html lang="ru">','<html lang="ru" data-skin="ivory">').replace('</head>','<style>*{animation:none!important;transition:none!important}</style></head>').replace('</body>',`<script>localStorage.setItem('lp_tk','synthetic');function showLbar(){};let ME={role:${JSON.stringify(role)}};function notify(){};function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}function escAttr(v){return esc(v);}window.__prints=0;window.print=()=>{window.__prints++;window.__printSnapshot={printing:document.body.classList.contains('stock-printing'),labels:document.querySelectorAll('#stockPrintArea .stock-price-label').length};};</script>${scripts.map(s=>`<script src="/${s}"></script>`).join('')}<script>document.getElementById('loginScreen').style.display='none';document.getElementById('app').style.display='flex';applyRoleNav(ME.role);sidebarInit();if(_navAllowed('stock'))navTo('stock',{keepHash:true});</script></body>`);
+  return original.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,'').replace('<html lang="ru">','<html lang="ru" data-skin="ivory">').replace('</head>','<style>*{animation:none!important;transition:none!important}</style></head>').replace('</body>',`<script>localStorage.setItem('lp_tk','synthetic');function showLbar(){};let ME={role:${JSON.stringify(role)}};function notify(){};function financeMenuVisible(){return true};function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}function escAttr(v){return esc(v);}window.__prints=0;window.print=()=>{window.__prints++;window.__printSnapshot={printing:document.body.classList.contains('stock-printing'),labels:document.querySelectorAll('#stockPrintArea .stock-price-label').length};};</script>${scripts.map(s=>`<script src="/${s}"></script>`).join('')}<script>document.getElementById('loginScreen').style.display='none';document.getElementById('app').style.display='flex';applyRoleNav(ME.role);sidebarInit();if(_navAllowed('stock'))navTo('stock',{keepHash:true});</script></body>`);
 }
 async function main() {
   const browser = await puppeteer.launch({headless:true,executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',args:['--no-sandbox','--disable-dev-shm-usage']});
@@ -67,11 +67,14 @@ async function main() {
       for(const tab of tabs.filter(t=>role==='owner'||t!=='settings')){console.log(role,tab);await choose(tab);}
       await choose('docs');
       await page.evaluate(() => stockDocumentOpen('receipt'));
-      assert.equal(await page.$eval('#stockDocPaid', el => el.checked), false);
-      await page.click('#stockDocPaid');
-      await page.select('#stockDocAccount','11');
-      const draft = await page.evaluate(() => stockDocFormDraft());
-      assert.equal(draft.paid,true);
+      assert.equal(await page.$eval('#stockReceiptPaid', el => el.checked), false);
+      await page.click('#stockReceiptPaid');
+      await page.select('#stockReceiptAccount','11');
+      const draft = await page.evaluate(() => {
+        stockReceiptAddGood({id:1,title:'Учебный товар',actual_cost:100},0);
+        return stockReceiptDraft();
+      });
+      assert.equal(draft.isPaid,true);
       assert.equal(draft.accountId,11);
       assert.match(draft.requestId,/^[0-9a-f-]{36}$/);
       await page.evaluate(() => stockDocumentClose());

@@ -3,6 +3,7 @@
 const router = require('express').Router();
 const { db } = require('../db');
 const policy = require('../services/finance-access-policy');
+const { getAbonementAccess } = require('../services/abonement-access');
 
 function actionFor(method, path) {
   if (/^\/kkm(\/|$)/.test(path)) return 'kkm';
@@ -43,9 +44,19 @@ async function guard(req, res, next) {
   if (req.user.role === 'owner') return next();
   if (!policy.GRANTABLE_ROLES.includes(req.user.role)) return res.status(403).json({error:'Нет доступа'});
   try {
-    const row = await db.oneOrNone('SELECT policy FROM finance_user_permissions WHERE salon_id=$1 AND user_id=$2', [req.user.salonId,req.user.userId]);
-    const access = policy.resolveAccess(req.user,row?.policy ? [{...row.policy,userId:req.user.userId}] : []);
     const path = (req.path || req.url.split('?')[0]).toLowerCase().replace(/\/+$/, '');
+    const passRefund = ['GET','HEAD','POST'].includes(req.method) && /^\/refunds\/abonements\/[^/]+$/.test(path);
+    if (passRefund && !['admin','admin_cashier'].includes(req.user.role))
+      return res.status(403).json({error:'Нет доступа'});
+    const row = await db.oneOrNone('SELECT policy FROM finance_user_permissions WHERE salon_id=$1 AND user_id=$2', [req.user.salonId,req.user.userId]);
+    if (passRefund) {
+      const rights = await getAbonementAccess(req.user);
+      if (!rights.viewAbonements || !rights.refundAbonement)
+        return res.status(403).json({error:'Недостаточно прав для возврата абонемента'});
+      if (row?.policy) req.financeAccess = policy.normalizePolicy(row.policy);
+      return next();
+    }
+    const access = policy.resolveAccess(req.user,row?.policy ? [{...row.policy,userId:req.user.userId}] : []);
     if (path === '/access' && req.method === 'GET') {
       const actions = access.cashboxView && !access.actions.includes('accounts')
         ? [...access.actions, 'accounts']

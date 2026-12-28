@@ -830,13 +830,14 @@ describe('расчёт абонементом',()=>{
     db.any.mockImplementation(async sql=>sql.includes('abonement_passes')?[pass]:[]);
     const opts=await require('./services/journal/payments-local').localPaymentOptions(3,42,true);
     const draft=parse({recordId:42,abonements:opts.abonements});
-    const result=await s.validate(3,draft);
+    const rights={editDiscount:false,redeemAbonement:true};
+    const result=await s.validate(3,draft,rights);
     expect(result.options.summary).toMatchObject({gross:3000,discount:3000,due:0});
     expect(result.overlay.patch.services[0]).toMatchObject({cost:0,discount:100,abonementTitle:'Курс'});
     expect(pass.state.remaining.shared).toBe(1);
     expect(withTransaction).not.toHaveBeenCalled();
-    await expect(s.validate(3,{...draft,payments:[pay('account',10,1)]})).rejects.toMatchObject({status:409});
-    await expect(s.validate(3,draft,{editDiscount:false})).rejects.toMatchObject({status:403});
+    await expect(s.validate(3,{...draft,payments:[pay('account',10,1)]},rights)).rejects.toMatchObject({status:409});
+    await expect(s.validate(3,draft,{editDiscount:true,undoAbonement:true})).rejects.toMatchObject({status:403});
     expect(()=>parse({recordId:42,abonements:opts.abonements,status:'cancel'})).toThrow();
   });
 });

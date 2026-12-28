@@ -2,6 +2,8 @@
 jest.mock('./services/appointment-access', () => ({
   ...jest.requireActual('./services/appointment-access'), getAppointmentAccess: jest.fn(),
 }));
+jest.mock('./services/abonement-access', () => ({ getAbonementAccess: jest.fn() }));
+const passes = require('./services/abonement-access');
 const appointment = require('./services/appointment-access');
 
 jest.mock('./config', () => ({ JWT_SECRET: 'synthetic-test-secret' }));
@@ -26,6 +28,8 @@ function call(method, url, { user = { role: 'owner', salonId: 3, userId: 4 }, qu
   });
 }
 beforeEach(() => { jest.clearAllMocks();
+  passes.getAbonementAccess.mockImplementation(async ({role}) => role === 'specialist' ? {} :
+    { redeemAbonement: true, undoAbonement: true });
   appointment.getAppointmentAccess.mockImplementation(async ({ role }) =>
     Object.fromEntries(Object.keys(appointment.labels).map(k => [k, appointment.roleActions(role).includes(k)])));
 });
@@ -101,7 +105,7 @@ test('payment endpoints require role and derive tenant/user from authorization',
  expect((await call('POST','/payments/review',{user:{role:'admin'}})).status).toBe(403);
  expect((await call('POST','/payments',{body:{salonId:999,userId:999}})).status).toBe(410);
  expect(payments.pay).not.toHaveBeenCalled();
- await call('GET','/payments/8');expect(require('./services/journal/payments-local').localPaymentOptions).toHaveBeenCalledWith(3,8,true);
+ await call('GET','/payments/8');expect(require('./services/journal/payments-local').localPaymentOptions).toHaveBeenCalledWith(3,8,true,true);
 });
 
 test('payment form ?local=1 reads the local loader, accepts queued negative ids', async () => {
@@ -109,7 +113,7 @@ test('payment form ?local=1 reads the local loader, accepts queued negative ids'
  const local=require('./services/journal/payments-local');
  local.localPaymentOptions.mockResolvedValue({local:true});
  expect((await call('GET','/payments/-7',{query:{local:'1'}})).body).toEqual({local:true,capabilities:{canEdit:true,canViewPhones:true,canUseClientTools:true,canManageSchedule:true}});
- expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7,true);
+ expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7,true,true);
  expect(payments.options).not.toHaveBeenCalled();
  expect((await call('GET','/payments/-7')).status).toBe(200);
  expect((await call('GET','/payments/0',{query:{local:'1'}})).status).toBe(400);
@@ -155,6 +159,7 @@ test('client summary: tenant from JWT, query passed as is (validated in the modu
   const res = await call('GET', '/clients/summary', { query: { ycClientId: 7, salonId: 99 } });
   expect(res.status).toBe(200); expect(res.headers['Cache-Control']).toBe('no-store');
   expect(cs.summary).toHaveBeenCalledWith(3, expect.objectContaining({ ycClientId: 7 }), { localPasses: true });
+  passes.getAbonementAccess.mockResolvedValueOnce({});
   const cashier = await call('GET', '/clients/summary', {
     user: { role: 'admin_cashier', salonId: 3 }, query: { ycClientId: 7, localPasses: true }
   });
@@ -277,17 +282,21 @@ test('create slot lookup validates manual duration and break and uses the authen
   expect(service.slots).toHaveBeenCalledTimes(1);
 });
 
-test('cashier and users without discount rights cannot see or submit membership options',async()=>{
+test.each(['admin_cashier','admin'])('%s pass actions are independent and checked again on save',async role=>{
   const local=require('./services/journal/payments-local');
   local.localPaymentOptions.mockResolvedValue({local:true});
-  for (const role of ['admin_cashier','admin']) {
-    if(role==='admin') appointment.getAppointmentAccess.mockResolvedValue({editDiscount:false});
-    const user={role,salonId:3,userId:2};
-    await call('GET','/payments/8',{user});
-    expect(local.localPaymentOptions).toHaveBeenLastCalledWith(3,8,false);
+  const user={role,salonId:3,userId:2};
+  const forged={role:'owner',salonId:9,redeemAbonement:true,undoAbonement:true};
+  appointment.getAppointmentAccess.mockResolvedValue({editDiscount:false});
+  for (const [redeemAbonement,undoAbonement] of [[true,true],[false,true],[true,false],[false,false]]) {
+    passes.getAbonementAccess.mockResolvedValue({redeemAbonement,undoAbonement});
+    await call('GET','/payments/8',{user,query:forged});
+    expect(local.localPaymentOptions).toHaveBeenLastCalledWith(3,8,redeemAbonement,undoAbonement);
     for(const path of ['/sessions','/sessions/validate']){
-      expect((await call('POST',path,{user,body:{abonements:[{}]}})).status).toBe(403);
-      expect((await call('POST',path,{user,body:{removeAbonements:[{}]}})).status).toBe(403);
+      for(const [key,allowed] of [['abonements',redeemAbonement],['removeAbonements',undoAbonement]]){
+        if(!allowed) expect((await call('POST',path,{user,query:forged,body:{...forged,[key]:[{}]}})).status).toBe(403);
+      }
     }
+    expect(passes.getAbonementAccess).toHaveBeenLastCalledWith(user);
   }
 });

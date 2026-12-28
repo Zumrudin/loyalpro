@@ -264,10 +264,10 @@ async function createContext(salonId, overlay) {
   return { recordId: null, record, ledger: [], queued: [], card, ...(await references(salonId)) };
 }
 
-async function localPaymentOptions(salonId, recordId, includePasses=false) {
+async function localPaymentOptions(salonId, recordId, includePasses=false, includeUndo=includePasses) {
   const ctx = await loadContext(salonId, recordId);
   const options = localOptions(ctx);
-  if (includePasses && options.summary.hasAbonement)
+  if (includeUndo && options.summary.hasAbonement)
     options.savedAbonements = (await require('../abonements/reversal').preview(salonId,ctx)).saved;
   if (includePasses) options.abonements = (await require('../abonements/visit').preview(salonId,ctx,[],options.due)).available;
   return options;

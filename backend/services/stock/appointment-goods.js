@@ -4,6 +4,7 @@ const { pool } = require('../../db');
 const store = require('./store');
 const ledger = require('./ledger');
 const m = require('./model');
+const saleAbonements = require('./sale-abonements');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const validUuid = v => typeof v === 'string' && UUID_RE.test(v);
@@ -155,7 +156,7 @@ function requestHash(userId, body) {
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
-async function save(salonId, userId, recordId, body) {
+async function save(salonId, userId, recordId, body, { authorizeAbonement, authorizeAbonementCancel } = {}) {
   const b = body || {};
   if (!validUuid(b.requestId) || !Number.isSafeInteger(Number(b.version)) || Number(b.version) < 0 || !Array.isArray(b.lines))
     validation(['requestId, version и lines обязательны.']);
@@ -266,6 +267,14 @@ async function save(salonId, userId, recordId, body) {
       normalized.splice(0, normalized.length, ...normalized.filter(l => incoming.has(l.lineId)));
     }
     const replaceDocIds = oldDocs.map(d => Number(d.id)).filter(id => !paidDocIds.has(id));
+    if (normalized.some(line => line.kind === 'abonement')) await authorizeAbonement?.(q);
+    if (authorizeAbonementCancel) {
+      for (const id of replaceDocIds) {
+        if (!await saleAbonements.hasLegacyLines(salonId, id, q)) continue;
+        await authorizeAbonementCancel(q);
+        break;
+      }
+    }
     for (const d of oldDocs.filter(x => replaceDocIds.includes(Number(x.id)))) {
       await store.cancelDocument(q, salonId, Number(d.id), 'Состав товаров записи изменён');
       await store.softDeleteDocumentMovements(q, salonId, Number(d.id));
@@ -306,19 +315,21 @@ async function save(salonId, userId, recordId, body) {
   });
 }
 
-async function reserveCode(salonId, userId, goodRowId, requestId) {
+async function reserveCode(salonId, userId, goodRowId, requestId, authorizeAbonement) {
   if (!validId(goodRowId) || !validUuid(requestId)) validation(['Некорректный товар или requestId.']);
   return transaction(salonId, async q => {
     await q('SELECT pg_advisory_xact_lock(hashtext($1))', [requestId.toLowerCase()]);
     const prior = (await q('SELECT * FROM appointment_goods_codes WHERE salon_id=$1 AND request_id=$2', [salonId, requestId])).rows[0];
     if (prior) {
       if (Number(prior.good_row_id) !== Number(goodRowId)) m.fail('requestId уже использован для другого товара.', 409, 'idempotency_conflict');
+      if (prior.kind === 'abonement') await authorizeAbonement?.(q);
       return { id: prior.id, value: prior.code, kind: prior.kind, goodRowId: Number(prior.good_row_id), status: prior.status };
     }
     const good = (await q('SELECT * FROM yclients_goods_catalog WHERE salon_id=$1 AND id=$2 AND stock_active=TRUE', [salonId, Number(goodRowId)])).rows[0];
     const kind = kindOf(good);
     if (!good || kind === 'good' || (good.loyalty_certificate_type_id != null && good.loyalty_abonement_type_id != null))
       validation(['Код можно создать только для однозначно настроенного сертификата или абонемента.']);
+    if (kind === 'abonement') await authorizeAbonement?.(q);
     for (let attempt = 0; attempt < 10; attempt++) {
       const value = kind === 'abonement' ? require('../abonements/numbers').generate() : certificateCode();
       if (kind === 'abonement' && (await require('../abonements/store').numberReserved({query:q}, salonId, value) ||

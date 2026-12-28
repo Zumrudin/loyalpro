@@ -35,12 +35,12 @@ beforeEach(() => {
 });
 
 describe('access', () => {
-  test.each(['GET','POST'])('pass refund %s requires both admin role and unrestricted refund permission', async method=>{
+  test.each(['GET','POST'])('pass refund %s needs the separate pass permission', async method=>{
     const url = '/refunds/abonements/1';
     expect((await call(method,url,{user:null})).status).toBe(401);
-    for (const [role,policy] of [['admin',{actions:['view']}],['admin',{actions:['refund'],accounts:[1]}],
-      ['admin_cashier',{actions:['refund']}]]) {
-      db.oneOrNone.mockResolvedValueOnce({policy});
+    expect((await call(method,url,{user:{role:'specialist',salonId:3,userId:4}})).status).toBe(403);
+    for (const role of ['admin','admin_cashier']) {
+      db.oneOrNone.mockResolvedValueOnce({policy:{actions:['refund']}}).mockResolvedValueOnce({abonement_actions:[]});
       expect((await call(method,url,{user:{role,salonId:3,userId:4}})).status).toBe(403);
     }
   });

@@ -10,10 +10,10 @@ module.exports = handle => {
     const id = positiveId(req.params.id);
     const result = await require('../db').withTransaction(c =>
       require('../services/abonements/refund').processRefund(c,req.user.salonId,req.user.userId,id,
-        req.method==='POST' ? req.body || {} : null));
+        req.method==='POST' ? req.body || {} : null,req.financeAccess));
     res.json(result);
   });
-  const staff = require('../middleware/auth').requireRole('owner','admin');
+  const staff = require('../middleware/auth').requireRole('owner','admin','admin_cashier');
   router.get('/refunds/abonements/:id',staff,passRefund);
   router.post('/refunds/abonements/:id',staff,passRefund);
   router.get('/refunds/:id', handle(async (req, res) => {

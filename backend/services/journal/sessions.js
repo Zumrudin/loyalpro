@@ -205,7 +205,8 @@ function compositionOf(services) {
 }
 
 async function validate(salonId, session, appointmentAccess, offerPasses=false) {
-  if ((session.abonements || session.removeAbonements) && appointmentAccess && !appointmentAccess.editDiscount) m.fail('Нет права применять абонементы.',403);
+  if (session.removeAbonements && !appointmentAccess?.undoAbonement) m.fail('Нет права отменять оплату абонементом.',403);
+  if (session.abonements && !appointmentAccess?.redeemAbonement) m.fail('Нет права применять абонементы.',403);
   const salon = await salonFor(salonId);
   // Local when local-first is on and the cache is warm, else live (rollback).
   const src = await sources.forSalon(salon);

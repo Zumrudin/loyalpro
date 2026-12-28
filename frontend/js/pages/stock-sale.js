@@ -26,13 +26,18 @@ function stockSaleClientFields(client) {
   const fullName = c.displayName || [c.lastName, c.firstName, c.patronymic].filter(Boolean).join(' ') || _stockSale.clientQuery || '';
   const locked = _stockSale.recordId && _stockSale.clientId ? 'readonly' : '';
   const searchHandler = _stockSale.recordId && _stockSale.clientId ? '' : `${UIEvents.attrs("input","stock-sale-1",[])}`;
-  return `<div class="stock-sale-client-grid"><label id="stockSaleClientSearchLabel">Клиент<input id="stockSaleClientSearch" type="search" value="${stockEsc(fullName)}" placeholder="Поиск по имени или телефону" autocomplete="off" ${locked} ${searchHandler}></label><div id="stockSaleClientResults" class="stock-sale-client-results" aria-live="polite" hidden></div><label>Фамилия<input id="stockSaleSurname" value="${stockEsc(c.lastName)}" readonly></label><label>Имя<input id="stockSaleName" value="${stockEsc(c.firstName)}" readonly></label><label>Отчество<input id="stockSalePatronymic" value="${stockEsc(c.patronymic)}" readonly></label><label>Телефон<input id="stockSalePhone" value="${stockEsc(c.phone)}" readonly></label><label>Email<input id="stockSaleEmail" type="email" value="${stockEsc(c.email)}" readonly></label></div>`;
+  const canViewPhone = !_stockSale.passOnly || _stockSale.canViewPhone;
+  const phone = canViewPhone ? `<label>Телефон<input id="stockSalePhone" value="${stockEsc(c.phone)}" readonly></label>` : '';
+  const email = _stockSale.passOnly ? '' : `<label>Email<input id="stockSaleEmail" type="email" value="${stockEsc(c.email)}" readonly></label>`;
+  return `<div class="stock-sale-client-grid"><label id="stockSaleClientSearchLabel">Клиент<input id="stockSaleClientSearch" type="search" value="${stockEsc(fullName)}" placeholder="${canViewPhone ? 'Поиск по имени или телефону' : 'Поиск по имени'}" autocomplete="off" ${locked} ${searchHandler}></label><div id="stockSaleClientResults" class="stock-sale-client-results" aria-live="polite" hidden></div><label>Фамилия<input id="stockSaleSurname" value="${stockEsc(c.lastName)}" readonly></label><label>Имя<input id="stockSaleName" value="${stockEsc(c.firstName)}" readonly></label><label>Отчество<input id="stockSalePatronymic" value="${stockEsc(c.patronymic)}" readonly></label>${phone}${email}</div>`;
 }
 function stockSaleFormHtml(dict, settings) {
   const [date, time] = stockLocalTime().split('T');
   const [hour, minute] = time.split(':');
-  const canSellAbonements = typeof ME !== 'undefined' && ['owner', 'admin'].includes(ME?.role);
-  return `<div id="stockSaleEditor"><header class="stock-sale-head"><h3>${_stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара'}</h3><button id="stockSaleChangeClient" type="button" ${UIEvents.attrs("click","stock-sale-2",[])} hidden>Сменить клиента</button></header><div class="stock-sale-grid"><label>Дата<input id="stockSaleDate" type="date" value="${date}" required></label><label>Часы<input id="stockSaleHour" type="number" min="0" max="23" value="${hour}" required></label><label>Минуты<input id="stockSaleMinute" type="number" min="0" max="59" value="${minute}" required></label></div>${stockSaleClientFields(_stockSale.client)}<div class="stock-sale-meta">${stockSelect('stockSaleStaff','Сотрудник',dict.staff,_stockSale.staffYcId)}${stockSelect('stockSaleStorage','Склад',dict.storages.filter(s=>s.is_active!==false&&s.for_sale!==false),settings.default_sale_storage_id||dict.storages.find(s=>s.for_sale)?.id)}</div><section class="stock-sale-lines"><div id="stockSaleLines" ${UIEvents.attrs("input","stock-sale-3",[])}></div><div class="stock-sale-add"><button type="button" ${UIEvents.attrs("click","stock-sale-4",[])}>＋ Добавить товар</button><span aria-hidden="true">/</span><button type="button" ${UIEvents.attrs("click","stock-sale-5",[])}>Выбрать из списка товаров</button>${canSellAbonements ? `<button id="stockSaleChooseAbonement" type="button" aria-haspopup="dialog">＋ Добавить абонемент</button>` : ''}<p id="stockSaleTotal" class="stock-sale-total"></p></div></section><label class="stock-check"><input id="stockSaleGift" type="checkbox" ${UIEvents.attrs("change","stock-sale-7",[])}>Подарок</label>
+  const storage = _stockSale.passOnly ? '' : stockSelect('stockSaleStorage','Склад',dict.storages.filter(s=>s.is_active!==false&&s.for_sale!==false),settings.default_sale_storage_id||dict.storages.find(s=>s.for_sale)?.id);
+  const goods = _stockSale.passOnly ? '' : `<button type="button" ${UIEvents.attrs("click","stock-sale-4",[])}>＋ Добавить товар</button><span aria-hidden="true">/</span><button type="button" ${UIEvents.attrs("click","stock-sale-5",[])}>Выбрать из списка товаров</button>`;
+  const gift = _stockSale.passOnly ? '' : `<label class="stock-check"><input id="stockSaleGift" type="checkbox" ${UIEvents.attrs("change","stock-sale-7",[])}>Подарок</label>`;
+  return `<div id="stockSaleEditor"><header class="stock-sale-head"><h3>${_stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара'}</h3><button id="stockSaleChangeClient" type="button" ${UIEvents.attrs("click","stock-sale-2",[])} hidden>Сменить клиента</button></header><div class="stock-sale-grid"><label>Дата<input id="stockSaleDate" type="date" value="${date}" required></label><label>Часы<input id="stockSaleHour" type="number" min="0" max="23" value="${hour}" required></label><label>Минуты<input id="stockSaleMinute" type="number" min="0" max="59" value="${minute}" required></label></div>${stockSaleClientFields(_stockSale.client)}<div class="stock-sale-meta">${stockSelect('stockSaleStaff','Сотрудник',dict.staff,_stockSale.staffYcId)}${storage}</div><section class="stock-sale-lines"><div id="stockSaleLines" ${UIEvents.attrs("input","stock-sale-3",[])}></div><div class="stock-sale-add">${goods}${abonementAllows('sellAbonement') ? `<button id="stockSaleChooseAbonement" type="button" aria-haspopup="dialog">＋ Добавить абонемент</button>` : ''}<p id="stockSaleTotal" class="stock-sale-total"></p></div></section>${gift}
     <input type="hidden" id="stockSaleCash" value="0"><input type="hidden" id="stockSaleCard" value="0">
     <details class="stock-sale-comment"><summary>Добавить комментарий</summary><label>Комментарий<textarea id="stockSaleComment" maxlength="1000"></textarea></label></details></div><section id="stockSaleCheckout" hidden></section>`;
 }
@@ -112,7 +117,7 @@ function stockSaleAbonementLineHtml(line, index, amount) {
     <label><input data-field="qty" aria-label="Количество абонементов" type="number" min="1" max="${STOCK_SALE_ABONEMENT_LIMIT}" step="1" value="${line.qty}" required></label>
     <span class="stock-sale-abonement-discount" aria-hidden="true">—</span>
     <span data-stock-line-total>${stockMoney(amount)}</span>
-    <button type="button" aria-label="Удалить абонемент" ${UIEvents.attrs("click","stock-docs-20",["stockSale",UIEvents.value(index)])}>Удалить</button>
+    <button type="button" aria-label="Удалить абонемент" ${stockRemoveLineAttrs('stockSale',index)}>Удалить</button>
   </div>`;
 }
 async function stockSaleViewOperation(id) {
@@ -145,21 +150,30 @@ async function stockSaleViewOperation(id) {
   }
 }
 async function stockSaleOpen(opts = {}) {
-  if (_stockSale.busy) return;
+  const passMode = opts.kind === 'abonement';
+  const passOnly = ME?.role === 'admin_cashier';
+  if (_stockSale.busy || (passMode && !abonementAllows('sellAbonement')) ||
+      (passOnly ? !passMode : !['owner', 'admin'].includes(ME?.role))) return;
   const request = ++_stockSale.request;
   try {
-    const [dict, data, settings, payMethods] = await Promise.all([
-      stockEnsureDictionaries(),stockApi('/goods?active=1'),stockApi('/settings'),stockApi('/sales/payment-methods'),
-    ]);
+    let dict, data, settings, payMethods;
+    if (passOnly) {
+      dict = await stockApi('/sales/abonement-options');
+      payMethods = dict.paymentMethods;
+    } else {
+      [dict, data, settings, payMethods] = await Promise.all([
+        stockEnsureDictionaries(),stockApi('/goods?active=1'),stockApi('/settings'),stockApi('/sales/payment-methods'),
+      ]);
+    }
     if (request !== _stockSale.request) return;
-    Object.assign(_stockSale, { payMethods, uncertain: false, goods: data.goods, catalog: null, lines: [], clientId: opts.clientId || null, client: null, clientQuery: opts.phone || '', recordId: opts.recordId || null, staffYcId: opts.staffYcId || null, requestId: stockSaleUuid(), clientResults: [], clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1 });
+    const goods = (data?.goods || []).filter(good => good.loyalty_abonement_type_id == null || abonementAllows('sellAbonement'));
+    Object.assign(_stockSale, { passMode, passOnly, canViewPhone: dict.canViewPhone === true, payMethods, uncertain: false, goods, catalog: null, lines: [], clientId: opts.clientId || null, client: null, clientQuery: opts.phone || '', recordId: opts.recordId || null, staffYcId: opts.staffYcId || null, requestId: stockSaleUuid(), clientResults: [], clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1 });
     _stockSale.readOnly = false;
     _stockSale.generating = false;
     _stockSale.checkout = null;
-    stockEl('stockSaleSaveUnpaid').hidden = false;
+    stockEl('stockSaleSaveUnpaid').hidden = passOnly;
     stockEl('stockSaleSave').textContent = 'Сохранить и оплатить';
     _stockSale.fromJournal = !!opts.fromJournal;
-    _stockSale.passMode = opts.kind === 'abonement' && typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role);
     stockEl('stockSaleActions').style.display = '';
     stockEl('stockSaleBody').innerHTML = stockSaleFormHtml(dict, settings);
     stockSaleBindCodes();
@@ -167,7 +181,7 @@ async function stockSaleOpen(opts = {}) {
     stockEl('stockSaleError').textContent = '';
     stockGiftChanged();
     stockEl('stockSaleSave').disabled = false;
-    stockEl('stockSaleSaveUnpaid').disabled = false;
+    stockEl('stockSaleSaveUnpaid').disabled = passOnly;
     stockEl('stockSaleModal').setAttribute('aria-label', _stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара');
     stockEl('stockSaleModal').showModal();
     if (_stockSale.passMode) {
@@ -182,7 +196,8 @@ async function stockSaleOpen(opts = {}) {
 }
 async function stockSaleLoadClient(clientId, request = _stockSale.request) {
   try {
-    const client = await stockApi('/clients/' + Number(clientId));
+    const path = _stockSale.passOnly ? '/sales/abonement-clients/' : '/clients/';
+    const client = await stockApi(path + Number(clientId));
     if (request !== _stockSale.request || Number(clientId) !== Number(_stockSale.clientId)) return;
     _stockSale.client = client;
     stockSaleUpdateClientFields();
@@ -220,9 +235,13 @@ async function stockSaleSearchClients(query) {
   if (!String(query || '').trim()) { _stockSale.clientResults = []; if (stockEl('stockSaleClientResults')) { stockEl('stockSaleClientResults').innerHTML = ''; stockEl('stockSaleClientResults').hidden = true; } return; }
   _stockSale.clientSearchTimer = setTimeout(async () => {
     try {
-      const response = await fetch('/api/clients?' + new URLSearchParams({ search: query, limit: '6' }), { headers: { Authorization: 'Bearer ' + TOKEN }, cache: 'no-store' });
-      if (!response.ok) throw new Error('Клиенты недоступны');
-      const data = await response.json();
+      let data;
+      if (_stockSale.passOnly) data = await stockApi('/sales/abonement-clients?' + new URLSearchParams({ q: query }));
+      else {
+        const response = await fetch('/api/clients?' + new URLSearchParams({ search: query, limit: '6' }), { headers: { Authorization: 'Bearer ' + TOKEN }, cache: 'no-store' });
+        if (!response.ok) throw new Error('Клиенты недоступны');
+        data = await response.json();
+      }
       if (modalRequest !== _stockSale.request || request !== _stockSale.clientSearchRequest) return;
       _stockSale.clientResults = data.clients || [];
       const el = stockEl('stockSaleClientResults');
@@ -282,7 +301,8 @@ function stockSaleMerge(lines, items) {
   return lines;
 }
 async function stockSaleShowGoods(passesOnly = false) {
-  if (_stockSale.busy || _stockSale.readOnly || stockEl('stockSalePicker')?.open) return;
+  if (_stockSale.busy || _stockSale.readOnly || stockEl('stockSalePicker')?.open ||
+      (passesOnly ? !abonementAllows('sellAbonement') : _stockSale.passOnly)) return;
   const request = _stockSale.request;
   const dialog = document.createElement('dialog');
   dialog.id = 'stockSalePicker';
@@ -317,7 +337,7 @@ async function stockSaleShowGoods(passesOnly = false) {
     dialog.close();
   };
   dialog.showModal();
-  if (typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role)) {
+  if (abonementAllows('sellAbonement')) {
     status.textContent = 'Загрузка абонементов…';
     if (!passesOnly) render();
     try {
@@ -337,7 +357,7 @@ function stockSaleOpenPayment() {
   const lines = stockReadLines('stockSale');
   if (!lines.length || lines.some(l => (!l.typeId && !l.goodRowId) || !(l.qty > 0) || !(l.costPerUnit >= 0) || l.discount < 0 || l.discount > 100))
     throw new Error('Проверьте состав продажи.');
-  if (lines.some(l => l.goodRowId) && !Number(stockEl('stockSaleStorage').value)) throw new Error('Выберите склад.');
+  if (lines.some(l => l.goodRowId) && !Number(stockEl('stockSaleStorage')?.value)) throw new Error('Выберите склад.');
   const total = stockLinesTotal(lines);
   if (!Number.isSafeInteger(total) || total <= 0) throw new Error('Проверьте итог продажи.');
   const items = lines.map(l => ({
@@ -352,7 +372,7 @@ function stockSaleOpenPayment() {
   stockEl('stockSaleEditor').hidden = true;
   stockEl('stockSaleSaveUnpaid').hidden = true;
   section.hidden = false;
-  section.innerHTML = `<header class="stock-sale-head"><h3>Продажа товара</h3></header>
+  section.innerHTML = `<header class="stock-sale-head"><h3>${_stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара'}</h3></header>
     <button type="button" class="sale-back" data-back>‹ Вернуться назад</button>
     <div class="sale-client"><small>Клиент</small><span>${stockEsc(name)}　${stockEsc(client.phone)}</span><span>${stockEsc(client.email)}</span></div>
     <div id="stockSaleBill" aria-live="polite"></div>
@@ -443,7 +463,7 @@ function stockSaleBack() {
   stockEl('stockSaleCheckout').replaceChildren();
   stockEl('stockSaleEditor').hidden = false;
   stockEl('stockSaleCash').value = stockEl('stockSaleCard').value = 0;
-  stockEl('stockSaleSaveUnpaid').hidden = false;
+  stockEl('stockSaleSaveUnpaid').hidden = !!_stockSale.passOnly;
   stockEl('stockSaleSave').textContent = 'Сохранить и оплатить';
   stockEl('stockSaleSave').disabled = false;
   stockEl('stockSaleSave').focus();
@@ -470,7 +490,7 @@ async function stockSaleSelectClient(index) {
   await stockSaleLoadClient(_stockSale.clientId);
 }
 function stockGiftChanged() {
-  const gift = stockEl('stockSaleGift').checked;
+  const gift = !!stockEl('stockSaleGift')?.checked;
   for (const [method,id] of [['cash','stockSaleCash'],['card','stockSaleCard']]) {
     const field = stockEl(id);
     const unavailable = _stockSale.payMethods?.[method] === false;
@@ -485,13 +505,14 @@ function stockGiftChanged() {
 }
 function stockSaleDraft(mode = 'paid') {
   const lines = stockReadLines('stockSale');
-  const gift = stockEl('stockSaleGift').checked;
+  const gift = !!stockEl('stockSaleGift')?.checked;
   if (!(Number(_stockSale.clientId) > 0)) throw new Error('Выберите клиента.');
   const masterStaffYcId = Number(stockEl('stockSaleStaff').value) || null;
   const abonements = lines.filter((line) => line.typeId).map(({ typeId, qty, costPerUnit, codes }) => ({ typeId, qty, expectedPrice: costPerUnit, ...(codes ? {codes} : {}) }));
+  if (_stockSale.passOnly && (!abonements.length || lines.some(line => !line.typeId) || gift)) throw new Error('Добавьте абонемент.');
   const phone = String(_stockSale.client?.phone || '').trim();
   if (abonements.length) {
-    if (!phone) throw new Error('Выберите клиента, у которого указан телефон.');
+    if (!phone && !_stockSale.passOnly) throw new Error('Выберите клиента, у которого указан телефон.');
     if (!masterStaffYcId) throw new Error('Выберите сотрудника.');
     if (abonements.some(({ qty }) => !Number.isInteger(qty) || qty < 1)
       || abonements.reduce((sum, { qty }) => sum + qty, 0) > STOCK_SALE_ABONEMENT_LIMIT) {
@@ -505,7 +526,7 @@ function stockSaleDraft(mode = 'paid') {
   if (gift && total !== 0) throw new Error(abonements.length ? 'Подарок возможен только при нулевой сумме продажи.' : 'Для подарка укажите скидку 100% во всех строках.');
   const hour = String(Number(stockEl('stockSaleHour').value)).padStart(2, '0');
   const minute = String(Number(stockEl('stockSaleMinute').value)).padStart(2, '0');
-  const storageId = Number(stockEl('stockSaleStorage').value);
+  const storageId = Number(stockEl('stockSaleStorage')?.value);
   return {
     storageId: abonements.length ? storageId || null : storageId,
     clientId: _stockSale.clientId,
@@ -518,22 +539,24 @@ function stockSaleDraft(mode = 'paid') {
     gift,
     unpaid: mode === 'unpaid',
     requestId: _stockSale.requestId,
-    ...(abonements.length ? { abonements, phone } : {}),
+    ...(abonements.length ? { abonements, ...(phone ? { phone } : {}) } : {}),
   };
 }
 function stockSaleSetButtonsDisabled(disabled) {
-  for (const id of ['stockSaleSave', 'stockSaleSaveUnpaid']) if (stockEl(id)) stockEl(id).disabled = disabled;
+  if (stockEl('stockSaleSave')) stockEl('stockSaleSave').disabled = disabled;
+  if (stockEl('stockSaleSaveUnpaid')) stockEl('stockSaleSaveUnpaid').disabled = disabled || !!_stockSale.passOnly;
 }
 async function stockSaveSale(e, explicitMode) {
   e.preventDefault();
   if (_stockSale.readOnly || _stockSale.busy || _stockSale.generating || _stockSale.uncertain) return;
   const mode = explicitMode || (_stockSale.checkout ? 'paid' : e.submitter?.dataset?.saleMode || 'paid');
+  if (_stockSale.passOnly && mode === 'unpaid') return;
   if (_stockSale.checkout && e.submitter !== stockEl('stockSaleSave')) return;
   try {
     stockEl('stockSaleError').textContent = '';
     if (!_stockSale.checkout) {
       if (!await stockSalePrepareCodes()) return;
-      if (mode === 'paid' && !stockEl('stockSaleGift').checked && !explicitMode && (e.submitter || e.target)) {
+      if (mode === 'paid' && !stockEl('stockSaleGift')?.checked && !explicitMode && (e.submitter || e.target)) {
         stockSaleOpenPayment();
         return;
       }
@@ -564,7 +587,7 @@ async function stockSaveSale(e, explicitMode) {
       if (!sale.abonements?.length) notify(message, 'ok');
     } else await stockRefreshAfterWrite();
     stockEl('stockStatus').textContent = message;
-    if (typeof jrStockRefresh === 'function') await jrStockRefresh();
+    if (!_stockSale.passOnly && typeof jrStockRefresh === 'function') await jrStockRefresh();
   } catch (e) {
     stockEl('stockSaleError').textContent = e.message;
     if (e.status === 409 && _stockSale.checkout && !e.uncertain) stockSaleBack();

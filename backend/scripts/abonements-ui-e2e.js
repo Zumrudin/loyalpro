@@ -6,7 +6,7 @@ const path = require('node:path');
 const puppeteer = require('puppeteer');
 const root = path.resolve(__dirname,'../../frontend');
 const original = fs.readFileSync(path.join(root,'index.html'),'utf8');
-const scripts = ['core/api','core/nav','core/static-events','core/ui-events','pages/abonements'];
+const scripts = ['core/utils','core/api','core/nav','core/static-events','core/ui-events','pages/abonements'];
 const shell = original.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,'').replace('</body>',
   '<script>function showLbar(){} function financeMenuVisible(){return true} let ME={role:"owner"};</script>'+
   scripts.map(s=>'<script src="/js/'+s+'.js"></script>').join('')+
@@ -87,10 +87,27 @@ async function main() {
     const closeWait = ()=>page.waitForFunction(()=>!document.getElementById('abDialog').open);
     for (const role of ['specialist','admin_cashier','admin','owner']) {
       const actual = await page.evaluate(r=>{
-        ME.role=r; applyRoleNav(r);
+        ME.role=r;
+        ME.abonementAccess = r === 'specialist' ? {} : {sellAbonement:true, redeemAbonement:true,
+          viewAbonements:true,refundAbonement:true, undoAbonement:true, adjustAbonement:true,
+          manageAbonementTypes:r!=='admin_cashier', manageAbonementGroups:r!=='admin_cashier'};
+        applyRoleNav(r);
         return [_navAllowed('abonements'),...Array.from(document.querySelectorAll('.tn[data-p="abonements"]'),el=>el.style.display!=='none')];
       },role);
-      assert.deepEqual(actual,Array(3).fill(['admin','owner'].includes(role)),role);
+      assert.deepEqual(actual,Array(3).fill(role!=='specialist'),role);
+      if (['admin','admin_cashier'].includes(role)) {
+        const visibility = await page.evaluate(()=>{
+          const check = () => {
+            applyRoleNav(ME.role);
+            return [_navAllowed('abonements'), ...Array.from(document.querySelectorAll('.tn[data-p="abonements"]'),el=>el.style.display!=='none')];
+          };
+          ME.abonementAccess.viewAbonements=false;
+          const denied=check();
+          ME.abonementAccess={viewAbonements:true};
+          return [denied,check()];
+        });
+        assert.deepEqual(visibility,[[false,false,false],[true,true,true]]);
+      }
     }
     await click('#mainNav [data-p="abonements"]');
     await click('[data-ab="catalog"]');
@@ -177,6 +194,18 @@ async function main() {
     await click('[data-ab="action"][data-id="use"]');
     assert.deepEqual(await page.$$eval('[name=serviceId] option',els=>els.map(el=>el.value)),['10']);
     await page.keyboard.press('Escape');
+    await page.evaluate(()=>{
+      ME.role='admin_cashier';
+      ME.abonementAccess={adjustAbonement:true,viewAbonements:true,refundAbonement:true};
+      applyRoleNav(ME.role);
+    });
+    await click('[data-ab="passes"]');
+    await page.waitForSelector('[data-ab="refundMode"]');
+    assert.equal(await page.$('[data-ab="issue"]'),null);
+    assert(await page.$eval('[data-ab="catalog"]',el=>el.hidden));
+    await click('[data-ab="pass"]');
+    await page.waitForSelector('[data-id="adjust"]');
+    assert.deepEqual(await page.$$eval('[data-ab="action"]',els=>els.map(el=>el.dataset.id)),['adjust']);
     await click('[data-ab="passes"]');
     await click('[data-ab="refundMode"]');
     await click('[data-ab="quote"]');

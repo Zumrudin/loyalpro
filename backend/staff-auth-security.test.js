@@ -110,6 +110,7 @@ beforeAll(async () => {
   app.use('/api', apiAuthGuard);
   app.use('/api/users', usersRouter);
   app.use('/api/auth', authRouter);
+  app.use('/api/abonements', require('./routes/abonements'));
   app.get('/api/protected-test', (_req, res) => res.json({ ok: true }));
   await new Promise(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -201,4 +202,27 @@ test('logout deletes exactly the current authenticated session', async () => {
   expect(mockQuery).toHaveBeenCalledWith(
     'DELETE FROM sessions WHERE token=$1 AND user_id=$2', [token, 5]
   );
+});
+
+test('a stale owner token cannot override the cashier ceiling or revoked pass actions', async () => {
+  token = tokenFor('owner');
+  const role='admin_cashier';
+  let actions=['adjustAbonement','manageAbonementTypes'];
+  mockOneOrNone.mockImplementation(async (sql,args)=>{
+    if (sql.includes('FROM sessions')) return staffRow(role);
+    expect(sql).toContain('staff_permission_assignments');
+    expect(args).toEqual([11,5]);
+    return {abonement_actions:actions};
+  });
+  mockOne.mockResolvedValueOnce({id:5,role});
+  const me=await request('/api/auth/me?role=owner&salonId=99','GET');
+  expect(me.body.abonementAccess).toMatchObject({adjustAbonement:true,manageAbonementTypes:false});
+  expect(mockOne).toHaveBeenLastCalledWith(expect.stringContaining('u.salon_id=$2'),[5,11]);
+  expect((await request('/api/abonements/types?role=owner','POST',{role:'admin'})).status).toBe(403);
+  actions=[];
+  const denied=await request('/api/abonements/passes/1/actions?adjustAbonement=true','POST',{
+    kind:'adjust',role:'owner',salonId:99,abonementAccess:{adjustAbonement:true},
+  });
+  expect(denied.status).toBe(403);
+  expect(mockTxQuery).not.toHaveBeenCalled();
 });
