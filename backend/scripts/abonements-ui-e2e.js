@@ -41,6 +41,9 @@ async function main() {
       if (!p.startsWith('/api/')) return req.respond({status:204});
       const json = (data,status=200)=>req.respond({status,contentType:'application/json',body:JSON.stringify(data)});
       if (req.method()==='GET') {
+        if (p==='/api/finance/refunds/abonements/3') return json({version:'test',title:pass.type.title,number:pass.number,
+          clientName:pass.clientName,cost:54000,amount:37500,lines:[{title:'RSL',quantity:3,price:5500,total:16500}],
+          tenders:[{method:'card',amount:37500}]});
         if (p==='/api/abonements/catalog') return json(catalog);
         if (p==='/api/abonements/clients') return json({clients:[{id:9,name:'Учебный клиент'}]});
         if (p==='/api/abonements/passes') return json({passes:pass?[pass]:[],total:pass?1:0});
@@ -48,6 +51,12 @@ async function main() {
       } else {
         const d = JSON.parse(req.postData());
         writes.push(p);
+        if (p==='/api/finance/refunds/abonements/3') {
+          assert.equal(d.version,'test'); assert.match(d.requestId,/^[0-9a-f-]{36}$/);
+          pass.status='cancelled'; pass.remaining={'category:5':0,'10':0};
+          history.unshift({kind:'refund',amount:37500,occurredAt:new Date().toISOString()});
+          return json({id:3,amount:37500});
+        }
         if (p.endsWith('/groups')) { catalog.groups.push({id:1,title:d.title}); return json({id:1}); }
         if (p.endsWith('/types/2')) {
           assert.equal(d.applyToExisting,true);
@@ -167,6 +176,18 @@ async function main() {
     assert.match(await page.$eval('.ab-detail',el=>el.textContent),/Общий остаток группы · Услуга А, Услуга Б0/);
     await click('[data-ab="action"][data-id="use"]');
     assert.deepEqual(await page.$$eval('[name=serviceId] option',els=>els.map(el=>el.value)),['10']);
+    await page.keyboard.press('Escape');
+    await click('[data-ab="passes"]');
+    await click('[data-ab="refundMode"]');
+    await click('[data-ab="quote"]');
+    await page.waitForSelector('#abDialog[open]');
+    assert.match(await page.$eval('#abFields',el=>el.textContent.replace(/\s/g,'')),/3×5500.*16500.*37500/);
+    await page.keyboard.press('Escape');
+    assert(!writes.some(p=>p.includes('refunds')));
+    await click('[data-ab="quote"]');
+    await click('#abSave'); await closeWait();
+    await page.waitForFunction(()=>document.getElementById('abBody').textContent.includes('Аннулирован'));
+    assert.equal(writes.filter(p=>p.includes('refunds')).length,1);
     await page.evaluate(()=>showLogin());
     assert.equal(await page.$eval('#abBody',el=>el.childElementCount),0);
     assert.equal(await page.$eval('#abDialog',el=>el.open),false);

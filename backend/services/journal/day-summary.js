@@ -23,6 +23,11 @@ const SUMMARY_SQL = `WITH open_outbox AS (
           WHERE a.salon_id=$1
             AND a.visit_at >= ($2::date::timestamp AT TIME ZONE 'Europe/Moscow')
             AND a.visit_at < (($2::date + 1)::timestamp AT TIME ZONE 'Europe/Moscow')),0) AS loyalty_amount,
+    COALESCE(-SUM(amount) FILTER (WHERE status='confirmed' AND kind='payment_reversal' AND EXISTS (
+      SELECT 1 FROM finance_refunds r JOIN finance_operations source
+        ON source.salon_id=r.salon_id AND source.id=r.source_id
+      WHERE r.salon_id=$1 AND r.operation_id=finance_operations.id AND source.kind='abonement_sale'
+    )),0) AS pass_refunds,
     COUNT(*) FILTER (WHERE status IN ('queued','sending'))::int AS pending_count
   FROM finance_operations WHERE salon_id=$1 AND op_date=$2::date
 ), record_rows AS (
@@ -100,6 +105,7 @@ async function load(salonId, date) {
     completedAmount: recordSummary.completedAmount,
     bookedAmount: recordSummary.bookedAmount,
     loyaltyAmount: money(row.loyalty_amount),
+    abonementRefunds: money(row.pass_refunds),
     goodsAmount: money(row.goods_amount),
     pendingCount: Number(row.pending_count) || 0,
   };

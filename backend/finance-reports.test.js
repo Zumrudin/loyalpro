@@ -119,7 +119,8 @@ test('Excel output preserves numeric cells and stores untrusted text as strings'
   await book.xlsx.load(await r.xlsx([{
     title: '=SUM(A1)',
     amount: 12.34
-  }], [['title', 'Title'], ['amount', 'Amount']]));
+  }], [['title', 'Title'], ['amount', 'Amount']], {summary:{},journalDaily:{abonementRefunds:37500}}));
+  expect(book.getWorksheet('Итоги').getRow(2).values.slice(1)).toEqual(['Возвраты абонементов',37500]);
   const sh = book.worksheets[0];
   expect(sh.getCell('A2').value).toBe('=SUM(A1)');
   expect(sh.getCell('B2').value).toBe(12.34);

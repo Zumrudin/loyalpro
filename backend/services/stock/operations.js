@@ -7,19 +7,20 @@ const { enrichOperations } = require('./operation-values');
 const OPERATION_SOURCES = `operation_sources AS (
   SELECT m.id,m.salon_id,m.document_id,m.occurred_at,m.good_row_id,m.storage_id,m.comment,
     m.record_id,m.service_yc_id,m.qty_base,m.cost,m.deleted_at,
-    NULL::int AS abonement_type_id,NULL::text AS abonement_title
+    false AS refunded,NULL::int AS abonement_type_id,NULL::text AS abonement_title
   FROM stock_movements m WHERE m.salon_id=$1
   UNION ALL
   SELECT -(d.id*1000+a.line_no),a.salon_id,a.document_id,d.doc_date,NULL,d.storage_id,NULL,
-    d.record_id,NULL,1,a.cost,NULL,a.type_id,a.type_snapshot->>'title'
+    d.record_id,NULL,1,a.cost,NULL,p.state ? 'refundDocumentId',a.type_id,a.type_snapshot->>'title'
   FROM stock_sale_abonements a
+  LEFT JOIN abonement_passes p ON p.salon_id=a.salon_id AND p.id=a.pass_id
   JOIN stock_documents d ON d.salon_id=a.salon_id AND d.id=a.document_id AND d.kind='sale'
   WHERE a.salon_id=$1
 )`;
 
 const PAYMENT_STATUS_SQL = `CASE
   WHEN d.kind <> 'sale' AND NOT (d.kind='receipt' AND d.origin='loyalpro') THEN 'not_applicable'
-  WHEN m.abonement_type_id IS NOT NULL AND d.status='cancelled' THEN 'cancelled'
+  WHEN m.abonement_type_id IS NOT NULL AND (d.status='cancelled' OR m.refunded) THEN 'cancelled'
   WHEN d.total_cost IS NULL THEN 'unknown'
   WHEN d.total_cost = 0 THEN 'not_applicable'
   WHEN pay.document_id IS NULL AND d.origin = 'yclients' THEN 'unknown'
@@ -54,7 +55,7 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
   if (f.to) add(f.to, "m.occurred_at < ((?::date) + 1)::timestamp AT TIME ZONE 'Europe/Moscow'");
   if (f.kind) add(f.kind, 'd.kind = ?');
   if (f.origin) add(f.origin, 'd.origin = ?');
-  if (f.status) add(f.status, 'd.status = ?');
+  if (f.status) add(f.status, "CASE WHEN m.refunded THEN 'cancelled' ELSE d.status END = ?");
   if (f.storage) add(f.storage, 'm.storage_id = ?');
   if (f.search) add(like(f.search), `(COALESCE(g.title,m.abonement_title) ILIKE ? ESCAPE '\\' OR COALESCE(g.article, '') ILIKE $${params.length + 1} ESCAPE '\\')`);
   if (f.counterparty) add(like(f.counterparty), `(CASE WHEN d.kind = 'move' AND m.storage_id = d.storage_id THEN dst.title
@@ -73,7 +74,7 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
   const ctes = `WITH ${PAYMENT_CTE}, ${OPERATION_SOURCES}, operation_rows AS (
     SELECT m.id, m.document_id,
       COALESCE(d.yclients_document_id::text, d.id::text) AS document_number,
-      d.origin, d.status, d.kind, m.occurred_at,
+      d.origin, CASE WHEN m.refunded THEN 'cancelled' ELSE d.status END AS status, d.kind, m.occurred_at,
       m.good_row_id, COALESCE(g.title,m.abonement_title) AS good_title, g.article, m.abonement_type_id,
       m.storage_id, st.title AS storage_title,
       CASE WHEN m.comment = 'unit_unknown' THEN 'Неизвестны единицы измерения'

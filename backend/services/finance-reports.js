@@ -349,6 +349,7 @@ async function xlsx(rows, columns, context = {}) {
       ...context.summary,
       ...context.metrics
     })) totals.addRow([labels[key] || key, value == null ? 'Нет данных' : value]);
+    if (context.journalDaily) totals.addRow(['Возвраты абонементов', context.journalDaily.abonementRefunds ?? 0]);
     if (context.note) totals.addRow(['Примечание', context.note]);
   }
   return book.xlsx.writeBuffer();

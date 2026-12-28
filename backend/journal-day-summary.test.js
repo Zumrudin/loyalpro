@@ -72,7 +72,7 @@ test('load overlays local create/edit data and returns the exact summary contrac
     date: '2030-04-01', clientCount: 3,
     total: 300.3, cash: 100.1, cashless: 150.1, otherAmount: 50.1,
     completedAmount: 120, bookedAmount: 125.3,
-    loyaltyAmount: 20.2, goodsAmount: 75.55, pendingCount: 2,
+    loyaltyAmount: 20.2, abonementRefunds: 0, goodsAmount: 75.55, pendingCount: 2,
   });
   expect(db.oneOrNone).toHaveBeenCalledWith(summary.SUMMARY_SQL, [7, '2030-04-01']);
 });

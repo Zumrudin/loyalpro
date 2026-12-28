@@ -178,24 +178,8 @@ async function refund(salonId, userId, id, body, access) {
     const amount = decimal(cents, 2);
     const allocations = allocation(cents,legs,capacities,payments);
     const returnDocument = document ? await stockReturn(q, salonId, document, items, amount, input.reason, now, userId) : null;
-    let first;
-    for (const [index, leg] of allocations.entries()) {
-      const { op } = leg, legAmount = decimal(leg.amount,2);
-      if (now < op.occurred_at) unavailable('Исходная продажа находится в будущем.');
-      const account = await cashboxes.find(salonId, Number(op.account_id), q);
-      if (account.method !== op.method) unavailable('Способ оплаты исходной кассы изменился.');
-      await cashboxes.assertCanPostAt(q, salonId, op.account_id, now);
-      const { rows: [saved] } = await q(`INSERT INTO finance_operations
-        (salon_id,occurred_at,op_date,kind,method,amount,status,origin,account_id,account_title,stock_document_id,client_id,user_id,title,comment)
-        VALUES($1,$2,($2::timestamptz AT TIME ZONE 'Europe/Moscow')::date,'payment_reversal',$3,-$4::numeric,
-          'confirmed','loyalpro',$5,$6,$7,$8,$9,'Возврат оплаты',$10) RETURNING id`,
-      [salonId,now,op.method,legAmount,op.account_id,account.title,returnDocument,op.client_id,userId,input.reason]);
-      const { rows: [record] } = await q(`INSERT INTO finance_refunds
-        (salon_id,source_id,operation_id,source_document_id,return_document_id,request_key,request_hash,amount)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [salonId,op.id,saved.id,document?.id ?? null,returnDocument,legKey(input.requestKey,op.id,index),hash,legAmount]);
-      if (!first) first = { refundId:record.id, operationId:saved.id };
-    }
+    const first = await postReversals(q, {salonId,userId,now,allocations,document,returnDocument,
+      reason:input.reason,requestKey:input.requestKey,hash});
     for (const line of items) {
       await q(`INSERT INTO finance_refund_lines(salon_id,refund_id,movement_id,qty) VALUES($1,$2,$3,$4)`,
         [salonId,first.refundId,line.id,line.returnQty]);
@@ -204,6 +188,30 @@ async function refund(salonId, userId, id, body, access) {
   });
   stock.invalidateBalances(salonId);
   return result;
+}
+
+// Caller locks the source payments and validates the refundable balance.
+async function postReversals(q, {salonId,userId,now,allocations,document,returnDocument,reason,requestKey,hash,pass=false}) {
+  let first;
+  for (const [index, leg] of allocations.entries()) {
+    const { op } = leg, legAmount = decimal(leg.amount,2);
+    if (now < op.occurred_at) unavailable('Исходная продажа находится в будущем.');
+    const account = pass && op.account_id == null ? { method:op.method, title:op.account_title }
+      : await cashboxes.find(salonId, Number(op.account_id), q);
+    if (account.method !== op.method) unavailable('Способ оплаты исходной кассы изменился.');
+    await cashboxes.assertCanPostAt(q, salonId, op.account_id, now);
+    const { rows: [saved] } = await q(`INSERT INTO finance_operations
+      (salon_id,occurred_at,op_date,kind,method,amount,status,origin,account_id,account_title,stock_document_id,client_id,user_id,title,comment)
+      VALUES($1,$2,($2::timestamptz AT TIME ZONE 'Europe/Moscow')::date,'payment_reversal',$3,-$4::numeric,
+        'confirmed','loyalpro',$5,$6,$7,$8,$9,'Возврат оплаты',$10) RETURNING id`,
+    [salonId,now,op.method,legAmount,op.account_id,account.title,returnDocument,op.client_id,userId,reason]);
+    const { rows: [record] } = await q(`INSERT INTO finance_refunds
+      (salon_id,source_id,operation_id,source_document_id,return_document_id,request_key,request_hash,amount)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [salonId,op.id,saved.id,document?.id ?? null,returnDocument,legKey(requestKey,op.id,index),hash,legAmount]);
+    if (!first) first = { refundId:record.id, operationId:saved.id };
+  }
+  return first;
 }
 
 async function links(salonId, id) {
@@ -222,4 +230,4 @@ async function assertUnrefunded(q, salonId, { operationId = null, documentId = n
   if (row) unavailable('Продажа уже связана с возвратом. Изменение или отмена недоступны.');
 }
 
-module.exports = { preview, refund, links, assertUnrefunded };
+module.exports = { preview, refund, links, assertUnrefunded, postReversals };

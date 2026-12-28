@@ -6,6 +6,16 @@ const external = require('../services/finance-external-refunds');
 
 module.exports = handle => {
   const router = require('express').Router();
+  const passRefund = handle(async (req,res)=>{
+    const id = positiveId(req.params.id);
+    const result = await require('../db').withTransaction(c =>
+      require('../services/abonements/refund').processRefund(c,req.user.salonId,req.user.userId,id,
+        req.method==='POST' ? req.body || {} : null));
+    res.json(result);
+  });
+  const staff = require('../middleware/auth').requireRole('owner','admin');
+  router.get('/refunds/abonements/:id',staff,passRefund);
+  router.post('/refunds/abonements/:id',staff,passRefund);
   router.get('/refunds/:id', handle(async (req, res) => {
     const salonId = req.user.salonId, id = positiveId(req.params.id);
     try { res.json(await refunds.preview(salonId,id)); }

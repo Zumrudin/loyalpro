@@ -34,6 +34,8 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
   beforeAll(async () => {
     await mockPool.query(`CREATE SCHEMA ${schema}`);
     await mockPool.query(`
+      CREATE TABLE finance_branch_openings(salon_id int,starts_at timestamptz);
+      CREATE TABLE finance_cashboxes(salon_id int,account_id bigint,starts_at timestamptz);
       CREATE TABLE salons(id INTEGER PRIMARY KEY,yclients_company_id varchar);
       CREATE TABLE users(id INTEGER PRIMARY KEY,salon_id INTEGER,UNIQUE(salon_id,id));
       CREATE TABLE clients(id INTEGER PRIMARY KEY,salon_id INTEGER,name TEXT,phone TEXT,yclients_client_id BIGINT,UNIQUE(salon_id,id));
@@ -49,6 +51,8 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
         loyalty_abonement_type_id INTEGER,loyalty_certificate_type_id INTEGER);
       INSERT INTO salons VALUES(1),(2);
       INSERT INTO users VALUES(4,1),(5,2);
+      ALTER TABLE users ADD role text DEFAULT 'admin', ADD is_active boolean DEFAULT true;
+      ALTER TABLE service_catalog ADD price_min numeric DEFAULT 80, ADD price_max numeric;
       INSERT INTO service_catalog(id,salon_id,title) VALUES(8,1,'Test service'),(8,2,'Other tenant service');
       INSERT INTO journal_reference_cache VALUES(1,'staff','[{"id":14}]'),(2,'staff','[{"id":15}]');
       INSERT INTO yclients_goods_catalog(id,salon_id,title,unit,service_unit,unit_equals,stock_active,source)
@@ -219,6 +223,53 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
       WHERE p.salon_id=$1 AND p.id=$2`,[1,choice.passId,doc.id]);
     expect(result).toEqual({remaining:1,amount:'130.00',revenue:'250.00'});
     await expect(docs.cancel(1,4,doc.id,'Test')).rejects.toMatchObject({code:'abonement_already_used'});
+  });
+
+  test('refund prices every use at full price, protects other lines and concurrent retries', async () => {
+    const {processRefund,calculate} = require('./services/abonements/refund');
+    expect(calculate(54000,[{quantity:3,price_min:5500}]).amount).toBe(37500);
+    expect(()=>calculate(54000,[{quantity:10,price_min:5500}])).toThrow(/Суммы/);
+    expect(()=>calculate(54000,[{quantity:1,price_min:null}])).toThrow(/цены/);
+    const doc = await sales.create(1,4,draft({docDate:new Date(Date.now()-60000).toISOString(),
+      abonements:[{typeId:9,qty:2,expectedPrice:250}],payments:[{method:'cash',amount:450},{method:'card',amount:50}]}));
+    const id = doc.abonements[0].passId;
+    const run = (body,salon=1,user=4) => docs.transaction(salon,query=>processRefund({query},salon,user,id,body));
+    await expect(run(null,2,5)).rejects.toMatchObject({status:409});
+    await expect(run(null,1,5)).rejects.toMatchObject({status:403});
+    const old = await run();
+    expect(old.amount).toBe(250);
+    await docs.transaction(1,query=>passes.mutate({query},1,4,id,{kind:'use',quantity:2,serviceId:8,requestId:randomUUID()}));
+    await expect(run({version:old.version,requestId:randomUUID()})).rejects.toThrow(/изменился/);
+    const quote = await run();
+    expect(quote.amount).toBe(90);
+    expect(quote.tenders.map(t=>t.amount)).toEqual([50,40]);
+    const body = {version:quote.version,requestId:randomUUID()};
+    await mockPool.query('UPDATE service_catalog SET price_min=90 WHERE salon_id=1 AND id=8');
+    await expect(run(body)).rejects.toThrow(/изменился/);
+    await mockPool.query('UPDATE service_catalog SET price_min=80 WHERE salon_id=1 AND id=8');
+    await mockPool.query("INSERT INTO finance_branch_openings VALUES(1,now()+interval '1 day')");
+    await expect(run(body)).rejects.toMatchObject({code:'before_opening'});
+    expect((await run()).amount).toBe(90);
+    await mockPool.query("UPDATE finance_branch_openings SET starts_at=now()-interval '1 day' WHERE salon_id=1");
+    const results = await Promise.all([run(body),run(body)]);
+    expect(results.filter(r=>r.replayed)).toHaveLength(1);
+    await expect(run({...body,requestId:randomUUID()})).rejects.toThrow(/аннулирован/);
+    const {rows} = await mockPool.query('SELECT state FROM abonement_passes WHERE salon_id=1 AND id=ANY($1) ORDER BY id',[doc.abonements.map(a=>a.passId)]);
+    expect(rows[0].state).toMatchObject({cancelled:true,remaining:{shared:0}});
+    expect(rows[1].state.cancelled).toBe(false);
+    const money = await mockPool.query('SELECT SUM(amount) AS total FROM finance_refunds WHERE salon_id=1 AND source_document_id=$1',[doc.id]);
+    expect(Number(money.rows[0].total)).toBe(90);
+    const {operations} = await listOperations(1,{documentNumber:doc.id});
+    expect(operations.map(r=>r.payment_status).sort()).toEqual(['cancelled','paid']);
+    await expect(docs.cancel(1,4,doc.id,'Test')).rejects.toThrow(/возврат/);
+    const second = doc.abonements[1].passId;
+    const full = await docs.transaction(1,query=>processRefund({query},1,4,second));
+    expect(full.amount).toBe(250);
+    await docs.transaction(1,query=>processRefund({query},1,4,second,{version:full.version,requestId:randomUUID()}));
+    const net = await mockPool.query(`SELECT SUM(amount) AS total FROM finance_operations WHERE salon_id=1 AND status='confirmed'
+      AND (stock_document_id=$1 OR id IN (SELECT operation_id FROM finance_refunds WHERE salon_id=1 AND source_document_id=$1))`,[doc.id]);
+    expect(Number(net.rows[0].total)).toBe(160);
+    await expect(docs.detail(1,doc.id)).resolves.toMatchObject({status:'cancelled',paymentStatus:'cancelled'});
   });
 
   test('linked services match only the salon’s own YClients company', async () => {

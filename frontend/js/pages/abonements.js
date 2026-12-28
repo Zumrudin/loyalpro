@@ -15,6 +15,7 @@ const abonementsPage = (() => {
   const units = { day:'дн.', week:'нед.', month:'мес.', year:'г.' };
   const currency = new Intl.NumberFormat('ru-RU', { style:'currency', currency:'RUB', maximumFractionDigits:2 });
   const timestamp = new Intl.DateTimeFormat('ru-RU', { timeZone:'Europe/Moscow', dateStyle:'short', timeStyle:'short' });
+  let refundMode = false;
   let revision = 0, tab = 'passes', query = '', offset = 0;
   let catalog, selected, submitDraft, writing = false;
 
@@ -36,6 +37,7 @@ const abonementsPage = (() => {
   const row = (title, subtitle, tools) => '<article class="ab-row"><div><h3>'+html(title)+'</h3><span class="ab-muted">'+html(subtitle)+'</span></div><div class="ab-tools">'+tools+'</div></article>';
 
   function reset() {
+    refundMode = false;
     revision++;
     if (dialog.open) dialog.close();
     catalog = selected = submitDraft = null;
@@ -45,6 +47,7 @@ const abonementsPage = (() => {
   async function render(nextTab = tab, id = null) {
     if (!allowed()) return reset();
     const version = ++revision;
+    if (nextTab!=='passes' || id!=null) refundMode = false;
     tab = nextTab;
     selected = null;
     page.querySelectorAll('.ab-tabs button').forEach(el => {
@@ -73,9 +76,10 @@ const abonementsPage = (() => {
   }
 
   function showPasses(data) {
-    body.innerHTML = heading('Выданные абонементы', button('issue','Выдать абонемент','',true)) +
+    body.innerHTML = (refundMode ? heading('Выберите абонемент для возврата',button('passes','Отменить выбор')) :
+      heading('Выданные абонементы',button('issue','Выдать абонемент','',true)+button('refundMode','Вернуть абонемент'))) +
       '<form class="ab-tools" id="abSearch"><input name="query" type="search" maxlength="100" aria-label="Поиск по клиенту или номеру" placeholder="Клиент или номер абонемента" value="'+html(query)+'"><button class="btn btn-sec">Найти</button></form>'+
-      '<div class="ab-list">'+data.passes.map(p => row(p.type.title+' · № '+p.number, [p.clientName,statuses[p.status],p.expiresOn?'До '+date(p.expiresOn):''].filter(Boolean).join(' · '),button('pass','Открыть',p.id))).join('')+'</div>'+
+      '<div class="ab-list">'+data.passes.map(p => row(p.type.title+' · № '+p.number, [p.clientName,statuses[p.status],p.expiresOn?'До '+date(p.expiresOn):''].filter(Boolean).join(' · '),refundMode && p.status!=='cancelled' ? button('quote','Рассчитать возврат',p.id) : button('pass','Открыть',p.id))).join('')+'</div>'+
       (data.passes.length ? '<div class="ab-tools"><span>Показано '+(offset+1)+'–'+(offset+data.passes.length)+' из '+html(data.total)+'</span>'+
         (offset?button('prev','Назад'):'')+(offset+data.passes.length<data.total?button('next','Далее'):'')+'</div>' :
         '<p>'+ (query?'По этому запросу абонементов нет.':'Выданных абонементов пока нет.')+'</p>'+(offset?button('prev','Назад'):''));
@@ -309,6 +313,25 @@ const abonementsPage = (() => {
         return row(events[ev.kind] || 'Операция',info,'');
       }).join('')+'</div>'+(!history.length?'<p>История пока пуста.</p>':'');
   }
+  async function refundQuote(id) {
+    const version = ++revision;
+    const url = '/api/finance/refunds/abonements/'+encodeURIComponent(id);
+    status.textContent = 'Расчёт возврата…';
+    try {
+      const q = await api('GET',url);
+      if (revision!==version || !allowed()) return;
+      status.textContent = '';
+      const requestId = crypto.randomUUID();
+      const items = q.lines.map(l=>'<li>'+html(l.title)+' · '+l.quantity+' × '+currency.format(l.price)+' = '+currency.format(l.total)+'</li>').join('');
+      const methods = q.tenders.map(t=>(t.method==='cash'?'Наличные':'Карта')+(t.account?' · '+html(t.account):'')+' — '+currency.format(t.amount)).join('<br>');
+      modal('Возврат абонемента','<p>'+html(q.clientName+' · '+q.title+' · № '+q.number)+'</p>'+
+        '<p>Оплачено за абонемент — '+currency.format(q.cost)+'</p>'+
+        (items?'<div>Вычитаем по полному прайсу<ul>'+items+'</ul></div>':'<p>Списанных процедур нет.</p>')+
+        '<strong>К возврату — '+currency.format(q.amount)+'</strong><p>'+methods+'</p>'+
+        '<p>Остаток обнулится, абонемент будет аннулирован. Возврат запишется в кассу. Деньги клиенту нужно передать отдельно.</p>',
+        'Подтвердить возврат',()=>api('POST',url,{requestId,version:q.version}));
+    } catch (e) { if (version===revision) status.textContent = e.message; }
+  }
   function action(kind) {
     const pass = selected, requestId = crypto.randomUUID();
     const count = ['use','adjust'].includes(kind), days = ['freeze','extend'].includes(kind);
@@ -339,7 +362,9 @@ const abonementsPage = (() => {
     if (!b || writing || !allowed()) return;
     const id = b.dataset.id;
     switch (b.dataset.ab) {
-      case 'passes': case 'catalog': render(b.dataset.ab); break;
+      case 'refundMode': refundMode = true; render(); break;
+      case 'quote': refundQuote(id); break;
+      case 'passes': case 'catalog': refundMode = false; render(b.dataset.ab); break;
       case 'pass': case 'retry': render(tab,id || null); break;
       case 'next': offset+=50; render(); break;
       case 'prev': offset=Math.max(0,offset-50); render(); break;
@@ -366,6 +391,8 @@ const abonementsPage = (() => {
       if (version!==revision || !allowed()) return;
       dialog.close(); submitDraft = null;
       await render(tab,tab==='passes'?result.id:null);
+      if (revision===version+1 && !status.textContent && result.amount!=null)
+        status.textContent = 'Оформлен возврат на '+currency.format(result.amount)+'.';
       if (revision===version+1 && !status.textContent && Number.isInteger(result.updatedPasses))
         status.textContent = 'Тип сохранён. Обновлено абонементов: '+result.updatedPasses+'.';
     } catch (ex) {

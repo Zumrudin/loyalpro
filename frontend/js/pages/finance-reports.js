@@ -154,6 +154,11 @@ async function fnReportFetch() {
         const m = data.metrics;
         document.getElementById('fnReportSummary').textContent += ` · Клиентов: ${m.clients} · Записей: ${m.records} · Без клиента: ${m.anonymous} · Наличные: ${fnReportMoney(m.cash)} · Карта: ${fnReportMoney(m.card)} · Бонусы: ${fnReportMoney(m.bonus)} · Средняя оплата: ${m.averagePayment === null ? 'Нет данных' : fnReportMoney(m.averagePayment)} · Остаток на начало: ${m.openingBalance === null ? 'Нет данных' : fnReportMoney(m.openingBalance)} · На конец: ${m.closingBalance === null ? 'Нет данных' : fnReportMoney(m.closingBalance)}`;
       }
+      if (data.journalDaily) {
+        const refunds = document.createElement('div');
+        refunds.textContent = 'Возвраты абонементов — ' + fnReportMoney(data.journalDaily.abonementRefunds ?? 0);
+        document.getElementById('fnReportSummary').appendChild(refunds);
+      }
       result.innerHTML = '<div class="tw"><table class="fin-table"><thead><tr><th>Группа</th><th>Статья</th><th>Приход</th><th>Расход</th><th>Результат</th><th>Операций</th></tr></thead><tbody>' + data.rows.map((r, i) => `<tr><td><button class="btn btn-sec" data-report-row="${i}">${fnReportEsc(r.label || r.key)}</button></td><td>${fnReportEsc(r.articleTitle || r.article)}</td><td>${fnReportMoney(r.income)}</td><td>${fnReportMoney(r.expense)}</td><td>${fnReportMoney(r.net)}</td><td>${r.count}</td></tr>`).join('') + '</tbody></table></div>' + (data.rows.length ? '' : '<p>Нет операций за период.</p>');
     }
     if (fnReportState.tab.startsWith('day')) fnReportLoadVisits(0);
