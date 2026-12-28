@@ -5,17 +5,21 @@
 const { db } = require('../../db');
 const m = require('./model');
 const overlay = require('./overlay');
+const {PASS_REVERSAL} = require('../finance-read');
 
 const SUMMARY_SQL = `WITH open_outbox AS (
   SELECT * FROM journal_outbox WHERE salon_id=$1
     AND (status IN ('queued','running','failed')
       OR (status='done' AND updated_at > NOW()-interval '5 minutes'))
+), daily AS (
+  SELECT f.*, (${PASS_REVERSAL}) AS pass_refund
+  FROM (SELECT * FROM finance_operations WHERE salon_id=$1 AND op_date=$2::date) f
 ), finance AS (
   SELECT
-    COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND method IN ('cash','card','other')), 0) AS total,
-    COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND method='cash'), 0) AS cash,
-    COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND method='card'), 0) AS cashless_amount,
-    COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND method='other'), 0) AS other_amount,
+    COALESCE(SUM(amount) FILTER (WHERE NOT pass_refund AND status='confirmed' AND method IN ('cash','card','other')), 0) AS total,
+    COALESCE(SUM(amount) FILTER (WHERE NOT pass_refund AND status='confirmed' AND method='cash'), 0) AS cash,
+    COALESCE(SUM(amount) FILTER (WHERE NOT pass_refund AND status='confirmed' AND method='card'), 0) AS cashless_amount,
+    COALESCE(SUM(amount) FILTER (WHERE NOT pass_refund AND status='confirmed' AND method='other'), 0) AS other_amount,
     COALESCE(SUM(amount) FILTER (WHERE status='confirmed' AND kind='goods_sale' AND method<>'bonus'), 0) AS goods_amount,
     COALESCE(-SUM(amount) FILTER (WHERE status='confirmed' AND method='bonus'
       AND kind IN ('bonus_redemption','payment_reversal')), 0)
@@ -23,13 +27,9 @@ const SUMMARY_SQL = `WITH open_outbox AS (
           WHERE a.salon_id=$1
             AND a.visit_at >= ($2::date::timestamp AT TIME ZONE 'Europe/Moscow')
             AND a.visit_at < (($2::date + 1)::timestamp AT TIME ZONE 'Europe/Moscow')),0) AS loyalty_amount,
-    COALESCE(-SUM(amount) FILTER (WHERE status='confirmed' AND kind='payment_reversal' AND EXISTS (
-      SELECT 1 FROM finance_refunds r JOIN finance_operations source
-        ON source.salon_id=r.salon_id AND source.id=r.source_id
-      WHERE r.salon_id=$1 AND r.operation_id=finance_operations.id AND source.kind='abonement_sale'
-    )),0) AS pass_refunds,
+    COALESCE(-SUM(amount) FILTER (WHERE pass_refund),0) AS pass_refunds,
     COUNT(*) FILTER (WHERE status IN ('queued','sending'))::int AS pending_count
-  FROM finance_operations WHERE salon_id=$1 AND op_date=$2::date
+  FROM daily
 ), record_rows AS (
   SELECT COALESCE(jsonb_agg(raw_payload ORDER BY yclients_record_id)
     FILTER (WHERE raw_payload IS NOT NULL), '[]'::jsonb) AS records

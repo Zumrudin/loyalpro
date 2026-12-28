@@ -92,6 +92,9 @@ async function main() {
           kind: 'visit_payment', method: 'cash', amount: 10, status: 'confirmed', origin: 'staff', recipientName: 'Тестовый получатель',
           articleTitle: 'Оказание услуг', accountTitle: 'Тестовая касса', comment: 'Синтетический комментарий', userName: 'Тестовый автор',
           items: [{ type: 'service', id: 1, title: 'Тестовая услуга' }], balance: null, balanceComplete: false,
+          ...(i===20 ? {kind:'abonement_sale',originalAmount:54000,passRefund:37500,amount:16500} : {}),
+          ...(i===21 ? {kind:'abonement_sale',originalAmount:100,passRefund:100,amount:0} : {}),
+          ...(i===22 ? {kind:'payment_reversal',originalAmount:-37500,passRefund:37500,amount:0} : {}),
         })) });
       }
       return send({});
@@ -99,6 +102,10 @@ async function main() {
     await page.goto(origin + '/#finance', { waitUntil: 'networkidle0' });
     await page.waitForSelector('#finBody .fin-row');
     assert.equal(await page.$$eval('#finBody tr', rows => rows.length), 25);
+    const sums=await page.$$eval('#finBody .fin-amt[data-label="Сумма"]',els=>els.map(el=>el.textContent.replace(/\s/g,'')));
+    assert.match(sums[20],/16500₽ЧастичныйвозвратОплачено54000₽Возвращено37500₽/);
+    assert.match(sums[21],/^0₽Полныйвозврат/);
+    assert.match(sums[22],/^Возврат37500₽Справочно/);
     assert.equal(await page.$$eval('.fin-table thead th', rows => rows.length), 11);
     assert.equal(await page.$eval('#finStatus', el => el.value), 'active');
     const lastMonth = await page.evaluate(() => finPresetRange('recent-month'));

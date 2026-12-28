@@ -156,7 +156,8 @@ async function fnReportFetch() {
       }
       if (data.journalDaily) {
         const refunds = document.createElement('div');
-        refunds.textContent = 'Возвраты абонементов — ' + fnReportMoney(data.journalDaily.abonementRefunds ?? 0);
+        refunds.textContent = 'Поступили в кассу — ' + fnReportMoney(data.journalDaily.total) +
+          ' · Возвраты абонементов (справочно) — ' + fnReportMoney(data.journalDaily.abonementRefunds ?? 0);
         document.getElementById('fnReportSummary').appendChild(refunds);
       }
       result.innerHTML = '<div class="tw"><table class="fin-table"><thead><tr><th>Группа</th><th>Статья</th><th>Приход</th><th>Расход</th><th>Результат</th><th>Операций</th></tr></thead><tbody>' + data.rows.map((r, i) => `<tr><td><button class="btn btn-sec" data-report-row="${i}">${fnReportEsc(r.label || r.key)}</button></td><td>${fnReportEsc(r.articleTitle || r.article)}</td><td>${fnReportMoney(r.income)}</td><td>${fnReportMoney(r.expense)}</td><td>${fnReportMoney(r.net)}</td><td>${r.count}</td></tr>`).join('') + '</tbody></table></div>' + (data.rows.length ? '' : '<p>Нет операций за период.</p>');

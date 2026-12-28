@@ -168,13 +168,13 @@ function jrSummaryRender(data) {
   if (data.loading) { popup.innerHTML = '<p>Загрузка сводки…</p>'; if (total) total.textContent = '—'; return; }
   if (data.error) { popup.innerHTML = `<p class="jr-summary-error">${jrToolbarEscape(data.error)}</p><button type="button" class="btn btn-sec jr-summary-retry" data-summary-retry>Повторить</button>`; popup.querySelector('[data-summary-retry]').onclick = () => jrSummaryLoad(data.date); if (total) total.textContent = '—'; return; }
   const rows = [
-    ['Поступили в кассу', data.total, 'Подтверждённые деньги за день за вычетом возвратов. Товары включены; бонусы не входят.'],
-    ['Оплата наличными', data.cash, 'Подтверждённые оплаты наличными за вычетом возвратов.'],
-    ['Оплата безналичными', data.cashless, 'Подтверждённые безналичные оплаты за вычетом возвратов.'],
+    ['Поступили в кассу', data.total, 'Поступления за день с учётом товаров. Возвраты абонементов показаны отдельно.'],
+    ['Оплата наличными', data.cash, 'Подтверждённые оплаты наличными. Возвраты абонементов показаны отдельно.'],
+    ['Оплата безналичными', data.cashless, 'Подтверждённые безналичные оплаты. Возвраты абонементов показаны отдельно.'],
     ['Выполнено на сумму', data.completedAmount, 'Стоимость услуг в визитах со статусом «Клиент пришёл».'],
     ['Записей на сумму', data.bookedAmount, 'Стоимость услуг в активных записях со статусами ожидания, прихода или подтверждения.'],
     ['Лояльность на сумму', data.loyaltyAmount, 'Стоимость услуг, оплаченных абонементами, учитывается на дату визита. Списанные бонусы учитываются за вычетом возвратов.'],
-    ['Возвраты абонементов', data.abonementRefunds ?? 0, 'Уже вычтены из поступлений за день возврата.'],
+    ['Возвраты абонементов', data.abonementRefunds ?? 0, 'Справочно. Возвраты уменьшают доход исходной продажи в финансовых отчётах.'],
     ['Товаров на сумму', data.goodsAmount, 'Подтверждённые продажи товаров; входят в общую сумму поступлений.'],
   ];
   if (data.otherAmount !== null && data.otherAmount !== undefined && Number.isFinite(Number(data.otherAmount)) && Number(data.otherAmount) !== 0) rows.push(['Прочие поступления', data.otherAmount, 'Денежные операции с прочим способом оплаты; входят в поступления.']);

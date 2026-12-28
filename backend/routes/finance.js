@@ -112,8 +112,8 @@ function buildWhere(salonId, f) {
 
   const add = v => { params.push(v); return '$' + params.length; };
   if (f.flow === 'transfer') w.push('f.transfer_id IS NOT NULL');
-  if (f.flow === 'income') w.push("f.transfer_id IS NULL AND f.method IN ('cash','card','other') AND f.amount>0");
-  if (f.flow === 'expense') w.push("f.transfer_id IS NULL AND f.method IN ('cash','card','other') AND f.amount<0");
+  if (f.flow === 'income') w.push("f.transfer_id IS NULL AND f.method IN ('cash','card','other') AND analytic.amount>0");
+  if (f.flow === 'expense') w.push("f.transfer_id IS NULL AND f.method IN ('cash','card','other') AND analytic.amount<0");
   if (f.kind) w.push(`f.kind = ANY(${add(f.kind)}::text[])`);
   if (f.method) w.push(`f.method = ANY(${add(f.method)}::text[])`);
   if (f.status) w.push(`f.status = ANY(${add(f.status)}::text[])`);
@@ -167,15 +167,15 @@ const FROM_SQL = read.FROM_SQL;
 const LIVE = `'queued','sending','confirmed'`;
 const SUMMARY_SQL = `SELECT
   ${read.branchBalanceSql('$1', 'NOW()', '9223372036854775807::bigint')} AS branch_balance,
-  COALESCE(SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND f.amount>0 THEN f.amount END),0) AS income,
-  COALESCE(-SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND f.amount<0 THEN f.amount END),0) AS expense,
+  COALESCE(SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND analytic.amount>0 THEN analytic.amount END),0) AS income,
+  COALESCE(-SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND analytic.amount<0 THEN analytic.amount END),0) AS expense,
   COALESCE(-SUM(CASE WHEN f.method='bonus' AND f.kind IN ('bonus_redemption','payment_reversal') AND f.status IN (${LIVE}) THEN f.amount END),0) AS bonus_redeemed,
   COALESCE(SUM(CASE WHEN f.method='bonus' AND f.amount>0 AND f.kind<>'payment_reversal' AND f.status IN (${LIVE}) THEN f.amount END),0) AS bonus_accrued,
   COUNT(*) FILTER (WHERE f.status IN ('queued','sending'))::int AS queued,
   COUNT(*)::int AS total
   ${FROM_SQL}`;
 const ROW_SQL = `SELECT ${read.accountBalanceSql('f.salon_id','f.account_id','f.occurred_at','f.id')} AS account_balance,
-  f.transfer_id, f.manual_document_id, f.revision, ${read.branchBalanceSql('f.salon_id', 'f.occurred_at', 'f.id')} AS branch_balance, f.id, f.occurred_at, f.op_date, f.kind, f.method, f.amount, f.status, f.origin,
+  f.transfer_id, f.manual_document_id, f.revision, ${read.branchBalanceSql('f.salon_id', 'f.occurred_at', 'f.id')} AS branch_balance, f.id, f.occurred_at, f.op_date, f.kind, f.method, analytic.amount, f.amount AS original_amount, f.status, f.origin,
   f.account_id, f.account_title, f.client_id, c.name AS client_name, c.phone AS client_phone,
   f.yclients_record_id, f.outbox_id, f.user_id, u.name AS user_name, f.title, f.comment, ${read.EXTRA_SELECT}
   ${FROM_SQL}`;
@@ -186,6 +186,8 @@ function mapRow(r) {
   const article = articles().find(a => r.article_code ? a.id === r.article_code : a.title === (r.article_title || LEGACY_ARTICLES[r.kind]));
   return {
     id: Number(r.id), occurredAt: r.occurred_at, date: dateOnly(r.op_date), kind: r.kind, method: r.method,
+    ...(r.original_amount != null && money(r.original_amount)!==money(r.amount)
+      ? {originalAmount:money(r.original_amount), passRefund:money(Math.abs(r.original_amount-r.amount))} : {}),
     amount: money(r.amount), status: r.status, origin: r.origin,
     accountId: r.account_id != null ? Number(r.account_id) : null, accountTitle: r.account_title || null,
     clientId: r.client_id != null ? Number(r.client_id) : null, clientName: r.client_name || null, clientPhone: r.client_phone || null,
@@ -259,7 +261,7 @@ function toCsv(rows) {
     lines.push([r.date, time, r.transferId ? 'Перевод между кассами' : KIND_RU[r.kind] || r.kind, METHOD_RU[r.method] || r.method || '', r.accountTitle || '',
       r.clientName || '', r.clientPhone || '', r.yclientsRecordId || '', String(r.amount).replace('.', ','),
       STATUS_RU[r.status] || r.status, ORIGIN_RU[r.origin] || r.origin, r.userName || '', r.title || '',
-      r.documentNumber || '', r.recipientName || '', r.articleTitle || '', r.comment || '', r.staffName || '',
+      r.documentNumber || '', r.recipientName || '', r.articleTitle || '', [r.comment, r.passRefund ? 'Возврат абонемента '+r.passRefund+' ₽ (справочно)' : ''].filter(Boolean).join(' · '), r.staffName || '',
       (r.items || []).map(i => i.title).join(', '), r.balanceComplete ? r.balance : 'Нет данных'].map((v, i) => (i === 8 ? String(v) : csvCell(v))).join(';'));
   }
   return '﻿' + lines.join('\r\n') + '\r\n';

@@ -81,7 +81,7 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
   });
 
   test('mixed sale retries concurrently and appears in journal and purchases with both line totals', async () => {
-    const request = draft({ storageId: 2, lines: [{ goodRowId: 3, qty: 1, unitType: 1, costPerUnit: 15 }],
+    const request = draft({ docDate:new Date(Date.now()-60000).toISOString(), storageId: 2, lines: [{ goodRowId: 3, qty: 1, unitType: 1, costPerUnit: 15 }],
       payments: [{ method: 'cash', amount: 265 }] });
     const [first, retry] = await Promise.all([sales.create(1, 4, request), sales.create(1, 4, request)]);
     expect(retry.id).toBe(first.id);
@@ -103,6 +103,14 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
       VALUES(2,$1,1,9,$2,250)`, [first.id, type])).rejects.toMatchObject({ code: '23503' });
     const payments = (await mockPool.query('SELECT kind,amount FROM finance_operations WHERE salon_id=1 AND stock_document_id=$1', [first.id])).rows;
     expect(payments).toEqual([{ kind: 'abonement_sale', amount: '265.00' }]);
+    const refund = body=>docs.transaction(1,query=>require('./services/abonements/refund')
+      .processRefund({query},1,4,first.abonements[0].passId,body));
+    const {version} = await refund();
+    await refund({version,requestId:randomUUID()});
+    const {ANALYTICS_JOIN} = require('./services/finance-read');
+    const {rows:[result]} = await mockPool.query(`SELECT analytic.amount,f.amount AS paid
+      FROM finance_operations f ${ANALYTICS_JOIN} WHERE f.salon_id=1 AND f.stock_document_id=$1`,[first.id]);
+    expect(result).toEqual({amount:'15.00',paid:'265.00'});
   });
 
   test('pending sale survives catalog changes, and only the final concurrent payment issues passes', async () => {

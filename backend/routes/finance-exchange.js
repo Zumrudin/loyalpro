@@ -1267,7 +1267,9 @@ function buildOperationsWorkbook(rows, summary, meta) {
       document: cleanXmlText(r.documentNumber),
       recipient: cleanXmlText(r.recipientName),
       article: cleanXmlText(r.articleTitle),
-      comment: cleanXmlText(r.comment),
+      comment: cleanXmlText(r.passRefund
+        ? [r.comment, 'Возврат абонемента '+r.passRefund+' ₽ (справочно)'].filter(Boolean).join(' · ')
+        : r.comment),
       staff: cleanXmlText(r.staffName),
       items: cleanXmlText((r.items || []).map(i => i.title).join(', ')),
       balance: r.balanceComplete ? Number(r.balance) : 'Нет данных'

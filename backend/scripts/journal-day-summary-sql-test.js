@@ -54,7 +54,7 @@ async function main() {
     const load = vm.runInThisContext(`(function(require,module){${fs.readFileSync(file,'utf8')}\n})`, {filename:file});
     load(name => name === '../../db' ? {db:{oneOrNone:async (sql,params) => (await client.query(sql,params)).rows[0]}} : serviceRequire(name),module);
     const result = await module.exports.load(7,'2030-04-02');
-    assert.deepEqual(result, {date:'2030-04-02',clientCount:1,total:120,cash:65,abonementRefunds:45,cashless:50,otherAmount:5,
+    assert.deepEqual(result, {date:'2030-04-02',clientCount:1,total:165,cash:110,abonementRefunds:45,cashless:50,otherAmount:5,
       completedAmount:123.45,bookedAmount:123.45,loyaltyAmount:72.5,goodsAmount:20,pendingCount:2});
     assert.equal((await module.exports.load(7,'2030-04-01')).loyaltyAmount,0);
     const passOnly = await module.exports.load(7,'2030-04-03');

@@ -89,7 +89,7 @@ function where(salon, f, {
 } = {}) {
   const params = [salon, f.from, f.to];
   let sql = 'f.salon_id=$1 AND f.op_date BETWEEN $2::date AND $3::date';
-  if (confirmed) sql += " AND f.status='confirmed' AND f.method IN ('cash','card','other') AND f.transfer_id IS NULL";
+  if (confirmed) sql += " AND analytic.amount<>0 AND f.status='confirmed' AND f.method IN ('cash','card','other') AND f.transfer_id IS NULL";
   const add = v => {
     params.push(v);
     return '$' + params.length;
@@ -99,7 +99,7 @@ function where(salon, f, {
   for (const [v, col] of [[f.method, 'f.method'], [f.article, GROUPS.article], [f.kind, 'f.kind'], [f.counterpartyId, 'd.counterparty_id'], [f.month, GROUPS.month]]) if (v !== null && v !== undefined) sql += ' AND ' + col + '=' + add(v);
   if(f.documentNumber)sql+=' AND '+read.DOCUMENT_SQL+' ILIKE '+add('%'+likeEscape(f.documentNumber)+'%');
   if(f.contents){const term=add('%'+likeEscape(f.contents)+'%');sql+=' AND (EXISTS(SELECT 1 FROM jsonb_array_elements('+read.SERVICES_SQL+') rs WHERE rs->>\'title\' ILIKE '+term+') OR EXISTS(SELECT 1 FROM ('+read.GOODS_SQL+') rg WHERE rg.title ILIKE '+term+'))';}
-  if (f.direction) sql += ' AND f.amount' + (f.direction === 'income' ? '>0' : '<0');
+  if (f.direction) sql += ' AND analytic.amount' + (f.direction === 'income' ? '>0' : '<0');
   if (f.goodIds?.length) sql += ' AND EXISTS (SELECT 1 FROM (' + read.GOODS_SQL + ') rg WHERE rg.id=ANY(' + add(f.goodIds) + '::bigint[]))';
   if (f.serviceIds?.length) sql += ' AND EXISTS (SELECT 1 FROM jsonb_array_elements(' + read.SERVICES_SQL + ') rs WHERE rs->>\'id\'=ANY(' + add(f.serviceIds.map(String)) + '::text[]))';
   if (f.category) sql += ' AND EXISTS (SELECT 1 FROM jsonb_array_elements(' + read.SERVICES_SQL + ') rs JOIN service_catalog cat ON cat.salon_id=f.salon_id AND cat.yclients_id::text=rs->>\'id\' WHERE cat.category_id::text=' + add(f.category) + ')';
@@ -144,7 +144,7 @@ async function ledgerDocuments(salon, f, {
   const w = where(salon, f, {
     confirmed
   });
-  const [count, rows] = await Promise.all([db.oneOrNone(`SELECT COUNT(*)::int AS total ${read.FROM_SQL} WHERE ${w.sql}`, w.params), db.any(`SELECT f.id,f.op_date::text AS date,f.kind,f.method,f.status,f.amount,f.account_title,f.comment,f.yclients_record_id,u.name AS user_name,${read.EXTRA_SELECT}
+  const [count, rows] = await Promise.all([db.oneOrNone(`SELECT COUNT(*)::int AS total ${read.FROM_SQL} WHERE ${w.sql}`, w.params), db.any(`SELECT f.id,f.op_date::text AS date,f.kind,f.method,f.status,analytic.amount,f.account_title,f.comment,f.yclients_record_id,u.name AS user_name,${read.EXTRA_SELECT}
       ${read.FROM_SQL} WHERE ${w.sql} ORDER BY f.occurred_at DESC,f.id DESC LIMIT $${w.params.length + 1} OFFSET $${w.params.length + 2}`, [...w.params, exportAll ? LIMIT : f.limit, exportAll ? 0 : f.offset])]);
   return {
     rows: rows.map(mapDocument),
@@ -187,7 +187,7 @@ async function documents(salon, f, {
   if (f.goodIds.length) stockWhere += ' AND EXISTS(SELECT 1 FROM stock_movements sm WHERE sm.salon_id=sd.salon_id AND sm.document_id=sd.id AND sm.good_row_id=ANY(' + add(f.goodIds) + '::bigint[]))';
   if (restrictedAccess(f.access) || f.accounts.length || f.method || f.article || f.counterpartyId || f.serviceIds.length || f.category) stockWhere += ' AND EXISTS(SELECT 1 ' + read.FROM_SQL + ' WHERE ' + w.sql + ' AND f.stock_document_id=sd.id)';
   if (f.goodCategory) stockWhere += ' AND EXISTS(SELECT 1 FROM stock_movements sm JOIN yclients_goods_catalog gc ON gc.id=sm.good_row_id AND gc.salon_id=sm.salon_id WHERE sm.salon_id=sd.salon_id AND sm.document_id=sd.id AND gc.category_id::text=' + add(f.goodCategory) + ')';
-  const ledgerSelect = `SELECT 'OP-'||f.id::text AS row_id,f.id,f.occurred_at AS sort_at,f.op_date::text AS date,f.kind,f.method,f.status,f.amount,f.account_title,f.comment,f.yclients_record_id,u.name AS user_name,${read.EXTRA_SELECT}
+  const ledgerSelect = `SELECT 'OP-'||f.id::text AS row_id,f.id,f.occurred_at AS sort_at,f.op_date::text AS date,f.kind,f.method,f.status,analytic.amount,f.account_title,f.comment,f.yclients_record_id,u.name AS user_name,${read.EXTRA_SELECT}
     ${read.FROM_SQL} WHERE ${w.sql} AND f.stock_document_id IS NULL`;
   const stockSelect = `SELECT 'ST-'||sd.id::text AS row_id,sd.id,sd.doc_date AS sort_at,to_char(sd.doc_date AT TIME ZONE 'Europe/Moscow','YYYY-MM-DD') AS date,sd.kind,NULL::text AS method,sd.status,sd.total_cost AS amount,NULL::text AS account_title,sd.comment,sd.record_id AS yclients_record_id,u.name AS user_name,
     'ST-'||sd.id::text AS document_number,NULL::text AS article_code,sd.kind AS article_title,NULL::text AS recipient_type,sd.client_id AS recipient_id,c.name AS recipient_name,st.id AS staff_id,st.name AS staff_name,NULL::timestamptz AS visit_at,
@@ -209,8 +209,8 @@ async function period(salon, f) {
   const key = GROUPS[f.group];
   const label = f.group === 'staff' ? 'MAX(st.name)' : f.group === 'account' ? 'MAX(f.account_title)' : f.group === 'article' ? `MAX(COALESCE(${read.ARTICLE_SOURCE_SQL},f.title,f.kind))` : key;
   const rows = await db.any(`SELECT ${key} AS key,${label} AS group_title,to_char(f.op_date,'YYYY-MM') AS month,${GROUPS.article} AS article,MAX(COALESCE(${read.ARTICLE_SOURCE_SQL},f.title,f.kind)) AS article_title,COUNT(*)::int AS count,
-    COALESCE(SUM(GREATEST(f.amount,0)),0) AS income,COALESCE(-SUM(LEAST(f.amount,0)),0) AS expense,
-    COALESCE(SUM(f.amount),0) AS net ${read.FROM_SQL} WHERE ${w.sql} GROUP BY ${key},to_char(f.op_date,'YYYY-MM'),${GROUPS.article} ORDER BY ${key} LIMIT ${LIMIT + 1}`, w.params);
+    COALESCE(SUM(GREATEST(analytic.amount,0)),0) AS income,COALESCE(-SUM(LEAST(analytic.amount,0)),0) AS expense,
+    COALESCE(SUM(analytic.amount),0) AS net ${read.FROM_SQL} WHERE ${w.sql} GROUP BY ${key},to_char(f.op_date,'YYYY-MM'),${GROUPS.article} ORDER BY ${key} LIMIT ${LIMIT + 1}`, w.params);
   if (rows.length > LIMIT) throw new ReportInputError('Слишком много строк отчёта. Сократите период или уточните фильтры.', 422);
   const result = rows.map(r => ({
     key: r.key,
@@ -241,7 +241,7 @@ async function period(salon, f) {
     rows: result,
     summary,
     basis: 'cash',
-    note: 'Подтверждённые денежные операции. Бонусы, очередь и отменённые операции исключены. Возвраты включены в расход; внутренние переводы исключены из доходов и расходов.'
+    note: 'Возврат абонемента уменьшает доход за дату продажи. Остатки касс учитывают выплату в день возврата. Остальные возвраты включены в расход. Бонусы, переводы, очередь и отменённые операции исключены.'
   };
 }
 async function day(salon, f) {
@@ -254,12 +254,12 @@ async function day(salon, f) {
       AND ($4::bigint[]='{}'::bigint[] OR EXISTS (SELECT 1 FROM staff_members st WHERE st.salon_id=records.salon_id AND st.id=ANY($4::bigint[]) AND st.yclients_staff_id::text=COALESCE(records.raw_payload->>'staff_id',records.staff->>'id')))`, [salon, f.from, f.to, f.staffIds]);
   const w = where(salon, f);
   const payment = await db.oneOrNone(`SELECT
-    COUNT(DISTINCT f.client_id) FILTER(WHERE f.status='confirmed')::int AS clients,
+    COUNT(DISTINCT f.client_id) FILTER(WHERE f.status='confirmed' AND analytic.amount<>0)::int AS clients,
     COUNT(DISTINCT f.yclients_record_id) FILTER(WHERE f.status='confirmed')::int AS records,
     COUNT(DISTINCT f.yclients_record_id) FILTER(WHERE f.status='confirmed' AND f.client_id IS NULL)::int AS anonymous,
-    COALESCE(SUM(f.amount) FILTER(WHERE f.status='confirmed' AND f.method='cash'),0) AS cash,
-    COALESCE(SUM(f.amount) FILTER(WHERE f.status='confirmed' AND f.method='card'),0) AS card,
-    COALESCE(-SUM(f.amount) FILTER(WHERE f.status='confirmed' AND f.method='bonus'),0) AS bonus
+    COALESCE(SUM(analytic.amount) FILTER(WHERE f.status='confirmed' AND f.method='cash'),0) AS cash,
+    COALESCE(SUM(analytic.amount) FILTER(WHERE f.status='confirmed' AND f.method='card'),0) AS card,
+    COALESCE(-SUM(analytic.amount) FILTER(WHERE f.status='confirmed' AND f.method='bonus'),0) AS bonus
     ${read.FROM_SQL} WHERE ${w.sql}`, w.params);
   report.metrics = {
     records: Number(records?.records) || 0,
@@ -349,7 +349,10 @@ async function xlsx(rows, columns, context = {}) {
       ...context.summary,
       ...context.metrics
     })) totals.addRow([labels[key] || key, value == null ? 'Нет данных' : value]);
-    if (context.journalDaily) totals.addRow(['Возвраты абонементов', context.journalDaily.abonementRefunds ?? 0]);
+    if (context.journalDaily) {
+      totals.addRow(['Возвраты абонементов', context.journalDaily.abonementRefunds ?? 0]);
+      totals.addRow(['Поступили в кассу', context.journalDaily.total ?? 0]);
+    }
     if (context.note) totals.addRow(['Примечание', context.note]);
   }
   return book.xlsx.writeBuffer();

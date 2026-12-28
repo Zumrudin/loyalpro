@@ -5,7 +5,7 @@ const { db, withTransaction } = require('../db');
 const { isCalendarDate } = require('../utils/period');
 const { FinanceInputError, positiveId, accountId, amountDecimal, operationTime, paymentKey, paymentComment, accounts } = require('./finance-manual');
 const policy = require('./finance-access-policy');
-const { accountBalanceSql } = require('./finance-read');
+const { accountBalanceSql, ANALYTICS_JOIN } = require('./finance-read');
 
 const fail = (message, status, code) => { throw new FinanceInputError(message, status, code); };
 const missing = () => fail('Касса не найдена.', 404, 'not_found');
@@ -139,12 +139,12 @@ async function activity(salonId, id, access) {
       SELECT COALESCE(NULLIF(x.payload->'expense'->>'title',''),NULLIF(r.expense_title,''),
         CASE f.kind WHEN 'goods_sale' THEN 'Продажа товаров' WHEN 'certificate_sale' THEN 'Продажа сертификатов'
           WHEN 'abonement_sale' THEN 'Продажа абонементов' WHEN 'visit_payment' THEN 'Оказание услуг' ELSE f.title END) AS title,
-        f.amount FROM finance_operations f
+        analytic.amount FROM finance_operations f ${ANALYTICS_JOIN}
       LEFT JOIN finance_external_operations x ON x.salon_id=f.salon_id AND x.id=f.external_operation_id
       LEFT JOIN revenue_operations r ON r.salon_id=f.salon_id AND r.id=f.revenue_operation_id
       WHERE f.salon_id=$1 AND f.account_id=$2 AND f.method IN ('cash','card','other')
       AND ($3::date IS NULL OR f.op_date >= $3::date)
-      AND f.status='confirmed' AND f.transfer_id IS NULL AND f.op_date BETWEEN (NOW() AT TIME ZONE 'Europe/Moscow')::date - 29
+      AND f.status='confirmed' AND analytic.amount<>0 AND f.transfer_id IS NULL AND f.op_date BETWEEN (NOW() AT TIME ZONE 'Europe/Moscow')::date - 29
         AND (NOW() AT TIME ZONE 'Europe/Moscow')::date AND f.occurred_at<=NOW()
       ) facts GROUP BY title ORDER BY SUM(abs(amount)) DESC, title LIMIT 30`, params),
   ]);

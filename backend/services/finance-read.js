@@ -47,7 +47,26 @@ const GOODS_SQL = `SELECT gc.id, gc.title FROM stock_movements sm
     AND NOT EXISTS (SELECT 1 FROM goods_transactions historical_gt
       WHERE historical_gt.salon_id=f.salon_id AND historical_gt.deleted_at IS NULL
         AND historical_gt.yclients_txn_id::text=${SOLD_ID_SQL})`;
+// Attribute pass refunds to their original tender regardless of the report dates.
+// Keep the signed ledger untouched for actual balances and reconciliation.
+const PASS_REVERSAL = `f.kind='payment_reversal' AND f.status='confirmed' AND EXISTS (
+  SELECT 1 FROM finance_refunds fr JOIN finance_operations src
+    ON src.salon_id=fr.salon_id AND src.id=fr.source_id
+  WHERE fr.salon_id=f.salon_id AND fr.operation_id=f.id
+    AND src.kind='abonement_sale' AND src.status='confirmed')`;
+const ANALYTICS_JOIN = `CROSS JOIN LATERAL (
+  SELECT CASE
+    WHEN f.kind='abonement_sale' AND f.status='confirmed' THEN f.amount - COALESCE((
+      SELECT SUM(fr.amount) FROM finance_refunds fr JOIN finance_operations payout
+        ON payout.salon_id=fr.salon_id AND payout.id=fr.operation_id
+      WHERE fr.salon_id=f.salon_id AND fr.source_id=f.id
+        AND payout.kind='payment_reversal' AND payout.status='confirmed'
+    ),0)
+    WHEN ${PASS_REVERSAL} THEN 0
+    ELSE f.amount END AS amount OFFSET 0
+) analytic`;
 const FROM_SQL = `FROM finance_operations f
+  ${ANALYTICS_JOIN}
   LEFT JOIN clients c ON c.id=f.client_id AND c.salon_id=f.salon_id
   LEFT JOIN users u ON u.id=f.user_id AND u.salon_id=f.salon_id
   LEFT JOIN finance_manual_documents d ON d.id=f.manual_document_id AND d.salon_id=f.salon_id
@@ -138,4 +157,4 @@ function accountBalanceSql(salon, account, until, lastId) {
       AND (GREATEST(m.updated_at,m.occurred_at),m.id)<=(${until},${lastId})
   ),0) FROM finance_cashboxes b WHERE b.salon_id=${salon} AND b.account_id=${account} AND b.starts_at<=${until})`;
 }
-module.exports = { PASS_ITEMS, saleLinesSql, branchBalanceSql, accountBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };
+module.exports = { PASS_REVERSAL, ANALYTICS_JOIN, PASS_ITEMS, saleLinesSql, branchBalanceSql, accountBalanceSql, DOCUMENT_SQL, SERVICES_SQL, GOODS_SQL, FROM_SQL, EXTRA_SELECT, ARTICLE_SOURCE_SQL };

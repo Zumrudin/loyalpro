@@ -138,7 +138,7 @@ async function finCashboxActivity(box) {
     const data = await api('GET','/api/finance/cashboxes/' + box.id + '/activity');
     if (!dialog.open) return;
     content.innerHTML = `<p>Остаток ${finCashboxesMoney(box.balance)}</p>${finCashboxChart(data.days)}
-      <h3>По статьям за 30 дней</h3>${finCashboxActivityTable(data.articles,'Статья',row => row.title || 'Без статьи')}
+      <h3>По статьям за 30 дней</h3><p>Доход от продажи абонементов показан за вычетом возвратов. График выше показывает фактическое движение денег.</p>${finCashboxActivityTable(data.articles,'Статья',row => row.title || 'Без статьи')}
       <h3>Последние операции</h3>${data.recent.length ? `<ul>${data.recent.map(row => `<li>
         <button class="btn btn-sec btn-sm" type="button" data-fin-recent="${finEsc(row.id)}">${finRu(finYmd(new Date(row.occurred_at)))} ${finTime(row.occurred_at)}</button>
         ${finEsc(row.title || 'Операция')} · ${finCashboxesMoney(row.amount)} · ${finEsc(FIN_STATUS_SHORT[row.status] || row.status)}</li>`).join('')}</ul>` : '<p>Операций нет.</p>'}`;
@@ -236,7 +236,11 @@ async function finOperationOpen(id) {
     if (!dialog.open) return;
     const fields = [['Документ',row.documentNumber],['ID операции',row.id],['Дата и время',`${finRu(row.date)} ${finTime(row.occurredAt)} (МСК)`],
       ['Статья',row.articleTitle],['Касса',row.accountTitle],['Получатель / плательщик',row.recipientName],
-      ['Сумма',finCashboxesMoney(row.amount)],['Остаток в кассе',finCashboxesMoney(row.balance)],
+      ...(row.passRefund ? (row.kind==='abonement_sale'
+        ? [['Оплачено',finCashboxesMoney(row.originalAmount)],['Возвращено',finCashboxesMoney(row.passRefund)],['Доход после возврата',finCashboxesMoney(row.amount)]]
+        : [['Возврат абонемента (справочно)',finCashboxesMoney(row.passRefund)]])
+        : [['Сумма',finCashboxesMoney(row.amount)]]),
+      ['Остаток в кассе',finCashboxesMoney(row.balance)],
       ['Способ',FIN_METHOD[row.method]],['Статус',FIN_STATUS_SHORT[row.status]],['Источник',FIN_ORIGIN[row.origin]],
       ['Автор',row.userName],['Комментарий',row.comment]];
     content.innerHTML = `<dl>${fields.map(([label,value]) => `<dt>${label}</dt><dd>${finEsc(value || '—')}</dd>`).join('')}</dl>

@@ -11,7 +11,7 @@ async function main() {
   const server = http.createServer((req, res) => {
     if (req.url === '/') {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      return res.end('<div id="finWorkspacePanel"></div><script>window.TOKEN="synthetic";window.notify=(m)=>window.lastNotice=m;window.navTo=()=>{};window.api=async(method,url,body)=>{window.calls.push({method,url,body});if(url.includes("filter-options"))return {staff:[],goods:[],services:[],counterparties:[]};if(url.includes("references"))return {articles:[]};if(url.split("?")[0].endsWith("/accounts"))return {accounts:[]};if(url.includes("reports/options"))return {services:[],goods:[]};if(url.includes("drilldown"))return {rows:[window.doc],total:1};if(url.includes("documents"))return {rows:[window.doc],total:1};if(url.includes("files"))return {rows:[]};return {group:"day",rows:[{key:"2026-12-01",month:"2026-12",article:"services",count:1,income:100,expense:0,net:100}],summary:{income:100,expense:0,net:100},note:"Synthetic"};};window.calls=[];window.doc={id:1,date:"2026-12-01",number:"ST-1",recipient:"Synthetic",article:"Sale",amount:100,status:"posted",visitId:123,items:[{title:"<img src=x onerror=alert(1)>"}]};</script><script src="/js/pages/finance-reports.js"></script><script src="/js/pages/finance-exchange-ui.js"></script>');
+      return res.end('<div id="finWorkspacePanel"></div><script>window.TOKEN="synthetic";window.notify=(m)=>window.lastNotice=m;window.navTo=()=>{};window.api=async(method,url,body)=>{window.calls.push({method,url,body});if(url.includes("filter-options"))return {staff:[],goods:[],services:[],counterparties:[]};if(url.includes("references"))return {articles:[]};if(url.split("?")[0].endsWith("/accounts"))return {accounts:[]};if(url.includes("reports/options"))return {services:[],goods:[]};if(url.includes("drilldown"))return {rows:[window.doc],total:1};if(url.includes("documents"))return {rows:[window.doc],total:1};if(url.includes("files"))return {rows:[]};return {journalDaily:{total:100,abonementRefunds:37500},group:"day",rows:[{key:"2026-12-01",month:"2026-12",article:"services",count:1,income:100,expense:0,net:100}],summary:{income:100,expense:0,net:100},note:"Synthetic"};};window.calls=[];window.doc={id:1,date:"2026-12-01",number:"ST-1",recipient:"Synthetic",article:"Sale",amount:100,status:"posted",visitId:123,items:[{title:"<img src=x onerror=alert(1)>"}]};</script><script src="/js/pages/finance-reports.js"></script><script src="/js/pages/finance-exchange-ui.js"></script>');
     }
     const file = path.join(assets, req.url);
     if (!file.startsWith(assets + path.sep)) {
@@ -59,6 +59,7 @@ async function main() {
     await page.evaluate(() => fnReportsRender('day-summary'));
     await page.waitForSelector('[data-report-row]');
     assert.equal(await page.$eval('#fnReportForm', e => e.textContent.includes('Открыть день в журнале')), true, 'journal shortcut visible');
+    assert.match(await page.$eval('#fnReportSummary',e=>e.textContent.replace(/\s/g,'')),/Поступиливкассу.*100.*Возвратыабонементов.*37500/);
     await page.evaluate(() => fnExchangeRender('import'));
     await page.waitForSelector('#fnExchangeUpload');
     await page.click('#fnExchangePreview');

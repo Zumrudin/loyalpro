@@ -59,6 +59,10 @@ const finRu = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return 
 const finNum = n => Math.abs(Number(n) || 0).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
 function finAmount(r) {
   const v = Number(r.amount) || 0;
+  if (r.passRefund && r.kind === 'payment_reversal')
+    return `<span>Возврат ${finNum(r.passRefund)} ₽</span><br><span class="fin-sub">Справочно</span>`;
+  if (r.passRefund && r.kind === 'abonement_sale')
+    return `<strong>${finNum(v)} ₽</strong><br><span class="fin-sub">${v === 0 ? 'Полный возврат' : 'Частичный возврат'}<br>Оплачено ${finNum(r.originalAmount)} ₽<br>Возвращено ${finNum(r.passRefund)} ₽</span>`;
   const unit = r.method === 'bonus' ? ' Б' : ' ₽';
   const cls = v < 0 ? 'fin-neg' : 'fin-pos';
   const sign = v < 0 ? '−' : '+';
@@ -287,8 +291,8 @@ function finRenderTiles(s) {
   document.getElementById('finOpening').hidden = s.branchBalance != null || typeof ME === 'undefined' || ME?.role !== 'owner';
   document.getElementById('finTiles').innerHTML =
     `<div class="sc fin-tile"><div class="sl">Общий остаток филиала</div><div class="sv">${s.branchBalance == null ? 'Нет данных' : (s.branchBalance < 0 ? '−' : '') + finNum(s.branchBalance) + ' ₽'}</div></div>` +
-    t('Приход', s.income, '₽', 'fin-pos', 'Подтверждённые поступления денег') +
-    t('Расход / возврат', s.expense, '₽', 'fin-neg', 'Подтверждённые расходы и возвраты денег') +
+    t('Приход', s.income, '₽', 'fin-pos', 'Доход за вычетом возвратов абонементов по дате продажи') +
+    t('Расход / возврат', s.expense, '₽', 'fin-neg', 'Расходы и возвраты, кроме возвратов абонементов') +
     t('Бонусов списано', s.bonusRedeemed, 'Б', '', 'Списание бонусов за вычетом возвратов, включая ещё не отправленное') +
     t('Бонусов начислено', s.bonusAccrued, 'Б', '', 'Кэшбэк, подарки и корректировки, включая ещё не отправленное') +
     `<div class="sc fin-tile" title="Операции журнала, которые ещё не проведены в YClients"><div class="sl">Не отправлено в YClients</div><div class="sv${(s.queued || 0) > 0 ? ' fin-warn' : ''}">${Number(s.queued) || 0}<span class="fin-unit"> оп.</span></div></div>`;
