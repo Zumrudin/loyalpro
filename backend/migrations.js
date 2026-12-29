@@ -2398,6 +2398,8 @@ async function runMigrations(client) {
   await client.query(STOCK_TENANT_INTEGRITY_DDL);
   await client.query(STOCK_SALE_ABONEMENTS_DDL);
   await client.query(ABONEMENT_VISIT_DDL);
+  await client.query(CERTIFICATES_DDL);
+  await client.query(CERTIFICATE_VISIT_DDL);
   await client.query(FINANCE_REFUND_DDL);
   // Inline journal goods: additive tables only. Codes are globally unique by
   // normalized_code, while every read/write remains tenant scoped by salon_id.
@@ -3159,6 +3161,7 @@ const STOCK_DDL = [
     created_by INT, created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW(),
     posted_at TIMESTAMPTZ, cancelled_at TIMESTAMPTZ, cancel_reason TEXT
   )`,
+  `ALTER TABLE stock_documents ADD COLUMN IF NOT EXISTS gift_certificate_id INTEGER`,
   `ALTER TABLE stock_documents ADD COLUMN IF NOT EXISTS request_id UUID`,
   `ALTER TABLE stock_documents ADD COLUMN IF NOT EXISTS request_hash TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS stock_documents_request_uq ON stock_documents (salon_id, request_id) WHERE request_id IS NOT NULL`,
@@ -4228,6 +4231,7 @@ CREATE TABLE IF NOT EXISTS staff_permission_assignments (
 );
 ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS appointment_actions TEXT[];
 ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS abonement_actions TEXT[];
+ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS certificate_actions TEXT[];
 ALTER TABLE staff_permission_assignments ADD COLUMN IF NOT EXISTS journal_policy JSONB;
 CREATE OR REPLACE FUNCTION bump_staff_permission_role_version() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
@@ -4450,3 +4454,180 @@ CREATE INDEX IF NOT EXISTS abonement_uses_date ON abonement_visit_uses(salon_id,
 CREATE INDEX IF NOT EXISTS abonement_uses_visit ON abonement_visit_uses(salon_id,visit_at);
 `;
 module.exports.ABONEMENT_VISIT_DDL = ABONEMENT_VISIT_DDL;
+
+const CERTIFICATES_DDL = `
+CREATE TABLE IF NOT EXISTS gift_certificate_types (
+  salon_id INTEGER NOT NULL REFERENCES salons(id),
+  id SERIAL,
+  title TEXT NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+  nominal INTEGER NOT NULL CHECK (nominal BETWEEN 1 AND 10000000),
+  price INTEGER NOT NULL CHECK (price BETWEEN 1 AND 10000000),
+  valid_days INTEGER CHECK (valid_days BETWEEN 1 AND 3650),
+  single_use BOOLEAN NOT NULL,
+  theme TEXT NOT NULL CHECK (theme IN ('rose', 'forest', 'night')),
+  description TEXT NOT NULL CHECK (char_length(description) <= 2000),
+  PRIMARY KEY (salon_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS gift_certificates (
+  salon_id INTEGER NOT NULL,
+  id SERIAL,
+  type_id INTEGER NOT NULL,
+  type_snapshot JSONB NOT NULL,
+  code TEXT NOT NULL CHECK (code ~ '^[A-Z0-9]{6,32}$'),
+  balance INTEGER NOT NULL CHECK (balance BETWEEN 0 AND 10000000),
+  method TEXT NOT NULL CHECK (method IN ('cash', 'card')),
+  sold_at TIMESTAMPTZ NOT NULL,
+  expires_on DATE,
+  PRIMARY KEY (salon_id, id),
+  UNIQUE (salon_id, code),
+  FOREIGN KEY (salon_id, type_id) REFERENCES gift_certificate_types(salon_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS gift_certificate_events (
+  salon_id INTEGER NOT NULL,
+  id BIGSERIAL,
+  certificate_id INTEGER NOT NULL,
+  actor_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('sale', 'redeem')),
+  amount INTEGER NOT NULL CHECK (amount BETWEEN 1 AND 10000000),
+  forfeited INTEGER NOT NULL DEFAULT 0 CHECK (forfeited BETWEEN 0 AND 10000000),
+  request_id UUID NOT NULL,
+  request_payload JSONB NOT NULL,
+  result_item JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+  PRIMARY KEY (salon_id, id),
+  UNIQUE (salon_id, request_id),
+  FOREIGN KEY (salon_id, certificate_id) REFERENCES gift_certificates(salon_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS gift_certificate_history
+  ON gift_certificate_events (salon_id, certificate_id, id);
+
+CREATE TABLE IF NOT EXISTS gift_certificate_batches (
+  salon_id INTEGER NOT NULL,
+  request_id UUID NOT NULL,
+  type_id INTEGER NOT NULL,
+  actor_id INTEGER NOT NULL,
+  payload_hash TEXT NOT NULL,
+  inserted INTEGER NOT NULL CHECK (inserted BETWEEN 1 AND 500),
+  available INTEGER NOT NULL CHECK (available >= inserted),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (salon_id,request_id),
+  UNIQUE (salon_id,request_id,type_id),
+  FOREIGN KEY (salon_id,type_id) REFERENCES gift_certificate_types(salon_id,id)
+);
+CREATE TABLE IF NOT EXISTS gift_certificate_numbers (
+  salon_id INTEGER NOT NULL,
+  request_id UUID NOT NULL,
+  type_id INTEGER NOT NULL,
+  code_hash TEXT NOT NULL,
+  certificate_id INTEGER,
+  PRIMARY KEY (salon_id,code_hash),
+  FOREIGN KEY (salon_id,request_id,type_id) REFERENCES gift_certificate_batches(salon_id,request_id,type_id),
+  FOREIGN KEY (salon_id,certificate_id) REFERENCES gift_certificates(salon_id,id)
+);
+CREATE INDEX IF NOT EXISTS gift_numbers_available ON gift_certificate_numbers(salon_id,type_id) WHERE certificate_id IS NULL;
+ALTER TABLE gift_certificate_types
+  ADD COLUMN IF NOT EXISTS service_ids BIGINT[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS preprinted BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS valid_months INTEGER,
+  ADD COLUMN IF NOT EXISTS fixed_expiry DATE,
+  ADD COLUMN IF NOT EXISTS min_nominal INTEGER,
+  ADD COLUMN IF NOT EXISTS max_nominal INTEGER;
+ALTER TABLE gift_certificates
+  ADD COLUMN IF NOT EXISTS buyer_client_id INTEGER,
+  ADD COLUMN IF NOT EXISTS owner_client_id INTEGER,
+  ADD COLUMN IF NOT EXISTS staff_yc_id BIGINT,
+  ADD COLUMN IF NOT EXISTS storage_id BIGINT;
+ALTER TABLE stock_documents ADD COLUMN IF NOT EXISTS gift_certificate_id INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS gift_sale_document ON stock_documents(salon_id,gift_certificate_id)
+  WHERE gift_certificate_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS gift_certificate_owner ON gift_certificates(salon_id,owner_client_id,id)
+  WHERE owner_client_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS gift_certificate_buyer ON gift_certificates(salon_id,buyer_client_id,id)
+  WHERE buyer_client_id IS NOT NULL;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='gift_certificates'::regclass
+    AND conname='gift_certificate_buyer_fk') THEN
+    ALTER TABLE gift_certificates
+      ADD CONSTRAINT gift_certificate_buyer_fk FOREIGN KEY(salon_id,buyer_client_id) REFERENCES clients(salon_id,id),
+      ADD CONSTRAINT gift_certificate_owner_fk FOREIGN KEY(salon_id,owner_client_id) REFERENCES clients(salon_id,id),
+      ADD CONSTRAINT gift_certificate_storage_fk FOREIGN KEY(storage_id,salon_id) REFERENCES stock_storages(id,salon_id);
+    ALTER TABLE stock_documents ADD CONSTRAINT gift_sale_certificate_fk
+      FOREIGN KEY(salon_id,gift_certificate_id) REFERENCES gift_certificates(salon_id,id) NOT VALID;
+    ALTER TABLE gift_certificate_types ADD CONSTRAINT gift_terms_check CHECK (
+      char_length(category)<=80 AND num_nonnulls(valid_days,valid_months,fixed_expiry)<=1
+      AND (valid_months IS NULL OR valid_months BETWEEN 1 AND 120)
+      AND ((min_nominal IS NULL AND max_nominal IS NULL) OR
+        (min_nominal IS NOT NULL AND max_nominal IS NOT NULL AND min_nominal BETWEEN 1 AND max_nominal AND max_nominal<=10000000))
+    );
+  END IF;
+END $$;
+
+ALTER TABLE gift_certificate_types ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE gift_certificate_types ADD COLUMN IF NOT EXISTS allow_edits BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE gift_certificates ADD COLUMN IF NOT EXISTS refunded BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE gift_certificate_events ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE gift_certificate_events ADD COLUMN IF NOT EXISTS source_event_id BIGINT;
+ALTER TABLE gift_certificate_events ADD COLUMN IF NOT EXISTS before_value TEXT;
+ALTER TABLE gift_certificate_events ADD COLUMN IF NOT EXISTS after_value TEXT;
+
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conrelid = 'gift_certificate_events'::regclass
+       AND conname = 'gift_certificate_event_details_check'
+  ) THEN
+    ALTER TABLE gift_certificate_events
+      DROP CONSTRAINT IF EXISTS gift_certificate_events_kind_check,
+      DROP CONSTRAINT IF EXISTS gift_certificate_events_amount_check,
+      ADD CONSTRAINT gift_certificate_event_details_check CHECK (
+        kind IN ('sale', 'redeem', 'undo', 'refund', 'adjust', 'expiry')
+        AND amount BETWEEN (CASE WHEN kind IN ('adjust', 'expiry') THEN 0 ELSE 1 END) AND 10000000
+        AND (source_event_id IS NOT NULL) = (kind = 'undo')
+        AND CASE WHEN kind IN ('undo', 'refund', 'adjust', 'expiry')
+          THEN reason IS NOT NULL AND char_length(reason) BETWEEN 1 AND 300
+          ELSE reason IS NULL END
+      ),
+      ADD CONSTRAINT gift_certificate_event_source_fk
+        FOREIGN KEY (salon_id, source_event_id) REFERENCES gift_certificate_events(salon_id, id);
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS gift_certificate_undo_source
+  ON gift_certificate_events (salon_id, source_event_id) WHERE source_event_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS gift_certificate_code_access (
+  salon_id INTEGER NOT NULL,
+  id BIGSERIAL,
+  certificate_id INTEGER NOT NULL,
+  actor_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('sale', 'reveal')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+  PRIMARY KEY (salon_id, id),
+  FOREIGN KEY (salon_id, certificate_id) REFERENCES gift_certificates(salon_id, id)
+);
+
+ALTER TABLE finance_operations ADD COLUMN IF NOT EXISTS gift_certificate_id BIGINT;
+
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conrelid = 'finance_operations'::regclass
+       AND conname = 'finance_operations_gift_certificate_fk'
+  ) THEN
+    ALTER TABLE finance_operations
+      ADD CONSTRAINT finance_operations_gift_certificate_fk
+      FOREIGN KEY (salon_id, gift_certificate_id) REFERENCES gift_certificates(salon_id, id);
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS finance_operations_gift_certificate_unique
+  ON finance_operations (salon_id, gift_certificate_id) WHERE gift_certificate_id IS NOT NULL;
+`;
+module.exports.CERTIFICATES_DDL = CERTIFICATES_DDL;
+
+const CERTIFICATE_VISIT_DDL = require('./services/certificate-visit-ddl');
+module.exports.CERTIFICATE_VISIT_DDL = CERTIFICATE_VISIT_DDL;

@@ -1540,3 +1540,18 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 .jr-toolbar .jr-sale-popup strong { padding: 9px 14px 5px; margin: 0; font-size: 14px; }
 .jr-sale-popup button { display: block; width: 100%; padding: 10px 14px; text-align: left; color: var(--jr-text); font: inherit; font-size: 15px; border: 0; border-radius: 9px; background: transparent; cursor: pointer; }
 .jr-sale-popup button:hover, .jr-sale-popup button:focus-visible { background: var(--jr-frame); }
+
+.jr-pay-certificates{display:grid;gap:8px;margin:12px 0 16px}
+.jr-pay-certificates :is(h4,p,ul){margin:0}
+.jr-pay-certificates form{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.jr-pay-certificates form label{flex:1 1 12rem}
+.jr-pay-certificates label,#jrCertificateUndoReview label{display:grid;gap:4px;min-width:0}
+.jr-pay-certificates input:not([type=checkbox]),#jrCertificateReason{width:100%;min-width:0;box-sizing:border-box}
+.jr-pay-certificates>button,.jr-pay-certificates li>button{justify-self:start}
+.jr-pay-certificates ul{display:grid;gap:8px;padding:0;list-style:none}
+.jr-pay-certificates li{display:grid;gap:8px;border:1px solid var(--bd);border-radius:10px;padding:12px}
+.jr-pay-certificates label.jr-certificate-confirm[hidden]{display:none}
+.jr-pay-certificates label.jr-certificate-confirm{display:flex;align-items:start;gap:8px}
+@media (max-width:650px){
+  #jrModal.jr-dialog-payment :is(.jr-pay-certificates,#jrCertificateUndoReview) .btn{min-height:44px}
+}

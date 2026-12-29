@@ -50,6 +50,8 @@ async function detail(salonId, id, inventory = false, q) {
   if (d.kind === 'receipt') sale.payments = await store.listDocumentPayments(salonId, id, q);
   const supplier = d.supplier_id == null ? null : await store.supplierById(salonId, d.supplier_id, q);
   const lines = await (inventory ? store.listInventoryLines(salonId, id) : store.listMovementsByDocument(salonId, id, q));
+  if (d.gift_certificate_id != null) lines.push({ title: d.comment, qty: 1, qty_base: 1,
+    service_unit: 'шт.', cost: d.total_cost, cost_per_unit: d.total_cost });
   return { ...d, ...sale, supplier_title: supplier?.title || null,
     lines: d.kind === 'receipt' ? lines.filter(l => !l.deleted_at || (d.status === 'cancelled' && d.cancelled_at && new Date(l.deleted_at).getTime() === new Date(d.cancelled_at).getTime())) : lines };
 }
@@ -157,6 +159,7 @@ async function cancel(salonId, userId, id, reason, authorizeAbonement) {
   await transaction(salonId, async q => {
     const d = await document(salonId, id, q);
     if (d.origin === 'yclients') m.fail('Зеркальный документ нельзя отменить.', 409, 'mirror');
+    if (d.gift_certificate_id != null) m.fail('Оформите возврат в реестре сертификатов.', 409, 'certificate_sale');
     if (d.status === 'cancelled') m.fail('Документ уже отменён.', 409, 'already_cancelled');
     // Opening меняет снимок: обычной отмены движений недостаточно.
     if (!['receipt', 'writeoff', 'move', 'inventory', 'sale'].includes(d.kind)) m.fail('Для этого вида нужна отдельная отмена.', 409, 'kind');

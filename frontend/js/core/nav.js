@@ -42,7 +42,7 @@ function nav(el) {
 const NAV_PAGE_TITLES = {
   dashboard: 'Обзор клиники', workday: 'Рабочий день', 'staff-dashboard': 'Мои результаты', clients: 'Пациенты клиники',
   journal: 'Журнал записи', records: 'Записи', chat: 'Диалоги с пациентами', care: 'Продолжение заботы',
-  abonements: 'Абонементы', 'service-catalog': 'Услуги', stock: 'Склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
+  certificates: 'Сертификаты', abonements: 'Абонементы', 'service-catalog': 'Услуги', stock: 'Склад', economics: 'Экономика процедур', finance: 'Финансовые операции', 'agent-services': 'Мила · услуги агента',
   'staff-analytics': 'Сотрудники', settings: 'Управление клиникой', edocs: 'Документы',
 };
 const NAV_ROLE_LBL = { owner: 'Владелец', admin: 'Администратор', specialist: 'Специалист', admin_cashier: 'Администратор-кассир' };
@@ -134,6 +134,7 @@ function navTo(p, opts) {
   if (typeof finPaymentBeforeNavigate === 'function' && !finPaymentBeforeNavigate(p)) return false;
   if (p !== 'stock' && typeof stockResetLabels === 'function') stockResetLabels();
   if (typeof resetAbonements === 'function' && _navPage === 'abonements') resetAbonements();
+  if (_navPage === 'certificates' && typeof resetCertificates === 'function') resetCertificates();
   _navRevision++;
   _navLoadPromise = null;
   if (typeof vdStop === 'function') vdStop();
@@ -168,6 +169,7 @@ function navTo(p, opts) {
   if (p === 'dashboard')       { loadDashboard(); loadLs(); }
   if (p === 'workday')         loadWorkday();
   if (p === 'clients')         loadClients();
+  if (p === 'certificates') loadCertificates();
   if (p === 'abonements') loadAbonements();
   if (p === 'service-catalog') loadServiceCatalog();
   if (p === 'journal') _navLoadPromise = Promise.resolve(loadJournal());
@@ -204,6 +206,8 @@ async function refreshFinanceAccess() {
   catch (_) { /* Existing role defaults remain available. */ }
 }
 function applyRoleNav(role) {
+  const canOpenCertificates = ['owner','admin','admin_cashier'].includes(role) && ME?.certificateAccess?.viewCertificates === true;
+  if (!canOpenCertificates && typeof resetCertificates === 'function') resetCertificates(true);
   const canOpenAbonements = abonementRegisterAllowed();
   if (!canOpenAbonements && typeof resetAbonements === 'function') resetAbonements();
   const rightsItem = document.querySelector('.stg-item[data-sec="access-rights"]');
@@ -219,6 +223,7 @@ function applyRoleNav(role) {
     const roles = (item.dataset.roles || '').split(',').map(r => r.trim());
     let allowed = roles.includes(role);
     if (item.dataset.p === 'finance' && window.financeGrants != null) allowed = window.financeGrants.granted === true;
+    if (item.dataset.p === 'certificates') allowed = canOpenCertificates;
     if (item.dataset.p === 'abonements') allowed = canOpenAbonements;
     const visible = allowed && (!item.dataset.financeTab || financeMenuVisible(item.dataset.financeTab));
     item.style.display = visible ? '' : 'none';
@@ -407,6 +412,7 @@ window.addEventListener('hashchange', () => {
 });
 
 function showLogin() {
+  if (typeof resetCertificates === 'function') resetCertificates(true);
   if (typeof resetAbonements === 'function') resetAbonements();
   if (typeof vdStop === 'function') vdStop();
   if (typeof bcStopMonitor === 'function') bcStopMonitor();

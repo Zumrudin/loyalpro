@@ -1,0 +1,15 @@
+.gc-batch-dialog [data-batch-type] {
+  margin: 0 0 12px;
+  color: var(--t2);
+  overflow-wrap: anywhere;
+}
+.gc-batch-dialog textarea {
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+}
+.gc-batch-dialog [data-batch-issues] {
+  max-height: 12rem;
+  overflow-y: auto;
+  padding-inline-start: 1.5rem;
+}
+.gc-batch-dialog [data-batch-status]:empty { display: none; }

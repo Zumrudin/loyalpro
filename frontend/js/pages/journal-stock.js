@@ -57,6 +57,21 @@ function jrStockBind(record) {
   });
   jrStockState.catalogRequest++;
   clearTimeout(jrStockState.searchTimer);
+  const summary = jrEl('jrGoodsSummary');
+  if (summary?.insertAdjacentElement && !jrEl('jrGoodsCertificateSale') && typeof certificatesPage !== 'undefined' && certificatesPage.canSell()) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'jrGoodsCertificateSale';
+    button.className = 'btn btn-sec';
+    button.textContent = 'Продать сертификат';
+    button.onclick = () => {
+      const current = jrStockState.record;
+      const profile = current?.ycClientId && journal.clientSummary?.request === journal.modalRequest
+        ? journal.clientSummary.profile : null;
+      void certificatesPage.sell({ client: profile, staffId: current?.staffId, storageId: jrStockState.storageId });
+    };
+    summary.insertAdjacentElement('afterend', button);
+  }
   const b = jrEl("jrConsumablesOpen");
   if (b) b.onclick = () => jrStockTab("consumables");
   void jrStockLoadGoods();

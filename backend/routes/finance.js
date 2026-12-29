@@ -346,7 +346,8 @@ router.get(['/operations/:id', '/operations/:id/sale'], handle(async (req,res) =
   ]);
   const op = mapRow(row);
   const may = action => !access || policy.can(access,action);
-  const refundable = !restricted && may('refund') && row.status === 'confirmed' && Number(row.amount) > 0 && ['cash','card'].includes(row.method);
+  const refundable = !restricted && row.kind !== 'certificate_sale' && may('refund') &&
+    row.status === 'confirmed' && Number(row.amount) > 0 && ['cash','card'].includes(row.method);
   const immutable = !!returns.refunds?.length || (row.transfer_id && legs.length !== 2);
   res.json({ ...op, ...(restricted ? { branchBalance:null } : {}), ...(access?.historyDays != null ? { balance:null,balanceComplete:false } : {}),
     editable: op.editable && !immutable && may('edit'), cancellable: op.cancellable && !immutable && may('cancel'),

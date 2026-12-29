@@ -158,10 +158,11 @@ async function detail(salonId, id) {
   let r;
   if (src.kind === 'local') {
     const base = await mirroredRecord(salon, id);
-    const [open, ledger, external] = await Promise.all([
+    const [open, ledger, external, certificateUses] = await Promise.all([
       sources.openOutbox(salonId),
       db.any("SELECT * FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2 AND state IN ('confirmed','pending')", [salonId, id]),
       require('./payments-local').externalPayments(salonId, id),
+      require('../certificate-visit').active(salonId, id),
     ]);
     const rows = open.filter(x => x.yclients_record_id != null && Number(x.yclients_record_id) === Number(id));
     r = overlay.applyOverlay([base], rows)[0];
@@ -176,7 +177,7 @@ async function detail(salonId, id) {
     const pref = r.notify_client ?? (await notifyPref(salonId, id));
     const out = { ...m.normalizeRecord(r, { withPhone: true }), notifyClient: pref !== false };
     // paymentSync = the payment is on its way (released); an unreleased one waits for dispatch.
-    const payment = require('./payments-local').localOptions({ recordId: id, record: r, ledger, external });
+    const payment = require('./payments-local').localOptions({ recordId: id, record: r, ledger, external, certificateUses });
     return { ...out, paid: out.paid || ledgerPaid || queuedPay || payment.summary.paidConfirmed > 0,
       paidFull: out.paidFull || (payment.summary.paidConfirmed > 0 && payment.due === 0),
       paymentSummary: payment.summary, paymentDetails: payment.paid,

@@ -16,11 +16,15 @@ const OPERATION_SOURCES = `operation_sources AS (
   LEFT JOIN abonement_passes p ON p.salon_id=a.salon_id AND p.id=a.pass_id
   JOIN stock_documents d ON d.salon_id=a.salon_id AND d.id=a.document_id AND d.kind='sale'
   WHERE a.salon_id=$1
+  UNION ALL
+  SELECT -(d.id*1000),d.salon_id,d.id,d.doc_date,NULL,d.storage_id,NULL,
+    d.record_id,NULL,1,d.total_cost,NULL,d.status='cancelled',NULL,d.comment
+  FROM stock_documents d WHERE d.salon_id=$1 AND d.gift_certificate_id IS NOT NULL AND d.kind='sale'
 )`;
 
 const PAYMENT_STATUS_SQL = `CASE
   WHEN d.kind <> 'sale' AND NOT (d.kind='receipt' AND d.origin='loyalpro') THEN 'not_applicable'
-  WHEN m.abonement_type_id IS NOT NULL AND (d.status='cancelled' OR m.refunded) THEN 'cancelled'
+  WHEN (m.abonement_type_id IS NOT NULL OR d.gift_certificate_id IS NOT NULL) AND (d.status='cancelled' OR m.refunded) THEN 'cancelled'
   WHEN d.total_cost IS NULL THEN 'unknown'
   WHEN d.total_cost = 0 THEN 'not_applicable'
   WHEN pay.document_id IS NULL AND d.origin = 'yclients' THEN 'unknown'
@@ -75,7 +79,7 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
     SELECT m.id, m.document_id,
       COALESCE(d.yclients_document_id::text, d.id::text) AS document_number,
       d.origin, CASE WHEN m.refunded THEN 'cancelled' ELSE d.status END AS status, d.kind, m.occurred_at,
-      m.good_row_id, COALESCE(g.title,m.abonement_title) AS good_title, g.article, m.abonement_type_id,
+      m.good_row_id, COALESCE(g.title,m.abonement_title) AS good_title, g.article, m.abonement_type_id, d.gift_certificate_id,
       m.storage_id, st.title AS storage_title,
       CASE WHEN m.comment = 'unit_unknown' THEN 'Неизвестны единицы измерения'
         ELSE COALESCE(m.comment, d.comment) END AS comment,
@@ -86,7 +90,7 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
       CASE WHEN m.comment = 'unit_unknown' THEN NULL ELSE m.qty_base END AS qty_base,
       CASE WHEN m.comment IS DISTINCT FROM 'unit_unknown' AND g.unit_equals > 0
         THEN m.qty_base / g.unit_equals ELSE NULL END AS qty_pack,
-      g.unit AS unit_title, COALESCE(g.service_unit, CASE WHEN m.abonement_type_id IS NOT NULL THEN 'шт.' END) AS service_unit_title,
+      g.unit AS unit_title, COALESCE(g.service_unit, CASE WHEN m.abonement_type_id IS NOT NULL OR d.gift_certificate_id IS NOT NULL THEN 'шт.' END) AS service_unit_title,
       m.cost, m.deleted_at, NULL::numeric AS cost_basis, NULL::numeric AS balance_after,
       ${PAYMENT_STATUS_SQL} AS payment_status
     FROM operation_sources m
@@ -102,7 +106,7 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
     LEFT JOIN records r ON r.salon_id = d.salon_id
       AND r.yclients_record_id = COALESCE(m.record_id, d.record_id)
     LEFT JOIN payments pay ON pay.document_id = d.id
-    WHERE m.salon_id = $1 AND (m.abonement_type_id IS NOT NULL OR (g.id IS NOT NULL AND st.id IS NOT NULL))${baseWhere}
+    WHERE m.salon_id = $1 AND (d.gift_certificate_id IS NOT NULL OR m.abonement_type_id IS NOT NULL OR (g.id IS NOT NULL AND st.id IS NOT NULL))${baseWhere}
   )`;
   if (count) return { sql: `${ctes} SELECT COUNT(*)::int AS total FROM operation_rows ${paymentWhere}`, params };
   const limit = Math.min(Math.max(Number(f.limit) || 25, 1), 100);

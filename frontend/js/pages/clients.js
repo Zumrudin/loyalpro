@@ -175,6 +175,7 @@ async function openCD(id) {
         <div class="sc"><div class="sl">Визитов</div><div class="sv" style="font-size:20px">${Number(c.visits_count)||0}</div></div>
       </div>
       ${cardBlock}
+      ${typeof certificatesPage !== 'undefined' && certificatesPage.canView() ? '<section class="card" id="cdGiftCertificates"></section>' : ''}
       <div class="card pf-client" id="cdPaperFolder">${cdPaperFolderHtml(c.id, c.paper_folder)}</div>
       <div class="div"></div>
       <div class="fg"><label class="fl">Ручная корректировка</label>
@@ -197,6 +198,8 @@ async function openCD(id) {
     cdBindPaperFolder(c.id);
     cBindProfileEditor(document.getElementById('cmBody'), c, profilePermissions, () => openCD(id));
     openModal('clientModal');
+    const certificates = document.getElementById('cdGiftCertificates');
+    if (certificates) certificatesPage.mountClient(certificates, () => c.id);
     cdLoadPurchases(c.id);
     // «Документы» (edocs.js): блок рисуется, только если модуль включён в салоне.
     if (typeof edRenderClientBlock === 'function') edRenderClientBlock(c.id);

@@ -75,13 +75,24 @@ function jrLyHtml(data, v) {
   return `<div class="jr-ly-toolbar"><select id="jrLyFilter" aria-label="Какие показать">${JR_LY_FILTERS.map(([id, label]) => `<option value="${id}"${v.filter === id ? ' selected' : ''}>${label}</option>`).join('')}</select>${v.fromId != null ? '<button type="button" class="btn btn-sec" id="jrLyBack">К записи</button>' : ''}</div>`
     + jrLySection('Карты лояльности', data.cards, data.errors?.cards, v.filter, c => jrLyCard(c, open(jrLyKey(c))), 'Карт')
     + jrLySection('Абонементы', data.abonements, data.errors?.abonements, v.filter, a => jrLyAbonement(a, open(jrLyKey(a)), v.tabs[jrLyKey(a)]), 'Абонементов')
-    + jrLySection('Сертификаты', data.certificates, data.errors?.certificates, v.filter, jrLyCertificate, 'Сертификатов');
+    + jrLySection('Сертификаты YCLIENTS', data.certificates, data.errors?.certificates, v.filter, jrLyCertificate, 'Сертификатов');
+}
+function jrLyMountCertificates(body, v) {
+  if (typeof certificatesPage === 'undefined' || !certificatesPage.canView()) return;
+  body.insertAdjacentHTML('beforeend', '<section class="jr-ly-section" data-jr-loyalty-certificates></section>');
+  certificatesPage.mountClient(body.querySelector('[data-jr-loyalty-certificates]'), async () => {
+    if (!v.ycClientId) return null;
+    const summary = await (v.clientSummary ||= jrApi('clients/summary?' + new URLSearchParams({ ycClientId: v.ycClientId }))
+      .catch(error => { v.clientSummary = null; throw error; }));
+    return summary.clientId;
+  }, v.filter === 'active');
 }
 function jrLyRender() {
   const v = journal.loyalty;
   if (!v?.data) return;
   const body = jrSectionBody();
   body.innerHTML = jrLyHtml(v.data, v);
+  jrLyMountCertificates(body, v);
   jrEl('jrLyFilter').onchange = e => { v.filter = e.target.value; jrLyRender(); };
   if (jrEl('jrLyBack')) jrEl('jrLyBack').onclick = () => jrSectionActive() ? jrSectionClose() : jrOpen(v.fromId);
   body.querySelectorAll('[data-ly-toggle]').forEach(b => b.onclick = () => {
@@ -100,10 +111,15 @@ async function jrOpenLoyalty(r) {
     if (kind) return jrAskClose(kind);
     const request = ++journal.modalRequest;
     journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null;
-    journal.loyalty = { fromId: r?.id ?? null, phone, filter: 'active', open: new Set(), tabs: {}, data: null };
+    journal.loyalty = { fromId: r?.id ?? null, ycClientId: r?.ycClientId || null, phone, filter: 'active', open: new Set(), tabs: {}, data: null };
     jrShowModal('Лояльность', true);
     jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-loyalty';
-    if (!phone) { jrEl('jrModalBody').innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — данные лояльности показать нельзя.</p>'; return false; }
+    if (!phone) {
+      const body = jrEl('jrModalBody');
+      body.innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — лояльность YCLIENTS недоступна.</p>';
+      jrLyMountCertificates(body, journal.loyalty);
+      return false;
+    }
     try {
       const data = await jrApi('clients/loyalty?' + new URLSearchParams({ phone }));
       if (request !== journal.modalRequest) return false;
@@ -111,14 +127,20 @@ async function jrOpenLoyalty(r) {
     } catch (e) {
       if (request !== journal.modalRequest) return false;
       jrMessage(e.message); jrEl('jrModalBody').innerHTML = '<button type="button" class="btn btn-sec" id="jrLyReload">Повторить загрузку</button>';
-      jrEl('jrLyReload').onclick = () => jrOpenLoyalty(r); return false;
+      jrEl('jrLyReload').onclick = () => jrOpenLoyalty(r);
+      jrLyMountCertificates(jrEl('jrModalBody'), journal.loyalty);
+      return false;
     }
   }
   const section = jrSectionOpen('Лояльность', 'jr-dialog-loyalty');
   if (!section) return false;
   const request = section.request;
-  journal.loyalty = { fromId: r?.id ?? null, phone, filter: 'active', open: new Set(), tabs: {}, data: null, section };
-  if (!phone) { section.page.innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — данные лояльности показать нельзя.</p>'; return false; }
+  journal.loyalty = { fromId: r?.id ?? null, ycClientId: r?.ycClientId || null, phone, filter: 'active', open: new Set(), tabs: {}, data: null, section };
+  if (!phone) {
+    section.page.innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — лояльность YCLIENTS недоступна.</p>';
+    jrLyMountCertificates(section.page, journal.loyalty);
+    return false;
+  }
   try {
     const data = await jrApi('clients/loyalty?' + new URLSearchParams({ phone }));
     if (request !== journal.sectionRequest || journal.section !== section) return false;
@@ -130,6 +152,7 @@ async function jrOpenLoyalty(r) {
     jrMessage(e.message);
     section.page.innerHTML = '<button type="button" class="btn btn-sec" id="jrLyReload">Повторить загрузку</button>';
     jrEl('jrLyReload').onclick = () => jrOpenLoyalty(r);
+    jrLyMountCertificates(section.page, journal.loyalty);
     return false;
   }
 }

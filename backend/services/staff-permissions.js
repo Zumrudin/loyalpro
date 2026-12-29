@@ -8,6 +8,7 @@ const { listPermissionAccounts } = require('./finance-permission-accounts');
 const journal = require('./journal-access');
 const appointment = require('./appointment-access');
 const abonement = require('./abonement-access');
+const certificate = require('./certificate-access');
 const financeLabels = {
   view: 'Просмотр операций',
   export: 'Выгрузка',
@@ -24,8 +25,8 @@ const financeLabels = {
   import: 'Импорт',
   kkm: 'Работа с ККМ',
 };
-const categoryLabels = { journal: journal.labels, finance: financeLabels, appointment: appointment.labels, abonements: abonement.labels };
-const labels = { ...financeLabels, ...appointment.labels, ...abonement.labels };
+const categoryLabels = { journal: journal.labels, finance: financeLabels, appointment: appointment.labels, abonements: abonement.labels, certificates: certificate.labels };
+const labels = { ...financeLabels, ...appointment.labels, ...abonement.labels, ...certificate.labels };
 const roles = { admin: 'Администратор', admin_cashier: 'Администратор-кассир', specialist: 'Специалист' };
 const categories = [
   ['journal', 'Журнал записей'],
@@ -38,6 +39,7 @@ const categories = [
   ['medical-documents', 'Медицинские документы'],
   ['loyalty', 'Лояльность'],
   ['abonements', 'Абонементы'],
+  ['certificates', 'Сертификаты'],
   ['license', 'Лицензия'],
   ['tips', 'Чаевые'],
   ['online-booking', 'Онлайн-запись'],
@@ -121,13 +123,14 @@ function effective(role, raw, assignment) {
   if (raw?.cashboxView ?? access.actions.includes('accounts')) actions.push('cashbox-view');
   return canonical([
     ...actions, ...appointment.selectedActions(role, assignment), ...abonement.selectedActions(role, assignment),
+    ...certificate.selectedActions(role, assignment),
   ], stored.accounts, stored.historyDays, journal.resolve(role, assignment?.journal_policy));
 }
 // Increment the built-in version whenever its effective action list changes.
 const systemTemplates = Object.entries(roles).map(([role, name]) => ({
   id: 'role-' + role,
   name,
-  version: 5,
+  version: 6,
   system: true,
   policy: effective(role, null),
 }));
@@ -155,7 +158,7 @@ async function readUser(client, salonId, userId) {
     rows: [row],
   } = await client.query(
     `SELECT u.id,u.name,u.role,p.policy,
-      ${appointment.projection},${abonement.projection},a.journal_policy,a.baseline,a.source,COALESCE(a.version,0) AS version
+      ${appointment.projection},${abonement.projection},${certificate.projection},a.journal_policy,a.baseline,a.source,COALESCE(a.version,0) AS version
     FROM users u LEFT JOIN finance_user_permissions p ON (p.salon_id,p.user_id)=(u.salon_id,u.id)
     LEFT JOIN staff_permission_assignments a ON (a.salon_id,a.user_id)=(u.salon_id,u.id)
     WHERE u.salon_id=$1 AND u.id=$2 AND u.role=ANY($3::text[]) AND u.is_active`,
@@ -167,6 +170,7 @@ async function readUser(client, salonId, userId) {
     user,
     allowedAppointmentActions: appointment.grantable(row.role),
     allowedAbonementActions: abonement.grantable(row.role),
+    allowedCertificateActions: certificate.grantable(row.role),
     version: row.version,
     policy: effective(row.role, row.policy, row),
     baseline: row.baseline ? { journal: journal.defaults(row.role), ...row.baseline } : effective(row.role, null),
@@ -273,16 +277,18 @@ async function persist(client, salonId, actorId, current, next, raw, event, save
   }
   const version = current.version + 1;
   await client.query(
-    `INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline,source,appointment_actions,abonement_actions,journal_policy)
-    VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::text[],$7::text[],$8::jsonb) ON CONFLICT(salon_id,user_id) DO UPDATE
+    `INSERT INTO staff_permission_assignments(salon_id,user_id,version,baseline,source,appointment_actions,abonement_actions,journal_policy,certificate_actions)
+    VALUES($1,$2,$3,$4::jsonb,$5::jsonb,$6::text[],$7::text[],$8::jsonb,$9::text[]) ON CONFLICT(salon_id,user_id) DO UPDATE
     SET version=EXCLUDED.version,baseline=EXCLUDED.baseline,source=EXCLUDED.source,
         journal_policy=COALESCE(EXCLUDED.journal_policy,staff_permission_assignments.journal_policy),
         appointment_actions=COALESCE(EXCLUDED.appointment_actions,staff_permission_assignments.appointment_actions),
+        certificate_actions=COALESCE(EXCLUDED.certificate_actions,staff_permission_assignments.certificate_actions),
         abonement_actions=COALESCE(EXCLUDED.abonement_actions,staff_permission_assignments.abonement_actions)`,
     [salonId, userId, version, JSON.stringify(next.baseline), next.source && JSON.stringify(next.source),
       event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(appointment.labels, k)) : null,
       event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(abonement.labels, k)) : null,
-      saveJournal ? JSON.stringify(next.policy.journal) : null],
+      saveJournal ? JSON.stringify(next.policy.journal) : null,
+      event === 'save' ? next.policy.actions.filter(k => Object.hasOwn(certificate.labels, k)) : null],
   );
   const keys = changed(current.policy, next.policy);
   if (raw && hasLegacyOpening(current) !== raw.actions.includes('branch-opening'))
@@ -312,7 +318,8 @@ async function assignment(salonId, actorId, userId, body, save) {
       body.policy === undefined ? (body.source ? baseline : current.policy) : normalizeDraft(body.policy, current.policy.journal);
     const restricted = policy.actions.filter(k =>
       (Object.hasOwn(appointment.labels, k) && !current.allowedAppointmentActions.includes(k)) ||
-      (Object.hasOwn(abonement.labels, k) && !current.allowedAbonementActions.includes(k)));
+      (Object.hasOwn(abonement.labels, k) && !current.allowedAbonementActions.includes(k)) ||
+      (Object.hasOwn(certificate.labels, k) && !current.allowedCertificateActions.includes(k)));
     if (restricted.length) {
       if (body.policy && save) badPolicy();
       excluded.push(...restricted);
@@ -356,6 +363,7 @@ async function saveLegacyFinance({ salonId, actorId, userId, policy, expectedVer
       journal_policy: current.policy.journal,
       appointment_actions: current.policy.actions,
       abonement_actions: current.policy.actions,
+      certificate_actions: current.policy.actions,
     }) };
     if ((await staleAccounts(client, salonId, next.policy)).length)
       fail(400, 'Выберите действующие кассы салона.');

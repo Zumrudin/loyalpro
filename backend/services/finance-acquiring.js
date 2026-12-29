@@ -8,7 +8,8 @@ const LOCAL_INCOME = new Set(['manual_income', 'goods_sale', 'certificate_sale',
 
 // Only locally authored card income can originate a fee. Journal and mirror
 // sources may already have an independently posted expense from YClients.
-const localSource = row => row && (row.manual_document_id != null || row.stock_document_id != null) &&
+const localSource = row => row && (row.manual_document_id != null || row.stock_document_id != null ||
+  (row.kind === 'certificate_sale' && row.gift_certificate_id != null)) &&
   ['staff', 'loyalpro'].includes(row.origin) && row.external_operation_id == null && row.revenue_operation_id == null;
 
 async function cancel(q, row) {

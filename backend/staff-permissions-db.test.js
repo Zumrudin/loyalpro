@@ -116,9 +116,9 @@ isolated('staff permission editor against PostgreSQL', () => {
     const catalog = await ok('GET', staff + '/catalog');
     expect(catalog.categories.map(c => c.title)).toEqual([
       'Журнал записей','Окно записи','Финансы','Склад','Настройки','Клиентская база',
-      'Раздел «Обзор»','Медицинские документы','Лояльность','Абонементы','Лицензия','Чаевые','Онлайн-запись'
+      'Раздел «Обзор»','Медицинские документы','Лояльность','Абонементы','Сертификаты','Лицензия','Чаевые','Онлайн-запись'
     ]);
-    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Журнал записей','Окно записи','Финансы','Абонементы']);
+    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Журнал записей','Окно записи','Финансы','Абонементы','Сертификаты']);
     expect(catalog.categories[0].actions.map(a => a.key)).toEqual(Object.keys(journalOff));
     expect(catalog.journalStaff).toEqual([{id:91,name:'A',position:'First'}]);
     expect(catalog.templates.find(t => t.id === 'role-admin').policy.journal).toEqual(journalFull);
@@ -199,7 +199,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect(before.data.cashboxesWrite).toBe(false);
     expect(before.data.actions).toContain('accounts');
     const saved = await ok('PUT', target, {
-      version: current.version, source: { type: 'template', id: 'role-admin', version: 5 }
+      version: current.version, source: { type: 'template', id: 'role-admin', version: 6 }
     });
     const after = await request('GET', '/api/finance/access', undefined, 'admin');
     expect(after.data.cashboxesWrite).toBe(false);
@@ -440,5 +440,24 @@ isolated('staff permission editor against PostgreSQL', () => {
     const writes = await Promise.all([employeePolicy,templatePolicy].map(policy =>
       request('PUT', target, { version: current.version, policy })));
     expect(writes.map(r => r.status).sort()).toEqual([200,409]);
+  });
+
+  test('certificate grants survive finance changes and enforce employee role limits', async () => {
+    const { getCertificateAccess, selectedActions } = require('./services/certificate-access');
+    expect(selectedActions('admin', {has_certificate_snapshot:true})).toEqual([]);
+    expect(selectedActions('admin_cashier', null)).toEqual([]);
+    const path = staff + '/users/15';
+    const current = await ok('GET', path);
+    const policy = {actions:['viewCertificates','redeemCertificate'],accounts:null,historyDays:null};
+    const session = {salonId:1,userId:15,role:'admin_cashier'};
+    expect(current.allowedCertificateActions).not.toContain('manageCertificateTypes');
+    expect((await request('PUT',path,{version:current.version,policy:{...policy,actions:['manageCertificateTypes']}})).status).toBe(400);
+    await ok('PUT',path,{version:current.version,policy});
+    await ok('PUT','/api/finance/permissions/15',employeePolicy);
+    expect(await getCertificateAccess(session)).toMatchObject({
+      viewCertificates:true,redeemCertificate:true,redeemCertificateWithoutCode:false,revealCertificateCode:false
+    });
+    expect((await getCertificateAccess({...session,salonId:2})).viewCertificates).toBe(false);
+    expect((await getCertificateAccess({...session,role:'specialist'})).viewCertificates).toBe(false);
   });
 });

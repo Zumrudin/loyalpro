@@ -300,7 +300,8 @@ function openStaffPermissions(id) {
 
   function availableActions(cat) {
     const allowed = !templateEdit && (cat.key === 'appointment' ? assignment?.allowedAppointmentActions
-      : cat.key === 'abonements' ? assignment?.allowedAbonementActions : null);
+      : cat.key === 'abonements' ? assignment?.allowedAbonementActions
+      : cat.key === 'certificates' ? assignment?.allowedCertificateActions : null);
     return allowed ? cat.actions.filter(a => allowed.includes(a.key)) : cat.actions;
   }
   function categories() {
@@ -308,7 +309,7 @@ function openStaffPermissions(id) {
     const query = find('search').value.trim().toLocaleLowerCase('ru');
     find('categories').innerHTML = catalog.categories.map(category => {
       const cat = {...category, actions:availableActions(category)};
-      if (cat.key === 'abonements' && !cat.actions.length) return '';
+      if (['abonements','certificates'].includes(cat.key) && !cat.actions.length) return '';
       const match = cat.title.toLocaleLowerCase('ru').includes(query);
       const visible = cat.actions.filter(a => match || a.title.toLocaleLowerCase('ru').includes(query));
       if (!match && !visible.length) return '';
@@ -323,7 +324,7 @@ function openStaffPermissions(id) {
           <span class="sp-count">${count} из ${cat.actions.length}${journal ? ' прав' : ''} · ${isOpen ? 'Свернуть' : 'Раскрыть'}</span></button>
           <label class="sp-check"><input type="checkbox" aria-label="Все права категории ${spAttr(cat.title)}" data-group="${key}"${full ? ' checked' : ''}${count && !full ? ' data-mixed' : ''}> Все</label>
         </div>
-        ${isOpen ? `<div class="sp-details">${visible.map(a => {
+        ${isOpen ? `<div class="sp-details">${cat.key === 'certificates' ? '<p class="sp-note">Для всех действий нужен просмотр реестра. Для погашения без кода также разрешите погашение по коду. В «Финансах» для продажи нужно создание операций, для возврата — возвраты. Ограничения касс и типа сертификата сохраняются.</p>' : ''}${visible.map(a => {
           if (journal) return journalHtml(a, journal, baseline?.journal);
           const checked = policy.actions.includes(a.key);
           const changed = baseline && checked !== baseline.actions.includes(a.key);

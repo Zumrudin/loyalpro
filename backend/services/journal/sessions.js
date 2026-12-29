@@ -14,6 +14,7 @@ const index = require('./index');
 const localCatalog = require('../service-catalog');
 const passes = require('../abonements/visit');
 const reversal = require('../abonements/reversal');
+const certificateVisit = require('../certificate-visit');
 const paymentsLocal = require('./payments-local');
 const finOps = require('../finance-ops');
 const audit = require('./audit');
@@ -131,7 +132,18 @@ function parseSession(body) {
         new Set(removals.map(x=>x.passId)).size!==removals.length) m.fail('Проверьте отмену списаний абонемента.');
     out.removeAbonements = removals;
   }
-  if (!out.removeAbonements && !out.abonements && !out.edit && !out.create && !out.move && !out.status && !out.payments.length && !out.removePayments.length && !out.dropPayments.length) m.fail('Нет изменений для сохранения.');
+  const certificates = listOf(body.certificates, MAX_PAYMENTS, certificateVisit.parse, 'сертификаты');
+  const removeCertificates = listOf(body.removeCertificates, MAX_REMOVES, certificateVisit.parseUndo, 'отмены погашений сертификатов');
+  if (certificates.length || removeCertificates.length) {
+    if (!(out.recordId > 0) || out.edit || out.move || out.status ||
+        (certificates.length && (removeCertificates.length || out.removePayments.length || out.dropPayments.length || out.removeAbonements)) ||
+        new Set(removeCertificates.map(item => item.eventId)).size !== removeCertificates.length) {
+      m.fail('Сохраните изменения визита и отмены погашений отдельно от применения сертификата.');
+    }
+    if (certificates.length) out.certificates = certificates;
+    if (removeCertificates.length) out.removeCertificates = removeCertificates;
+  }
+  if (!out.certificates && !out.removeCertificates && !out.removeAbonements && !out.abonements && !out.edit && !out.create && !out.move && !out.status && !out.payments.length && !out.removePayments.length && !out.dropPayments.length) m.fail('Нет изменений для сохранения.');
   return out;
 }
 
@@ -262,17 +274,24 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
       ctx = { ...ctx, queued: ctx.queued.filter(q => !drops.has(q.outboxId + ':' + q.opId)) };
     }
     const record = ctx.record;
-    // A cancelled visit (-1) can still be deleted; a deleted one cannot be changed at all.
-    if (record.deleted || (!session.edit && session.status !== 'delete' && Number(record.attendance) === -1)) m.fail('Запись уже отменена или удалена.', 409);
+    // A cancellation from the external mirror can leave a local use to reverse.
+    const certificateUndoOnly = session.removeCertificates && !session.abonements && !session.removeAbonements &&
+      !session.payments.length && !session.removePayments.length && !session.dropPayments.length;
+    if (!certificateUndoOnly && (record.deleted || (!session.edit && session.status !== 'delete' && Number(record.attendance) === -1))) {
+      m.fail('Запись уже отменена или удалена.', 409);
+    }
     if (record.services?.some(s=>s.abonementTitle) &&
         (session.move || session.status || session.edit?.lines || session.edit?.client || session.edit?.attendance===-1))
       m.fail('У визита есть списание по абонементу. Изменение недоступно.',409);
+    if ((session.abonements || session.removeAbonements) && ctx.certificateUses?.some(item => item.restricted)) {
+      m.fail('Сначала отмените оплату сертификатом с ограничением по услугам.', 409, 'certificate_services');
+    }
     const patch = {};
     if (session.move || session.status) {
       // A payment still in the queue blocks exactly like a confirmed one
       // (as queuedPay in index.detail): the worker would refuse later anyway.
       const paid = record.paid_full || Number(record.paid_amount) > 0
-        || paymentsLocal.localOptions(ctx).paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
+        || ctx.certificateUses?.length > 0 || paymentsLocal.localOptions(ctx).paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
       if (session.status === 'delete' && paid) m.fail('Сначала удалите оплаты визита.', 409);
       if (session.status === 'delete' && Number(record.attendance) === 1) m.fail('Пришедший визит нельзя удалить: сначала смените статус визита.', 409);
       if (paid) m.fail('Сначала удалите оплаты визита.', 409);
@@ -295,7 +314,7 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
       // new services must fit the new time and belong to the new staff.
       const moved = session.move ? { ...record, datetime: patch.datetime, staff_id: patch.staff_id } : record;
       const localPayment = paymentsLocal.localOptions(ctx);
-      const paid = localPayment.paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
+      const paid = ctx.certificateUses?.length > 0 || localPayment.paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
       Object.assign(patch, await require('./record-edit').patch(salon, moved, session.edit, src, index.availability, paid, appointmentAccess));
       if (patch.services) {
         compositionChanged = JSON.stringify(compositionOf(patch.services)) !== JSON.stringify(compositionOf(record.services));
@@ -315,7 +334,15 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     attendance = patch.attendance ?? (session.status === 'confirm' ? 2 : Number(record.attendance) || 0);
   }
   const beforeRecord = session.create ? null : ctx.record;
-  let redemption, undone;
+  const beforeCertificates = ctx;
+  const certificateDue = session.certificates ? paymentsLocal.localOptions(ctx).due : 0;
+  let redemption, undone, certificatePlan;
+  if (session.removeCertificates) {
+    certificatePlan = await certificateVisit.preview(salonId, appointmentAccess?.certificateActor,
+      appointmentAccess, ctx, 0, [], session.removeCertificates);
+    ctx = { ...ctx, certificateUses: ctx.certificateUses.filter(item =>
+      !session.removeCertificates.some(removal => removal.eventId === item.eventId)) };
+  }
   if (session.removeAbonements) {
     undone = await reversal.preview(salonId,ctx,session.removeAbonements);
     overlay.patch.services = undone.services;
@@ -331,6 +358,14 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
         overlay.lines = redemption.services.map(s=>({serviceId:s.id,quantity:s.amount || 1,total:s.cost}));
       } else overlay.patch.services = redemption.services;
     }
+  }
+  if (session.certificates) {
+    certificatePlan = await certificateVisit.preview(salonId, appointmentAccess?.certificateActor,
+      appointmentAccess, beforeCertificates, certificateDue, session.certificates, [], paymentsLocal.localOptions(ctx).due);
+    if (redemption?.applied.length && certificatePlan.applied.some(item => item.restricted)) {
+      m.fail('Сертификат с ограничением по услугам нельзя применить вместе с абонементом.', 409, 'certificate_services');
+    }
+    ctx = { ...ctx, certificateUses: [...(ctx.certificateUses || []), ...certificatePlan.applied.map(({ id, amount, title }) => ({ id, amount, title }))] };
   }
   // Payments in step order, each against the form state left by the previous.
   const queued = [...(ctx.queued || [])];
@@ -368,6 +403,12 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     else overlay.patch.attendance = 1;
   }
   const steps = buildSteps(session);
+  if (certificatePlan) {
+    steps.unshift(
+      ...certificatePlan.undone.map(({ id, amount, eventId }) => step('undo_certificate', { id, amount, eventId })),
+      ...certificatePlan.applied.map(({ id, amount }) => step('certificate', { id, amount })),
+    );
+  }
   // Restricted line edits are checked again against the live visit at dispatch.
   if (appointmentAccess && (!appointmentAccess.editComposition || !appointmentAccess.editPrice || !appointmentAccess.editDiscount)) {
     const { editComposition, editPrice, editDiscount } = appointmentAccess;
@@ -377,14 +418,18 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
       }
     }
   }
-  const postConsumables = attendance === 1 && (session.payments.length > 0 || session.edit?.attendance === 1 || compositionChanged);
+  const postConsumables = attendance === 1 && (session.payments.length > 0 || session.certificates?.length > 0 || session.edit?.attendance === 1 || compositionChanged);
   const options = paymentsLocal.localOptions(state());
   if (undone) options.savedAbonements = undone.saved;
   if (redemption) {
     options.abonements = redemption.available.filter(item=>kop(item.amount)<=kop(options.due));
     options.appliedAbonements = redemption.applied;
   }
-  return { steps, overlay, postConsumables, options, redemption, undone, drops: session.dropPayments || [],
+  if (appointmentAccess?.certificateUser) {
+    options.certificateAccess = certificateVisit.accessOf(appointmentAccess, session.recordId);
+    if (options.certificateAccess.undo) options.savedCertificates = (ctx.certificateUses || []).filter(item => item.eventId);
+  }
+  return { steps, overlay, postConsumables, options, redemption, undone, certificatePlan, drops: session.dropPayments || [],
     audit: audit.build({ session, overlay, beforeRecord, droppedPayments, accounts: ctx.accounts, steps }) };
 }
 
@@ -535,7 +580,12 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
       // All appointment and settlement decisions for a salon see the previous committed save.
       await lockSalon(client, salonId);
       if ((await client.query(OUTBOX_BY_SESSION, [salonId, session.sessionId])).rows.length) return {};
-      const { steps, overlay, drops, postConsumables, redemption, undone, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+      if (session.certificates || session.removeCertificates) {
+        // Keep the mirrored visit stable while the certificate balance is settled.
+        await client.query('SELECT yclients_record_id FROM records WHERE salon_id=$1 AND yclients_record_id=$2 FOR UPDATE',
+          [salonId, recordId]);
+      }
+      const { steps, overlay, drops, postConsumables, redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
       const storedOverlay = { ...audit.attach(overlay, auditDraft, actor), localVisit: true };
       const onlyDrops = drops.length > 0 && !steps.length;
       for (const step of steps) step.state = 'done';
@@ -550,6 +600,9 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
       if (undone) await reversal.commit(client,salonId,owner,session.recordId,undone);
       if (redemption?.applied.length) {
         await passes.commit(client,salonId,owner,recordId ?? session.recordId ?? -Number(row.id),row.id,redemption);
+      }
+      if (certificatePlan) {
+        await certificateVisit.commit(client, salonId, owner, recordId, row.id, certificatePlan, steps, appointmentAccess.certificateUser);
       }
       const q = client.query.bind(client);
       if (steps.some(s => PAYMENT_KINDS.has(s.kind))) {

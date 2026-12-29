@@ -728,3 +728,15 @@ async function updateCashboxTransfer(q, transfer) {
   }
 }
 module.exports.updateCashboxTransfer = updateCashboxTransfer;
+
+// A local issue and its cashbox posting must commit together.
+async function recordCertificateSale(q, { salonId, userId, id, soldAt, method, price, account, clientId, stockDocumentId }) {
+  const { rows: [operation] } = await q(`INSERT INTO finance_operations
+    (salon_id,gift_certificate_id,occurred_at,op_date,kind,method,amount,status,origin,account_id,account_title,user_id,title,client_id,stock_document_id)
+    VALUES($1,$2,$3,($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date,
+      'certificate_sale',$4,$5,'confirmed','loyalpro',$6,$7,$8,$9,$10,$11) RETURNING *`,
+  [salonId, id, soldAt, method, price, account.id, account.title, userId, `Продажа сертификата #${id}`, clientId, stockDocumentId]);
+  await require('./finance-acquiring').sync(q, operation);
+  return operation;
+}
+module.exports.recordCertificateSale = recordCertificateSale;

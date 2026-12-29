@@ -1,6 +1,6 @@
 // Журнал записи: форма оплаты визита. Общая глобальная область с journal.js (префикс jr).
-// Currency and bonus choices are local. Pass choices are checked without
-// saving; «Готово» or confirmed closing commits the session.
+// Currency, bonus and certificate choices are local. Pass choices are checked
+// without saving; «Готово» or confirmed closing commits the session.
 const jrKop = value => Math.round((Number(value) || 0) * 100);
 const jrRub = value => Number(value).toLocaleString('ru-RU') + ' ₽';
 function jrPaymentView(base, session) {
@@ -8,7 +8,8 @@ function jrPaymentView(base, session) {
   const pays = session?.payments || [], removes = [...(session?.removePayments || []), ...(session?.dropPayments || [])];
   const sum = (list, filter = () => true) => list.filter(filter).reduce((n, p) => n + jrKop(p.amount), 0);
   const baseDue = jrKop(base.due);
-  const due = Math.max(0, baseDue - sum(pays) + sum(removes));
+  const certificateRemovals = (base.savedCertificates || []).filter(t => session?.removeCertificates?.some(r => r.eventId === t.eventId));
+  const due = Math.max(0, baseDue - sum(pays) + sum(removes) - sum(session?.certificates || []) + sum(certificateRemovals));
   const isBonus = p => p.method === 'loyalty_card';
   const bonusNet = sum(pays, isBonus) - sum(removes, isBonus);
   const arrived = pays.some(p => p.confirmArrival === true);
@@ -61,6 +62,7 @@ function jrPaymentBreakdown(data, session, readOnly = false, heading = 'Опла
   // payment that has not been sent can be deleted here (dropPayments).
   const dropped = new Set((session?.dropPayments || []).map(d => d.outboxId + ':' + d.opId));
   const server = (Array.isArray(data.payments) ? data.payments : []).filter(t => t.status !== 'confirmed').map((t, i) => {
+    if (t.method === 'gift_certificate') return '';
     const cancel = t.kind === 'remove_payment';
     const gone = dropped.has(t.outboxId + ':' + t.opId);
     const button = readOnly || !t.cancellable ? '' : gone
@@ -74,11 +76,11 @@ function jrPaymentBreakdown(data, session, readOnly = false, heading = 'Опла
     const name = jrEscape(a.title+' · № '+a.number);
     const label = gone ? 'Не отменять списание' : 'Отменить списание';
     const control = readOnly || !abonementAllows('undoAbonement') ? '' :
-      `<button type="button" data-undo-pass="${i}" title="${label}" aria-label="${label} · ${name}"${session?.payments?.length || session?.abonements?.length ? ' disabled' : ''}>${gone ? '↺' : jrIcon('trash')}</button>`;
+      `<button type="button" data-undo-pass="${i}" title="${label}" aria-label="${label} · ${name}"${session?.payments?.length || session?.abonements?.length || session?.certificates?.length || session?.removeCertificates?.length ? ' disabled' : ''}>${gone ? '↺' : jrIcon('trash')}</button>`;
     return `<div class="jr-paid-row${gone ? ' jr-pay-queued jr-pay-removed' : ''}"><span>${name}<small>${gone ? 'Вернётся на баланс' : 'Списано посещений'}: ${a.quantity}</small></span><strong>${jrRub(a.amount)}</strong>${control}</div>`;
   });
   const hint = data.summary?.hasAbonement ? 'Скидка по абонементу учтена в стоимости услуг' : 'Оплат пока нет';
-  return `<h4>${jrEscape(heading)}</h4>${[...real, ...passes, ...server, ...queued].join('') || `<p class="jr-hint">${hint}</p>`}`;
+  return `<h4>${jrEscape(heading)}</h4>${[...real, ...passes, ...jrCertificatePaymentRows(data, session, readOnly), ...server, ...queued].join('') || `<p class="jr-hint">${hint}</p>`}`;
 }
 function jrPaymentShow(base, opts = {}) {
   const prev = journal.payment;
@@ -94,7 +96,7 @@ function jrPreferredMethod(v, preferred) {
   return preferred === 'cash' ? v.cash === true : preferred === 'card' ? v.cash !== true : false;
 }
 function jrAbonementChoicesLocked(session) {
-  return !!(session.payments?.length || session.removePayments?.length || session.dropPayments?.length);
+  return !!(session.certificates?.length || session.removeCertificates?.length || session.payments?.length || session.removePayments?.length || session.dropPayments?.length);
 }
 function jrPaymentAbonements(p, session) {
   const { abonements = [], appliedAbonements = [] } = p.base;
@@ -131,7 +133,7 @@ function jrRenderPayment(keepScroll = true) {
   const preferredIndex = preferredDefault >= 0 ? preferredDefault : data.methods.findIndex(preferred);
   const bill = `<aside class="jr-payment-bill"><h3>Общий счёт</h3>${(data.items || []).map(jrBillItem).join('')}${jrBillSummary(data, session)}<div class="jr-bill-total">${data.summary ? 'Остаток к оплате' : 'К оплате'} <strong>${jrRub(data.due)}</strong></div>${jrPaymentBreakdown(data, session, p.readOnly)}${data.summary?.breakdownIncomplete ? '<p class="jr-hint">Оплата учтена. Детализация из YClients получена не полностью.</p>' : ''}`;
   const fullyPaid = data.due === 0 && !dirty && !p.readOnly
-    && (data.summary?.hasAbonement || Number(data.summary?.paidConfirmed) > 0 || (data.paid || []).some(t => Number(t.amount) > 0))
+    && (data.savedCertificates?.length || data.summary?.hasAbonement || Number(data.summary?.paidConfirmed) > 0 || (data.paid || []).some(t => Number(t.amount) > 0))
     && !(data.pending || []).length && !(data.payments || []).some(t => t.status !== 'confirmed')
     && !Number(data.summary?.paidQueued);
   if (fullyPaid) {
@@ -153,7 +155,7 @@ function jrRenderPayment(keepScroll = true) {
     jrEl('jrPayBack').onclick = () => jrPayBack(p.recordId);
     return;
   }
-  jrEl('jrModalBody').innerHTML = `<div class="jr-payment-layout">${bill}${data.due === 0 ? `<div class="jr-payment-success" role="status">✓ ${dirty ? 'Будет оплачено полностью' : 'Оплачено полностью'}</div>` : ''}</aside><section class="jr-payment-content"><h3>Оплата визита</h3><p class="jr-hint">${data.methods.some(v => v.method === 'account' && v.requiresArrivalConfirmation === true) ? 'Для оплаты наличными или картой потребуется подтвердить фактический приход клиента. Статус визита станет «Пришёл».' : 'Нажмите способ оплаты — сумма добавится к оплате визита.'} Всё выбранное сохранится по кнопке «Готово».</p>${jrPaymentAbonements(p, session)}<label class="jr-partial-payment">Сумма частичной оплаты, ₽ <input id="jrPayPartial" type="number" min="0.01" step="0.01" placeholder="Вся доступная сумма"></label><div class="jr-payment-methods">${data.methods.map((v, i) => `<button type="button" class="jr-pay-method${i === preferredIndex ? ' is-preferred' : ''}" data-method-index="${i}" ${!v.available || !v.limit ? 'disabled' : ''}><strong>${v.method === 'loyalty_card' ? 'Бонусы' : v.cash ? 'Наличные' : 'Банковская карта'}</strong><span>${jrEscape(v.title)}</span><small>${!v.available || !v.limit ? jrEscape(v.unavailableReason || 'Недоступно для оплаты') : 'К оплате ' + jrRub(v.limit)}</small>${v.balance === null || v.balance === undefined ? '' : `<small>Баланс: ${Number(v.balance).toLocaleString('ru-RU')}</small>`}${v.method === 'account' && v.requiresArrivalConfirmation === true ? '<small>Требуется подтверждение прихода</small>' : ''}</button>`).join('') || '<p>Способы оплаты недоступны.</p>'}</div><div id="jrPayArrival" role="group" aria-label="Приход клиента и оплата" aria-live="polite" hidden></div><p class="jr-hint">Для смешанной оплаты сначала нажмите «Бонусы», затем оплатите остаток наличными или картой.</p><div class="jr-payment-other"><h4>Другие способы</h4><div class="jr-pay-shortcuts">${jrStub('Сертификаты', 'wallet', 'jr-stub-inline')}${jrStub('QR-код / СБП', 'wallet', 'jr-stub-inline')}${jrStub('Оплата по ссылке', 'wallet', 'jr-stub-inline')}</div></div><div class="jr-actions"><button type="button" class="btn btn-pri" id="jrPayDone">Готово</button>${p.recordId != null ? '<button type="button" class="btn btn-sec" id="jrPayBack">К записи</button>' : ''}<button type="button" class="btn btn-sec" id="jrPayClose">Закрыть</button></div></section></div>`;
+  jrEl('jrModalBody').innerHTML = `<div class="jr-payment-layout">${bill}${data.due === 0 ? `<div class="jr-payment-success" role="status">✓ ${dirty ? 'Будет оплачено полностью' : 'Оплачено полностью'}</div>` : ''}</aside><section class="jr-payment-content"><h3>Оплата визита</h3><p class="jr-hint">${data.methods.some(v => v.method === 'account' && v.requiresArrivalConfirmation === true) ? 'Для оплаты наличными или картой потребуется подтвердить фактический приход клиента. Статус визита станет «Пришёл».' : 'Выберите способ оплаты и сумму.'} Всё выбранное сохранится по кнопке «Готово».</p>${jrPaymentAbonements(p, session)}${jrPaymentCertificates(p, session)}<label class="jr-partial-payment">Сумма частичной оплаты, ₽ <input id="jrPayPartial" type="number" min="0.01" step="0.01" placeholder="Вся доступная сумма"></label><div class="jr-payment-methods">${data.methods.map((v, i) => `<button type="button" class="jr-pay-method${i === preferredIndex ? ' is-preferred' : ''}" data-method-index="${i}" ${!v.available || !v.limit ? 'disabled' : ''}><strong>${v.method === 'loyalty_card' ? 'Бонусы' : v.cash ? 'Наличные' : 'Банковская карта'}</strong><span>${jrEscape(v.title)}</span><small>${!v.available || !v.limit ? jrEscape(v.unavailableReason || 'Недоступно для оплаты') : 'К оплате ' + jrRub(v.limit)}</small>${v.balance === null || v.balance === undefined ? '' : `<small>Баланс: ${Number(v.balance).toLocaleString('ru-RU')}</small>`}${v.method === 'account' && v.requiresArrivalConfirmation === true ? '<small>Требуется подтверждение прихода</small>' : ''}</button>`).join('') || '<p>Способы оплаты недоступны.</p>'}</div><div id="jrPayArrival" role="group" aria-label="Приход клиента и оплата" aria-live="polite" hidden></div><p class="jr-hint">При смешанной оплате примените сертификат или бонусы, затем оплатите остаток наличными или картой.</p><div class="jr-payment-other"><h4>Другие способы</h4><div class="jr-pay-shortcuts">${jrStub('QR-код / СБП', 'wallet', 'jr-stub-inline')}${jrStub('Оплата по ссылке', 'wallet', 'jr-stub-inline')}</div></div><div class="jr-actions"><button type="button" class="btn btn-pri" id="jrPayDone">Готово</button>${p.recordId != null ? '<button type="button" class="btn btn-sec" id="jrPayBack">К записи</button>' : ''}<button type="button" class="btn btn-sec" id="jrPayClose">Закрыть</button></div></section></div>`;
   jrEl('jrModalBody').scrollTop = keepScroll ? scroll : 0;
   jrEl('jrPayDone').onclick = jrPayDone;
   jrEl('jrPayClose').onclick = () => jrClose();
@@ -172,6 +174,7 @@ function jrBindPaymentRows() {
   body.querySelectorAll('[data-undo-pass]').forEach(b => b.onclick = () => jrUndoPass(Number(b.dataset.undoPass)));
   body.querySelectorAll('[data-apply-abonement]').forEach(b => b.onclick = () => jrChooseAbonement(Number(b.dataset.applyAbonement)));
   body.querySelectorAll('[data-remove-abonement]').forEach(b => b.onclick = () => jrChooseAbonement(Number(b.dataset.removeAbonement), true));
+  jrBindCertificatePayments(body);
   const reload = jrEl('jrPayReloadAbonements');
   if (reload) reload.onclick = () => jrPreviewAbonements([]);
 }
@@ -190,7 +193,7 @@ function jrChooseAbonement(index, remove = false) {
 function jrUndoPass(index) {
   if (!abonementAllows('undoAbonement')) return;
   const s = journal.session, item = journal.payment?.base.savedAbonements?.[index];
-  if (!item || !s || s.payments?.length || s.abonements?.length) return;
+  if (!item || !s || s.payments?.length || s.abonements?.length || s.certificates?.length || s.removeCertificates?.length) return;
   const removed = s.removeAbonements || [];
   const {passId,version} = item;
   return jrPreviewAbonements([],removed.some(r=>r.passId===passId)
@@ -349,4 +352,173 @@ async function jrOpenPayment(recordId, preferred = 'all') {
     jrEl('jrPayReload').onclick = () => jrOpenPayment(recordId, preferred);
     return false;
   }
+}
+
+function jrCertificateCan(p, action) {
+  return Number(p?.recordId) > 0 && !p.readOnly && jrCanEditJournal() && p.base.certificateAccess?.[action] === true;
+}
+
+function jrCertificateLimit(choice, due) {
+  return Math.floor(Math.min(jrKop(choice.available), jrKop(due)) / 100);
+}
+
+function jrCertificateForfeit(choice, amount) {
+  if (!choice.requiresForfeitConfirmation) return 0;
+  if (choice.balance == null) return null;
+  return Math.max(0, jrKop(choice.balance) - jrKop(amount)) / 100;
+}
+
+function jrCertificateForfeitText(value) {
+  return value == null ? 'При списании неиспользованный остаток сгорит' : `При списании сгорит ${jrRub(value)}`;
+}
+
+function jrPaymentCertificates(p, session) {
+  const lookup = jrCertificateCan(p, 'lookup');
+  const lookupOwner = jrCertificateCan(p, 'lookupByOwner');
+  if ((!lookup && !lookupOwner) || session.removeCertificates?.length || p.data.due < 1) return '';
+  const choices = p.certificateChoices?.map((choice, index) => {
+    const limit = jrCertificateLimit(choice, p.data.due);
+    const used = session.certificates?.some(c => c.id === choice.id);
+    const forfeit = jrCertificateForfeit(choice, limit);
+    return `<li><strong>${jrEscape(choice.title)}</strong>${choice.balance == null ? '' : `<small>Остаток на сертификате: ${jrRub(choice.balance)}</small>`}<small>Доступно к оплате визита: ${jrRub(limit)}</small>
+      ${used ? '<small>Сертификат уже выбран</small>' : limit < 1 ? '<small>Списание для визита недоступно</small>' : `
+        <label>Сумма списания, ₽ <input id="jrCertificateAmount${index}" type="number" min="1" max="${limit}" step="1" value="${limit}"></label>
+        ${choice.requiresForfeitConfirmation ? `<label class="jr-certificate-confirm" id="jrCertificateForfeitLabel${index}"${forfeit === 0 ? ' hidden' : ''}><input id="jrCertificateForfeit${index}" type="checkbox"> <span id="jrCertificateForfeitText${index}">${jrCertificateForfeitText(forfeit)}</span></label>` : ''}
+        <button type="button" class="btn btn-sec" data-apply-certificate="${index}">Применить</button>`}</li>`;
+  }).join('');
+  return `<section class="jr-pay-certificates" aria-labelledby="jrPayCertificates" id="jrCertificatePanel" tabindex="-1">
+    <h4 id="jrPayCertificates">Сертификаты</h4>
+    ${lookup ? '<form id="jrCertificateLookup" autocomplete="off"><label>Код сертификата <input id="jrCertificateCode" type="password" minlength="6" maxlength="32" required spellcheck="false"></label><button type="submit" class="btn btn-sec">Найти по коду</button></form>' : ''}
+    ${lookupOwner ? '<button type="button" class="btn btn-sec" id="jrCertificateOwner">Найти сертификаты клиента</button>' : ''}
+    ${choices ? `<ul>${choices}</ul>` : p.certificateChoices ? '<p class="jr-hint" role="status">Подходящих сертификатов нет.</p>' : ''}
+  </section>`;
+}
+
+function jrCertificatePaymentRows(data, session, readOnly) {
+  const canUndo = !readOnly && jrCertificateCan(journal.payment, 'undo');
+  const saved = (data.savedCertificates || []).map((t, i) => {
+    const removed = session?.removeCertificates?.some(r => r.eventId === t.eventId);
+    const label = removed ? 'Сохранить списание' : 'Отменить списание';
+    const control = canUndo && !session?.certificates?.length
+      ? `<button type="button" data-review-certificate="${i}" aria-label="${label} · ${jrEscape(t.title)}" title="${label}"${removed && session?.payments?.length ? ' disabled' : ''}>${removed ? '↺' : jrIcon('trash')}</button>`
+      : '';
+    return `<div class="jr-paid-row${removed ? ' jr-pay-queued jr-pay-removed' : ''}"><span>Сертификат · ${jrEscape(t.title)}${removed ? '<small>Баланс будет восстановлен</small>' : ''}</span><strong>${jrRub(t.amount)}</strong>${control}</div>`;
+  });
+  const publicRows = (data.payments || []).filter(t => t.method === 'gift_certificate' && t.status === 'confirmed'
+    && !data.savedCertificates?.some(item => String(item.id) === String(t.methodId)))
+    .map(t => `<div class="jr-paid-row"><span>Сертификат · ${jrEscape(t.title)}</span><strong>${jrRub(t.amount)}</strong></div>`);
+  const queued = (session?.certificates || []).map((t, i) => `<div class="jr-paid-row jr-pay-queued"><span>Сертификат · ${jrEscape(t.title)}<small>Будет списано</small></span><strong>${jrRub(t.amount)}</strong><button type="button" data-drop-certificate="${i}" aria-label="Убрать сертификат · ${jrEscape(t.title)}">×</button></div>`);
+  return [...saved, ...publicRows, ...queued, ...(canUndo && saved.length ? ['<div id="jrCertificateUndoReview" hidden></div>'] : [])];
+}
+
+function jrBindCertificatePayments(body) {
+  const search = jrEl('jrCertificateLookup');
+  if (search) search.onsubmit = event => { event.preventDefault(); void jrLookupCertificates(false); };
+  const owner = jrEl('jrCertificateOwner');
+  if (owner) owner.onclick = () => jrLookupCertificates(true);
+  journal.payment?.certificateChoices?.forEach((choice, index) => {
+    const field = jrEl('jrCertificateAmount' + index);
+    if (!field || !choice.requiresForfeitConfirmation) return;
+    field.oninput = () => {
+      const amount = Number(field.value);
+      const forfeit = jrCertificateForfeit(choice, amount);
+      jrEl('jrCertificateForfeit' + index).checked = false;
+      jrEl('jrCertificateForfeitLabel' + index).hidden = forfeit === 0 || !Number.isSafeInteger(amount) || amount < 1;
+      jrEl('jrCertificateForfeitText' + index).textContent = jrCertificateForfeitText(forfeit);
+    };
+  });
+  body.querySelectorAll('[data-apply-certificate]').forEach(b => b.onclick = () => jrApplyCertificate(Number(b.dataset.applyCertificate)));
+  body.querySelectorAll('[data-drop-certificate]').forEach(b => b.onclick = () => jrDropCertificate(Number(b.dataset.dropCertificate)));
+  body.querySelectorAll('[data-review-certificate]').forEach(b => b.onclick = () => jrReviewCertificateUndo(Number(b.dataset.reviewCertificate)));
+}
+
+async function jrLookupCertificates(byOwner) {
+  const p = journal.payment, request = journal.modalRequest;
+  if (journal.busy || !jrCertificateCan(p, byOwner ? 'lookupByOwner' : 'lookup')) return;
+  const field = byOwner ? null : jrEl('jrCertificateCode');
+  const code = field?.value.trim();
+  if (!byOwner && !/^[a-z0-9]{6,32}$/i.test(code || '')) { jrMessage('Код сертификата должен содержать от 6 до 32 латинских букв или цифр.'); return; }
+  if (field) field.value = '';
+  const current = () => p === journal.payment && request === journal.modalRequest;
+  await jrWithBusy('Ищем сертификаты…', async () => {
+    try {
+      const result = await jrApi(`payments/${p.recordId}/certificates`, byOwner ? {} : { code });
+      if (!current()) return;
+      p.certificateChoices = result.certificates || [];
+      jrMessage('');
+    } catch (e) {
+      if (!current()) return;
+      delete p.certificateChoices;
+      jrMessage(e.status === 403 ? 'Поиск сертификатов недоступен.' : 'Не удалось найти сертификаты. Повторите поиск.');
+    }
+  });
+  if (!current()) return;
+  jrRenderPayment();
+  jrEl('jrCertificatePanel')?.focus?.({ preventScroll: true });
+}
+
+function jrApplyCertificate(index) {
+  const p = journal.payment, session = journal.session, choice = p?.certificateChoices?.[index];
+  if (journal.busy || !session || !choice || session.removeCertificates?.length
+    || (!jrCertificateCan(p, 'lookup') && !jrCertificateCan(p, 'lookupByOwner'))
+    || session.certificates?.some(c => c.id === choice.id)) return;
+  const amount = Number(jrEl('jrCertificateAmount' + index)?.value);
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > jrCertificateLimit(choice, p.data.due)) {
+    jrMessage('Укажите сумму целыми рублями в пределах доступного остатка.');
+    return;
+  }
+  const needsConfirmation = jrCertificateForfeit(choice, amount) !== 0;
+  const confirmForfeit = needsConfirmation && jrEl('jrCertificateForfeit' + index)?.checked === true;
+  if (needsConfirmation && !confirmForfeit) {
+    jrMessage('Подтвердите сгорание неиспользованного остатка.');
+    return;
+  }
+  (session.certificates ||= []).push({ id: choice.id, title: choice.title, selectionToken: choice.selectionToken, amount, confirmForfeit: !!confirmForfeit });
+  delete p.certificateChoices;
+  jrMessage('');
+  jrRenderPayment();
+  (jrEl('jrCertificatePanel') || jrEl('jrPayDone'))?.focus?.({ preventScroll: true });
+}
+
+function jrDropCertificate(index) {
+  const session = journal.session;
+  if (journal.busy || !session?.certificates?.[index]) return;
+  session.certificates.splice(index, 1);
+  jrMessage('');
+  jrRenderPayment();
+}
+
+function jrReviewCertificateUndo(index) {
+  const p = journal.payment, session = journal.session;
+  const item = p?.base.savedCertificates?.[index];
+  if (journal.busy || !session || !item || !jrCertificateCan(p, 'undo') || session.certificates?.length) return;
+  if (session.removeCertificates?.some(r => r.eventId === item.eventId)) {
+    if (session.payments?.length) return;
+    session.removeCertificates = session.removeCertificates.filter(r => r.eventId !== item.eventId);
+    jrMessage('');
+    jrRenderPayment();
+    return;
+  }
+  const panel = jrEl('jrCertificateUndoReview');
+  panel.innerHTML = `<div class="jr-pay-review"><p>${jrEscape(item.title)} · ${jrRub(item.amount)}. Баланс сертификата будет восстановлен после сохранения.</p>
+    <label>Причина отмены <input id="jrCertificateReason" maxlength="600"></label>
+    <div class="jr-actions"><button type="button" class="btn btn-sec" id="jrCertificateUndoConfirm">Отменить списание</button><button type="button" class="btn btn-sec" id="jrCertificateUndoDismiss">Закрыть</button></div></div>`;
+  panel.hidden = false;
+  jrEl('jrCertificateUndoConfirm').onclick = () => jrUndoCertificate(index);
+  jrEl('jrCertificateUndoDismiss').onclick = () => { panel.hidden = true; panel.innerHTML = ''; };
+  jrEl('jrCertificateReason').focus();
+}
+
+function jrUndoCertificate(index) {
+  const p = journal.payment, session = journal.session;
+  const item = p?.base.savedCertificates?.[index];
+  if (journal.busy || !session || !item || !jrCertificateCan(p, 'undo') || session.certificates?.length
+    || session.removeCertificates?.some(r => r.eventId === item.eventId)) return;
+  const reason = jrEl('jrCertificateReason')?.value.trim();
+  if (!reason) { jrMessage('Укажите причину отмены списания.'); return; }
+  if (Array.from(reason).length > 300) { jrMessage('Укажите причину длиной до 300 символов.'); return; }
+  (session.removeCertificates ||= []).push({ eventId: item.eventId, reason });
+  jrMessage('');
+  jrRenderPayment();
+  jrEl('jrPayDone')?.focus?.({ preventScroll: true });
 }

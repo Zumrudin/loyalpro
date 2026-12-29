@@ -8,6 +8,7 @@ const m = require('./model');
 const reference = require('./reference-cache');
 const overlay = require('./overlay');
 const bonusLedger = require('../bonus-ledger');
+const certificateVisit = require('../certificate-visit');
 
 // Карта клиента: показание YClients и (при BONUS_LEDGER_PRIMARY и входящем остатке) наш баланс.
 const CARD_COLS = `yclients_card_id, yclients_card_balance, bonus_balance,
@@ -99,7 +100,7 @@ function queuedStatus(x) {
   return 'queued';
 }
 
-function localOptions({ recordId, record, ledger, queued, accounts, card, bonusPercent, external }) {
+function localOptions({ recordId, record, ledger, queued, accounts, card, bonusPercent, external, certificateUses = [] }) {
   const rec = record || {};
   const lines = (Array.isArray(rec.services) ? rec.services : []).map(lineOf);
   const items = lines.map(l => ({
@@ -126,11 +127,14 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
   // A confirmed removal may precede the record webhook; do not resurrect it.
   const hasRemoval = (ledger || []).some(r => r.state === 'confirmed' && r.action === 'remove');
   const mirrorPaid = hasRemoval || reversed.size ? 0 : Number(rec.paid_full) === 1 ? total : kop(rec.paid_amount);
-  const paidSum = Math.max(0, detailedSum, mirrorPaid);
+  const certificatePaid = certificateUses.reduce((n, item) => n + kop(item.amount), 0);
+  const paidSum = Math.max(0, detailedSum, mirrorPaid) + certificatePaid;
   const qNet = qPays.reduce((n, x) => n + kop(x.amount), 0) - qRemoves.reduce((n, x) => n + kop(x.amount), 0);
   const due = Math.max(0, total - paidSum - qPays.reduce((n, x) => n + kop(x.amount), 0) + qRemoves.reduce((n, x) => n + kop(x.amount), 0));
   const payments = [
     ...paid.map(p => ({ method: p.method, methodId: p.methodId, title: p.title, amount: p.amount, status: 'confirmed', outboxId: null, kind: 'payment' })),
+    ...certificateUses.map(item => ({ method: 'gift_certificate', methodId: item.id, title: item.title,
+      amount: item.amount, status: 'confirmed', outboxId: null, kind: 'payment' })),
     ...q.map(x => ({ method: x.method, methodId: Number(x.methodId), title: methodTitle(x, accounts), amount: Number(x.amount),
       status: queuedStatus(x), outboxId: x.outboxId ?? null, kind: x.kind === 'pay' ? 'payment' : 'remove_payment',
       // A payment saved in the journal and not yet sent can be deleted locally.
@@ -140,7 +144,7 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
   const bonusQueued = bonusOf(qPays) - bonusOf(qRemoves);
   const summary = {
     gross: rub(Math.max(grossSum, total)), discount: rub(lines.reduce((n, l) => n + l.discount, 0)), total: rub(total),
-    breakdownIncomplete: paidSum > detailedSum, paidConfirmed: rub(paidSum), paidQueued: rub(qNet), bonusSpent: rub(bonusOf(paid) + bonusQueued), due: rub(due),
+    breakdownIncomplete: paidSum - certificatePaid > detailedSum, paidConfirmed: rub(paidSum), paidQueued: rub(qNet), bonusSpent: rub(bonusOf(paid) + bonusQueued), due: rub(due),
   };
   if (items.some(i=>i.abonementTitle)) summary.hasAbonement = true;
   const waiting = Number(rec.attendance) === 0;
@@ -222,6 +226,7 @@ async function references(salonId) {
 // Inputs of localOptions for an existing (positive) or queued (negative) record.
 async function loadContext(salonId, recordId) {
   let record, ledger = [], queued, card = null, external = [], syncedAlias = false;
+  let certificateRecordId = recordId;
   if (recordId < 0) {
     const row = await db.oneOrNone('SELECT * FROM journal_outbox WHERE salon_id=$1 AND id=$2', [salonId, -recordId]);
     if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
@@ -233,6 +238,7 @@ async function loadContext(salonId, recordId) {
     queued = queuedOf([row, ...children]);
     if (row.yclients_record_id != null) {
       syncedAlias = true;
+      certificateRecordId = Number(row.yclients_record_id);
       ledger = await db.any('SELECT * FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, row.yclients_record_id]);
     }
     external = await externalPayments(salonId, recordId);
@@ -254,7 +260,8 @@ async function loadContext(salonId, recordId) {
       card = await cardBy(`SELECT ${CARD_COLS} FROM clients WHERE salon_id=$1 AND yclients_client_id=$2 LIMIT 1`, [salonId, clientId]);
     }
   }
-  return { recordId, record, ledger, queued, card, external, ...(syncedAlias ? { syncedAlias } : {}), ...(await references(salonId)) };
+  const certificateUses = await certificateVisit.active(salonId, certificateRecordId);
+  return { recordId, record, ledger, queued, card, external, certificateUses, ...(syncedAlias ? { syncedAlias } : {}), ...(await references(salonId)) };
 }
 
 // Inputs of localOptions for a create overlay that is not stored yet.
@@ -264,10 +271,14 @@ async function createContext(salonId, overlay) {
   return { recordId: null, record, ledger: [], queued: [], card, ...(await references(salonId)) };
 }
 
-async function localPaymentOptions(salonId, recordId, includePasses=false, includeUndo=includePasses, scope) {
+async function localPaymentOptions(salonId, recordId, includePasses=false, includeUndo=includePasses, scope, certificateRights) {
   const ctx = await loadContext(salonId, recordId);
   if (scope) scope.check(m.normalizeRecord(ctx.record));
   const options = localOptions(ctx);
+  if (certificateRights) {
+    options.certificateAccess = certificateVisit.accessOf(certificateRights, recordId);
+    if (options.certificateAccess.undo) options.savedCertificates = ctx.certificateUses;
+  }
   if (includeUndo && options.summary.hasAbonement)
     options.savedAbonements = (await require('../abonements/reversal').preview(salonId,ctx)).saved;
   if (includePasses) options.abonements = (await require('../abonements/visit').preview(salonId,ctx,[],options.due)).available;

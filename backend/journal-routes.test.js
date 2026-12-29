@@ -8,11 +8,15 @@ jest.mock('./services/appointment-access', () => ({
 }));
 jest.mock('./services/abonement-access', () => ({ getAbonementAccess: jest.fn() }));
 const passes = require('./services/abonement-access');
+jest.mock('./services/certificate-access', () => ({ getCertificateAccess: jest.fn() }));
+const certificateAccess = require('./services/certificate-access');
+jest.mock('./services/resource-limits', () => ({ consumeRate: jest.fn() }));
+const resourceLimits = require('./services/resource-limits');
 const appointment = require('./services/appointment-access');
 
 jest.mock('./config', () => ({ JWT_SECRET: 'synthetic-test-secret' }));
 jest.mock('./services/journal/payments', () => ({options:jest.fn(),pay:jest.fn(),review:jest.fn(),parse:jest.fn(v=>v)}));
-jest.mock('./services/journal/payments-local', () => ({localPaymentOptions:jest.fn()}));
+jest.mock('./services/journal/payments-local', () => ({localPaymentOptions:jest.fn(), loadContext:jest.fn(), localOptions:jest.fn()}));
 jest.mock('./services/journal', () => ({ day: jest.fn(), week: jest.fn(), detail: jest.fn(), slots: jest.fn(), mutate: jest.fn(), pending: jest.fn(), review: jest.fn() }));
 jest.mock('./services/journal/staff-schedule', () => ({ ...jest.requireActual('./services/journal/staff-schedule'), enqueue: jest.fn(), changes: jest.fn(), recover: jest.fn() }));
 jest.mock('./services/journal/month', () => ({ month: jest.fn() }));
@@ -32,6 +36,7 @@ function call(method, url, { user = { role: 'owner', salonId: 3, userId: 4 }, qu
   });
 }
 beforeEach(() => { jest.clearAllMocks();
+  certificateAccess.getCertificateAccess.mockResolvedValue({});
   // Existing role tests assume calendar access has already been granted.
   journalPolicy.getJournalAccess.mockImplementation(async ({role}) => ({
     ...journalPolicy.defaults('admin'), editSchedule: ['admin','owner'].includes(role), moveRecord: role !== 'specialist',
@@ -113,7 +118,7 @@ test('payment endpoints require role and derive tenant/user from authorization',
  expect((await call('POST','/payments/review',{user:{role:'admin'}})).status).toBe(403);
  expect((await call('POST','/payments',{body:{salonId:999,userId:999}})).status).toBe(410);
  expect(payments.pay).not.toHaveBeenCalled();
- await call('GET','/payments/8');expect(require('./services/journal/payments-local').localPaymentOptions).toHaveBeenCalledWith(3,8,true,true);
+ await call('GET','/payments/8');expect(require('./services/journal/payments-local').localPaymentOptions).toHaveBeenCalledWith(3,8,true,true,undefined,{});
 });
 
 test('payment form ?local=1 reads the local loader, accepts queued negative ids', async () => {
@@ -121,7 +126,7 @@ test('payment form ?local=1 reads the local loader, accepts queued negative ids'
  const local=require('./services/journal/payments-local');
  local.localPaymentOptions.mockResolvedValue({local:true});
  expect((await call('GET','/payments/-7',{query:{local:'1'}})).body).toEqual({local:true,capabilities:{canEdit:true,canViewPhones:true,canUseClientTools:true,canManageSchedule:true}});
- expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7,true,true);
+ expect(local.localPaymentOptions).toHaveBeenCalledWith(3,-7,true,true,undefined,{});
  expect(payments.options).not.toHaveBeenCalled();
  expect((await call('GET','/payments/-7')).status).toBe(200);
  expect((await call('GET','/payments/0',{query:{local:'1'}})).status).toBe(400);
@@ -299,7 +304,7 @@ test.each(['admin_cashier','admin'])('%s pass actions are independent and checke
   for (const [redeemAbonement,undoAbonement] of [[true,true],[false,true],[true,false],[false,false]]) {
     passes.getAbonementAccess.mockResolvedValue({redeemAbonement,undoAbonement});
     await call('GET','/payments/8',{user,query:forged});
-    expect(local.localPaymentOptions).toHaveBeenLastCalledWith(3,8,redeemAbonement,undoAbonement);
+    expect(local.localPaymentOptions).toHaveBeenLastCalledWith(3,8,redeemAbonement,undoAbonement,undefined,{});
     for(const path of ['/sessions','/sessions/validate']){
       for(const [key,allowed] of [['abonements',redeemAbonement],['removeAbonements',undoAbonement]]){
         if(!allowed) expect((await call('POST',path,{user,query:forged,body:{...forged,[key]:[{}]}})).status).toBe(403);
@@ -307,4 +312,19 @@ test.each(['admin_cashier','admin'])('%s pass actions are independent and checke
     }
     expect(passes.getAbonementAccess).toHaveBeenLastCalledWith(user);
   }
+});
+
+test('certificate lookup checks independent permissions and rate limit before loading the visit', async () => {
+  const local = require('./services/journal/payments-local');
+  const user = { role: 'admin_cashier', salonId: 3, userId: 4 };
+  const path = '/payments/8/certificates';
+  expect((await call('POST', path, { user, body: { code: 'TEST01' } })).status).toBe(403);
+  expect((await call('POST', path, { user: { ...user, role: 'specialist' }, body: {} })).status).toBe(403);
+  expect(resourceLimits.consumeRate).not.toHaveBeenCalled();
+  certificateAccess.getCertificateAccess.mockResolvedValue({ viewCertificates: true, redeemCertificate: true });
+  expect((await call('POST', path, { user, body: {} })).status).toBe(403);
+  resourceLimits.consumeRate.mockResolvedValue(false);
+  expect((await call('POST', path, { user, body: { code: 'TEST01' } })).status).toBe(429);
+  expect(resourceLimits.consumeRate).toHaveBeenCalledWith('certificate_code', '3:4', 60, 60);
+  expect(local.loadContext).not.toHaveBeenCalled();
 });

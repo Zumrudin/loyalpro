@@ -24,6 +24,7 @@ function apiAuthGuard(req, res, next) {
       // Both routers enforce the employee's current action grants.
       const cashierPasses = req.user.role === 'admin_cashier' && (
         fullPath.startsWith('/api/abonements/') ||
+        fullPath.startsWith('/api/certificates/') ||
         (['GET','HEAD'].includes(req.method) && /^\/api\/stock\/sales\/abonement-(?:options|clients(?:\/[1-9]\d*)?)$/.test(fullPath)) ||
         (req.method === 'POST' && fullPath === '/api/stock/sales')
       );
@@ -83,6 +84,7 @@ function mountRoutes(app) {
   app.use('/api/reminders',         require('./reminders'));
   app.use('/api/medical-cert',      require('./medical-cert'));
   app.use('/api/service-catalog',   require('./service-catalog'));
+  app.use('/api/certificates',     require('./certificates'));
   app.use('/api/abonements',        require('./abonements'));
   app.use('/api/journal',           require('./journal'));
   app.use('/api/economics',         require('./economics'));

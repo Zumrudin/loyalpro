@@ -15,6 +15,9 @@ const clientLoyalty = require('../services/journal/client-loyalty');
 const staffSchedule = require('../services/journal/staff-schedule');
 const daySummary = require('../services/journal/day-summary');
 const access = require('../services/journal/access');
+const certificateVisit = require('../services/certificate-visit');
+const { getCertificateAccess } = require('../services/certificate-access');
+const { consumeRate } = require('../services/resource-limits');
 const { getAbonementAccess } = require('../services/abonement-access');
 const { getAppointmentAccess } = require('../services/appointment-access');
 const { getJournalAccess } = require('../services/journal-access');
@@ -63,8 +66,11 @@ const withPassAccess = fn => handle(async req => fn(req, await getAbonementAcces
 async function checkRecord(req, id) {
   if (req.scope.limited) req.scope.check(await service.detail(req.user.salonId, id));
 }
-function sessionRights(req, rights) {
-  return { ...req.appointmentAccess, ...rights, ...(req.scope.limited ? { journalScope: req.scope } : {}) };
+async function sessionRights(req, rights, session) {
+  const certificateRights = session.certificates || session.removeCertificates
+    ? { ...await getCertificateAccess(req.user), certificateUser: req.user, certificateActor: req.user.userId || req.user.id }
+    : {};
+  return { ...req.appointmentAccess, ...rights, ...certificateRights, ...(req.scope.limited ? { journalScope: req.scope } : {}) };
 }
 async function paymentSession(req, rights) {
   if (req.body?.abonements?.length && !rights.redeemAbonement) m.fail('Нет права применять абонементы.',403);
@@ -79,20 +85,36 @@ async function paymentSession(req, rights) {
 router.get('/payments/:id', withPassAccess(async (req, rights) => {
   const id = m.nonZeroId(req.params.id);
   await checkRecord(req, id);
-  const args = [req.user.salonId, id, rights.redeemAbonement, rights.undoAbonement];
-  if (req.scope.limited) args.push(req.scope);
-  return paymentsLocal.localPaymentOptions(...args);
+  return paymentsLocal.localPaymentOptions(req.user.salonId, id, rights.redeemAbonement, rights.undoAbonement,
+    req.scope.limited ? req.scope : undefined, await getCertificateAccess(req.user));
+}));
+router.post('/payments/:id/certificates', handle(async req => {
+  const id = m.positiveId(req.params.id);
+  const salonId = req.user.salonId, actor = req.user.userId || req.user.id;
+  const rights = await getCertificateAccess(req.user);
+  const granted = certificateVisit.accessOf(rights, id);
+  if (!(req.body?.code !== undefined ? granted.lookup : granted.lookupByOwner)) scope.deny();
+  if (!await consumeRate('certificate_code', `${salonId}:${actor}`, 60, 60)) {
+    m.fail('Слишком много попыток. Повторите через минуту.', 429, 'rate_limited');
+  }
+  const ctx = await paymentsLocal.loadContext(salonId, id);
+  if (req.scope.limited) req.scope.check(m.normalizeRecord(ctx.record));
+  return certificateVisit.lookup(salonId, actor, rights, ctx, paymentsLocal.localOptions(ctx).due, req.body);
 }));
 const localSessionsOnly = handle(() => m.fail('Сохраните изменения через форму журнала LoyalPro.', 410, 'local_sessions_only'));
 router.post('/payments', localSessionsOnly);
 router.post('/payments/review', requireRole('owner'), handle(req => payments.review(req.user.salonId, req.user.userId || req.user.id, req.body)));
 // Appointment sessions use local data.
 router.post('/sessions/validate', withPassAccess(async (req, rights) => {
-  const { options, overlay } = await sessions.validate(req.user.salonId, await paymentSession(req, rights), sessionRights(req, rights), rights.redeemAbonement);
+  const session = await paymentSession(req, rights);
+  const { options, overlay } = await sessions.validate(req.user.salonId, session, await sessionRights(req, rights, session), rights.redeemAbonement);
   return req.user.role === 'specialist' ? { ok: true } : { ok: true, options, overlay };
 }));
 // Appointment sessions are excluded from dispatch.
-router.post('/sessions', withPassAccess(async (req, rights) => sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, await paymentSession(req, rights), sessionRights(req, rights))));
+router.post('/sessions', withPassAccess(async (req, rights) => {
+  const session = await paymentSession(req, rights);
+  return sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, session, await sessionRights(req, rights, session));
+}));
 // Saved locally only; explicit dispatch executes the stored full-day snapshot.
 router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
 for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), handle(req =>

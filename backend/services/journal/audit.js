@@ -95,7 +95,8 @@ const paymentDetails = (p, extra = {}) => ({ method: p.method, methodId: Number(
 const paymentEvent = (action, p, extra = {}) => {
   const bonus = p.method === 'loyalty_card';
   const removing = action !== 'payment';
-  const label = bonus ? (removing ? 'Возврат бонусов' : 'Списание бонусов') : (removing ? 'Удаление оплаты' : 'Оплата');
+  const certificate = p.method === 'gift_certificate';
+  const label = certificate ? (removing ? 'Отмена оплаты сертификатом' : 'Оплата сертификатом') : bonus ? (removing ? 'Возврат бонусов' : 'Списание бонусов') : (removing ? 'Удаление оплаты' : 'Оплата');
   return { action, changes: [{ field: bonus ? 'bonus_payment' : 'payment', label,
     from: removing ? rub(p.amount) : null, to: removing ? 'удалена' : rub(p.amount) }], details: paymentDetails(p, extra) };
 };
@@ -148,6 +149,12 @@ function build({ session, overlay, beforeRecord, droppedPayments = [], accounts 
   for (const use of session.abonements || []) {
     events.push(withStep({action:'edit',changes:fields(beforeRecord,after,['services','total','discount'],true),
       details:{passId:use.passId,serviceId:use.serviceId}},stepFor('abonement')));
+  }
+  for (const step of steps.filter(s => s.kind === 'certificate' || s.kind === 'undo_certificate')) {
+    const { id, amount, eventId } = step.params;
+    const action = step.kind === 'certificate' ? 'payment' : 'remove_payment';
+    events.push(withStep(paymentEvent(action, { method: 'gift_certificate', methodId: id, amount },
+      eventId ? { eventId } : {}), step.opId));
   }
   const ordered = [...(session.payments || []).filter(p => p.method === 'loyalty_card'), ...(session.payments || []).filter(p => p.method === 'account')];
   for (const p of ordered) {

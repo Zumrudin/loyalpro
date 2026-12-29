@@ -162,6 +162,25 @@ async function stockSwitchTab(tab, updateHash = true) {
   };
   if (loaders[tab]) await loaders[tab]();
   else await stockLoadGoods();
+  if (tab === 'docs' && _stock.tab === tab) stockBindCertificateSale();
+}
+function stockBindCertificateSale() {
+  const menu = stockEl('stockTab-docs')?.querySelector?.('.stock-operations-menu > div');
+  if (!menu || typeof certificatesPage === 'undefined') return;
+  menu.querySelector('[data-stock-certificate-sale]')?.remove();
+  if (!certificatesPage.canSell()) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.stockCertificateSale = '';
+  button.textContent = 'Продажа сертификата';
+  button.onclick = () => {
+    menu.closest('details').open = false;
+    void certificatesPage.sell({
+      storageId: stockEl('stockOpsStorage')?.value,
+      onSold: () => _stock.tab === 'docs' && stockLoadDocs(1, true)
+    });
+  };
+  menu.append(button);
 }
 async function stockLoadCounters() {
   try {

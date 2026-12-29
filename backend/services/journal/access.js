@@ -50,6 +50,7 @@ function clean(value, key = '') {
     // Only a syntactically valid timestamp/date is exempted, not arbitrary text
     // put in an audit 'from' or 'to' field.
     if (DATE_KEY.test(key) && /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(value)) return value;
+    if (key === 'selectionToken' && require('../certificate-visit').TOKEN.test(value)) return value;
     return value.replace(PHONE_TEXT, '[телефон скрыт]');
   }
   if (Array.isArray(value)) return value.map(v => clean(v));
