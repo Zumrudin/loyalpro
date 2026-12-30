@@ -18,6 +18,10 @@ function stockSaleClose() {
     ++_stockSale.request;
     ++_stockSale.clientSearchRequest;
     clearTimeout(_stockSale.clientSearchTimer);
+    if (_stockSale.certificate) {
+      _stockSale.certificate.close();
+      stockSaleClearCertificate();
+    }
     stockEl('stockSaleModal').close();
   }
 }
@@ -29,17 +33,66 @@ function stockSaleClientFields(client) {
   const canViewPhone = !_stockSale.passOnly || _stockSale.canViewPhone;
   const phone = canViewPhone ? `<label>Телефон<input id="stockSalePhone" value="${stockEsc(c.phone)}" readonly></label>` : '';
   const email = _stockSale.passOnly ? '' : `<label>Email<input id="stockSaleEmail" type="email" value="${stockEsc(c.email)}" readonly></label>`;
-  return `<div class="stock-sale-client-grid"><label id="stockSaleClientSearchLabel">Клиент<input id="stockSaleClientSearch" type="search" value="${stockEsc(fullName)}" placeholder="${canViewPhone ? 'Поиск по имени или телефону' : 'Поиск по имени'}" autocomplete="off" ${locked} ${searchHandler}></label><div id="stockSaleClientResults" class="stock-sale-client-results" aria-live="polite" hidden></div><label>Фамилия<input id="stockSaleSurname" value="${stockEsc(c.lastName)}" readonly></label><label>Имя<input id="stockSaleName" value="${stockEsc(c.firstName)}" readonly></label><label>Отчество<input id="stockSalePatronymic" value="${stockEsc(c.patronymic)}" readonly></label>${phone}${email}</div>`;
+  return `<div class="stock-sale-client-grid"><label id="stockSaleClientSearchLabel">Клиент<input id="stockSaleClientSearch" type="search" value="${stockEsc(fullName)}" placeholder="${canViewPhone ? 'Поиск по имени или телефону' : 'Поиск по имени'}" autocomplete="off" ${locked} ${searchHandler}></label><div id="stockSaleClientResults" class="stock-sale-client-results" aria-live="polite" hidden></div>${_stockSale.certificate ? '' : `<label>Фамилия<input id="stockSaleSurname" value="${stockEsc(c.lastName)}" readonly></label><label>Имя<input id="stockSaleName" value="${stockEsc(c.firstName)}" readonly></label><label>Отчество<input id="stockSalePatronymic" value="${stockEsc(c.patronymic)}" readonly></label>${phone}${email}`}</div>`;
+}
+function stockSaleDateFields(dateTime, readOnly = false) {
+  const [date, time] = dateTime.split('T');
+  const [hour, minute] = time.split(':');
+  const locked = readOnly ? ' readonly' : '';
+  return `<div class="stock-sale-grid"><label>Дата<input id="stockSaleDate" type="date" value="${date}" required${locked}></label><label>Часы<input id="stockSaleHour" type="number" min="0" max="23" value="${hour}" required${locked}></label><label>Минуты<input id="stockSaleMinute" type="number" min="0" max="59" value="${minute}" required${locked}></label></div>`;
+}
+function stockSaleDateValue() {
+  const part = id => String(Number(stockEl(id).value)).padStart(2, '0');
+  return stockEl('stockSaleDate').value + 'T' + part('stockSaleHour') + ':' + part('stockSaleMinute');
+}
+function stockSaleClearCertificate() {
+  ++_stockSale.request;
+  clearTimeout(_stockSale.clientSearchTimer);
+  _stockSale.client = _stockSale.clientId = null;
+  _stockSale.clientResults = [];
+  _stockSale.certificate = null;
+  _stockSale.checkout = null;
+  stockEl('stockSaleBody').replaceChildren();
+}
+function stockSaleTitle() {
+  if (_stockSale.certificate) return 'Продажа сертификата';
+  return _stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара';
+}
+function stockSaleEditorHtml(dateFields, fields) {
+  return `<fieldset id="stockSaleEditor" class="${_stockSale.certificate ? 'stock-certificate-editor' : ''}">
+    <header class="stock-sale-head"><h3>${stockSaleTitle()}</h3>
+      <button id="stockSaleChangeClient" type="button" ${UIEvents.attrs("click","stock-sale-2",[])} hidden>Сменить клиента</button>
+    </header>${dateFields}${stockSaleClientFields(_stockSale.client)}${fields}
+    <input type="hidden" id="stockSaleCash" value="0"><input type="hidden" id="stockSaleCard" value="0">
+    </fieldset><section id="stockSaleCheckout" hidden></section>`;
+}
+function stockSaleShowEditor(html) {
+  const modal = stockEl('stockSaleModal');
+  stockEl('stockSaleBody').innerHTML = html;
+  stockEl('stockSaleActions').style.display = '';
+  stockEl('stockSaleSaveUnpaid').hidden = _stockSale.passOnly;
+  stockEl('stockSaleSave').textContent = 'Сохранить и оплатить';
+  stockSaleSetButtonsDisabled(false);
+  stockEl('stockSaleError').textContent = '';
+  modal.setAttribute('aria-label', stockSaleTitle());
+  modal.showModal();
+}
+function stockSaleOpenCertificate(editor, adapter) {
+  ++_stockSale.request;
+  Object.assign(_stockSale, { certificate: adapter, passMode: false, passOnly: true, canViewPhone: false,
+    client: adapter.buyer, clientId: adapter.buyer?.id, clientQuery: '', clientResults: [], recordId: null,
+    clientSearchRequest: (_stockSale.clientSearchRequest || 0) + 1,
+    checkout: null, payMethods: null, readOnly: false, uncertain: false, generating: false });
+  stockSaleShowEditor(stockSaleEditorHtml(editor.date, editor.fields));
+  stockSaleUpdateClientFields();
+  return stockEl('stockSaleEditor');
 }
 function stockSaleFormHtml(dict, settings) {
-  const [date, time] = stockLocalTime().split('T');
-  const [hour, minute] = time.split(':');
   const storage = _stockSale.passOnly ? '' : stockSelect('stockSaleStorage','Склад',dict.storages.filter(s=>s.is_active!==false&&s.for_sale!==false),settings.default_sale_storage_id||dict.storages.find(s=>s.for_sale)?.id);
   const goods = _stockSale.passOnly ? '' : `<button type="button" ${UIEvents.attrs("click","stock-sale-4",[])}>＋ Добавить товар</button><span aria-hidden="true">/</span><button type="button" ${UIEvents.attrs("click","stock-sale-5",[])}>Выбрать из списка товаров</button>`;
   const gift = _stockSale.passOnly ? '' : `<label class="stock-check"><input id="stockSaleGift" type="checkbox" ${UIEvents.attrs("change","stock-sale-7",[])}>Подарок</label>`;
-  return `<div id="stockSaleEditor"><header class="stock-sale-head"><h3>${_stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара'}</h3><button id="stockSaleChangeClient" type="button" ${UIEvents.attrs("click","stock-sale-2",[])} hidden>Сменить клиента</button></header><div class="stock-sale-grid"><label>Дата<input id="stockSaleDate" type="date" value="${date}" required></label><label>Часы<input id="stockSaleHour" type="number" min="0" max="23" value="${hour}" required></label><label>Минуты<input id="stockSaleMinute" type="number" min="0" max="59" value="${minute}" required></label></div>${stockSaleClientFields(_stockSale.client)}<div class="stock-sale-meta">${stockSelect('stockSaleStaff','Сотрудник',dict.staff,_stockSale.staffYcId)}${storage}</div><section class="stock-sale-lines"><div id="stockSaleLines" ${UIEvents.attrs("input","stock-sale-3",[])}></div><div class="stock-sale-add">${goods}${abonementAllows('sellAbonement') ? `<button id="stockSaleChooseAbonement" type="button" aria-haspopup="dialog">＋ Добавить абонемент</button>` : ''}<p id="stockSaleTotal" class="stock-sale-total"></p></div></section>${gift}
-    <input type="hidden" id="stockSaleCash" value="0"><input type="hidden" id="stockSaleCard" value="0">
-    <details class="stock-sale-comment"><summary>Добавить комментарий</summary><label>Комментарий<textarea id="stockSaleComment" maxlength="1000"></textarea></label></details></div><section id="stockSaleCheckout" hidden></section>`;
+  return stockSaleEditorHtml(stockSaleDateFields(stockLocalTime()), `<div class="stock-sale-meta">${stockSelect('stockSaleStaff','Сотрудник',dict.staff,_stockSale.staffYcId)}${storage}</div><section class="stock-sale-lines"><div id="stockSaleLines" ${UIEvents.attrs("input","stock-sale-3",[])}></div><div class="stock-sale-add">${goods}${abonementAllows('sellAbonement') ? `<button id="stockSaleChooseAbonement" type="button" aria-haspopup="dialog">＋ Добавить абонемент</button>` : ''}<p id="stockSaleTotal" class="stock-sale-total"></p></div></section>${gift}
+    <details class="stock-sale-comment"><summary>Добавить комментарий</summary><label>Комментарий<textarea id="stockSaleComment" maxlength="1000"></textarea></label></details>`);
 }
 function stockSaleCodeFields(qty, codes = []) {
   if (!Number.isInteger(qty) || qty < 1 || qty > STOCK_SALE_ABONEMENT_LIMIT) return '';
@@ -121,7 +174,7 @@ function stockSaleAbonementLineHtml(line, index, amount) {
   </div>`;
 }
 async function stockSaleViewOperation(id) {
-  if (_stockSale.busy) return;
+  if (_stockSale.certificate || _stockSale.busy) return;
   const request = ++_stockSale.request;
   const modal = stockEl('stockSaleModal');
   const body = stockEl('stockSaleBody');
@@ -152,7 +205,7 @@ async function stockSaleViewOperation(id) {
 async function stockSaleOpen(opts = {}) {
   const passMode = opts.kind === 'abonement';
   const passOnly = ME?.role === 'admin_cashier';
-  if (_stockSale.busy || (passMode && !abonementAllows('sellAbonement')) ||
+  if (_stockSale.certificate || _stockSale.busy || (passMode && !abonementAllows('sellAbonement')) ||
       (passOnly ? !passMode : !['owner', 'admin'].includes(ME?.role))) return;
   const request = ++_stockSale.request;
   try {
@@ -171,19 +224,11 @@ async function stockSaleOpen(opts = {}) {
     _stockSale.readOnly = false;
     _stockSale.generating = false;
     _stockSale.checkout = null;
-    stockEl('stockSaleSaveUnpaid').hidden = passOnly;
-    stockEl('stockSaleSave').textContent = 'Сохранить и оплатить';
     _stockSale.fromJournal = !!opts.fromJournal;
-    stockEl('stockSaleActions').style.display = '';
-    stockEl('stockSaleBody').innerHTML = stockSaleFormHtml(dict, settings);
+    stockSaleShowEditor(stockSaleFormHtml(dict, settings));
     stockSaleBindCodes();
     stockEl('stockSaleChooseAbonement')?.addEventListener('click', () => stockSaleShowGoods(true));
-    stockEl('stockSaleError').textContent = '';
     stockGiftChanged();
-    stockEl('stockSaleSave').disabled = false;
-    stockEl('stockSaleSaveUnpaid').disabled = passOnly;
-    stockEl('stockSaleModal').setAttribute('aria-label', _stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара');
-    stockEl('stockSaleModal').showModal();
     if (_stockSale.passMode) {
       stockRenderLines('stockSale');
       void stockSaleShowGoods(true);
@@ -207,7 +252,8 @@ async function stockSaleLoadClient(clientId, request = _stockSale.request) {
 }
 function stockSaleUpdateClientFields() {
   const c = _stockSale.client || {};
-  stockEl('stockSaleClientSearchLabel').hidden = !!_stockSale.clientId;
+  stockEl('stockSaleClientSearchLabel').hidden = !_stockSale.certificate && !!_stockSale.clientId;
+  if (_stockSale.certificate) stockEl('stockSaleClientSearch').readOnly = !!_stockSale.clientId;
   stockEl('stockSaleChangeClient').hidden = !_stockSale.clientId || !!_stockSale.recordId;
   const values = { stockSaleSurname: c.lastName, stockSaleName: c.firstName, stockSalePatronymic: c.patronymic, stockSalePhone: c.phone, stockSaleEmail: c.email };
   for (const [id, value] of Object.entries(values)) if (stockEl(id)) stockEl(id).value = value || '';
@@ -227,16 +273,19 @@ async function stockSaleSearchClients(query) {
   const request = (_stockSale.clientSearchRequest || 0) + 1;
   const modalRequest = _stockSale.request;
   _stockSale.clientSearchRequest = request;
+  _stockSale.clientResults = [];
+  if (stockEl('stockSaleClientResults')) stockEl('stockSaleClientResults').hidden = true;
   if (_stockSale.clientId) {
     _stockSale.clientId = null;
     _stockSale.client = null;
     for (const id of ['stockSaleSurname', 'stockSaleName', 'stockSalePatronymic', 'stockSalePhone', 'stockSaleEmail']) if (stockEl(id)) stockEl(id).value = '';
   }
-  if (!String(query || '').trim()) { _stockSale.clientResults = []; if (stockEl('stockSaleClientResults')) { stockEl('stockSaleClientResults').innerHTML = ''; stockEl('stockSaleClientResults').hidden = true; } return; }
+  if (!String(query || '').trim()) return;
   _stockSale.clientSearchTimer = setTimeout(async () => {
     try {
       let data;
-      if (_stockSale.passOnly) data = await stockApi('/sales/abonement-clients?' + new URLSearchParams({ q: query }));
+      if (_stockSale.certificate) data = await _stockSale.certificate.search(query);
+      else if (_stockSale.passOnly) data = await stockApi('/sales/abonement-clients?' + new URLSearchParams({ q: query }));
       else {
         const response = await fetch('/api/clients?' + new URLSearchParams({ search: query, limit: '6' }), { headers: { Authorization: 'Bearer ' + TOKEN }, cache: 'no-store' });
         if (!response.ok) throw new Error('Клиенты недоступны');
@@ -247,7 +296,7 @@ async function stockSaleSearchClients(query) {
       const el = stockEl('stockSaleClientResults');
       if (!el) return;
       el.hidden = false;
-      el.innerHTML = _stockSale.clientResults.length ? _stockSale.clientResults.map((c, i) => `<button type="button" data-stock-sale-client="${i}"><strong>${stockEsc(c.name || 'Без имени')}</strong><small>${stockEsc(c.phone || '')}</small></button>`).join('') : '<p>Клиенты не найдены</p>';
+      el.innerHTML = _stockSale.clientResults.length ? _stockSale.clientResults.map((c, i) => `<button type="button" data-stock-sale-client="${i}"><strong>${stockEsc(c.name || 'Без имени')}</strong><small>${_stockSale.certificate ? '№ ' + stockEsc(c.id) : stockEsc(c.phone || '')}</small></button>`).join('') : '<p>Клиенты не найдены</p>';
       el.querySelectorAll('[data-stock-sale-client]').forEach((button) => { button.onclick = () => stockSaleSelectClient(Number(button.dataset.stockSaleClient)); });
     } catch (_) {
       if (modalRequest === _stockSale.request && request === _stockSale.clientSearchRequest && stockEl('stockSaleClientResults')) { stockEl('stockSaleClientResults').hidden = false; stockEl('stockSaleClientResults').textContent = 'Не удалось найти клиентов.'; }
@@ -364,20 +413,24 @@ function stockSaleOpenPayment() {
     title:l.title || _stockSale.goods.find(g => Number(g.id) === l.goodRowId)?.title || 'Товар',
     qty:l.qty, codes:l.codes, amount:stockLinesTotal([l]),
   }));
+  stockSaleCheckout(items, total);
+}
+function stockSaleCheckout(items, total, initialMethod) {
   _stockSale.checkout = {items,total,remaining:total,split:false,parts:[]};
+  if (initialMethod) _stockSale.checkout.parts.push({method:initialMethod, amount:total});
   const section = stockEl('stockSaleCheckout');
   const client = _stockSale.client || {};
-  const name = client.displayName || [client.lastName, client.firstName, client.patronymic].filter(Boolean).join(' ');
+  const name = client.displayName || [client.lastName, client.firstName, client.patronymic].filter(Boolean).join(' ') || 'Без клиента';
   const methods = [['cash','Наличными','▣'],['card','Банковской картой','▤']];
   stockEl('stockSaleEditor').hidden = true;
   stockEl('stockSaleSaveUnpaid').hidden = true;
   section.hidden = false;
-  section.innerHTML = `<header class="stock-sale-head"><h3>${_stockSale.passMode ? 'Продажа абонемента' : 'Продажа товара'}</h3></header>
+  section.innerHTML = `<header class="stock-sale-head"><h3>${stockSaleTitle()}</h3></header>
     <button type="button" class="sale-back" data-back>‹ Вернуться назад</button>
     <div class="sale-client"><small>Клиент</small><span>${stockEsc(name)}　${stockEsc(client.phone)}</span><span>${stockEsc(client.email)}</span></div>
     <div id="stockSaleBill" aria-live="polite"></div>
     <button type="button" data-print>Распечатать детали продажи в PDF</button>
-    <div class="sale-pay-tabs"><button type="button" data-tab="quick">Быстрая оплата</button><button type="button" data-tab="split">Раздельная оплата</button></div>
+    <div class="sale-pay-tabs"><button type="button" data-tab="quick">Быстрая оплата</button><button type="button" data-tab="split" ${_stockSale.certificate ? 'hidden' : ''}>Раздельная оплата</button></div>
     <h4 id="stockSaleHeading">В кассу</h4>
     <div id="stockSaleSplit" hidden><input type="number" step="0.01" min="0.01" inputmode="decimal" aria-label="Сумма оплаты, ₽" placeholder="Введите сумму для оплаты в кассу, ₽">
       <div>${[50,100,200,500,1000,2000,5000,0].map(n=>`<button type="button" data-sum="${n}">${n ? n.toLocaleString('ru')+' ₽' : 'Вся сумма'}</button>`).join('')}</div></div>
@@ -391,6 +444,7 @@ function stockSaleOpenPayment() {
     const input = section.querySelector('#stockSaleSplit input');
     const data = button.dataset;
     stockEl('stockSaleError').textContent = '';
+    if (_stockSale.certificate && (data.tab === 'split' || _stockSale.certificate.locked())) return;
     if ('back' in data) return stockSaleBack();
     if ('print' in data) return stockSalePrintDetails();
     if ('sum' in data) {
@@ -487,7 +541,10 @@ async function stockSaleSelectClient(index) {
   _stockSale.clientId = Number(client.id);
   _stockSale.client = { id: client.id, displayName: client.name || '', phone: client.phone || '', email: client.email || '' };
   stockSaleUpdateClientFields();
-  await stockSaleLoadClient(_stockSale.clientId);
+  if (_stockSale.certificate) {
+    _stockSale.client.displayName += ' · №' + client.id;
+    stockSaleUpdateClientFields();
+  } else await stockSaleLoadClient(_stockSale.clientId);
 }
 function stockGiftChanged() {
   const gift = !!stockEl('stockSaleGift')?.checked;
@@ -524,15 +581,13 @@ function stockSaleDraft(mode = 'paid') {
   if (mode === 'paid') stockCheckPayments(payments, total, gift);
   if (mode === 'unpaid' && gift) throw new Error('Подарок нельзя сохранить с долгом.');
   if (gift && total !== 0) throw new Error(abonements.length ? 'Подарок возможен только при нулевой сумме продажи.' : 'Для подарка укажите скидку 100% во всех строках.');
-  const hour = String(Number(stockEl('stockSaleHour').value)).padStart(2, '0');
-  const minute = String(Number(stockEl('stockSaleMinute').value)).padStart(2, '0');
   const storageId = Number(stockEl('stockSaleStorage')?.value);
   return {
     storageId: abonements.length ? storageId || null : storageId,
     clientId: _stockSale.clientId,
     recordId: _stockSale.recordId,
     masterStaffYcId,
-    docDate: `${stockEl('stockSaleDate').value}T${hour}:${minute}:00+03:00`,
+    docDate: stockSaleDateValue() + ':00+03:00',
     comment: stockEl('stockSaleComment').value,
     lines: lines.filter((line) => !line.typeId),
     payments: mode === 'unpaid' ? [] : payments,
@@ -549,6 +604,10 @@ function stockSaleSetButtonsDisabled(disabled) {
 async function stockSaveSale(e, explicitMode) {
   e.preventDefault();
   if (_stockSale.readOnly || _stockSale.busy || _stockSale.generating || _stockSale.uncertain) return;
+  if (_stockSale.certificate) {
+    if (e.submitter !== stockEl('stockSaleSave')) return;
+    return _stockSale.certificate.submit(e.target, _stockSale.checkout);
+  }
   const mode = explicitMode || (_stockSale.checkout ? 'paid' : e.submitter?.dataset?.saleMode || 'paid');
   if (_stockSale.passOnly && mode === 'unpaid') return;
   if (_stockSale.checkout && e.submitter !== stockEl('stockSaleSave')) return;

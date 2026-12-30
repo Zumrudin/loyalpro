@@ -317,17 +317,17 @@ test('stock abonement document controls use the separate refund and sale permiss
   const { ctx } = harness();
   const document = { id: 8, kind: 'sale', origin: 'loyalpro', status: 'posted', outstandingAmount: 10, abonements: [{ title: 'Synthetic pass' }] };
   ctx.ME = { role: 'admin', abonementAccess: { refundAbonement: true } };
-  expect(ctx.stockDocumentHtml(document)).toContain('Отменить документ');
+  expect(ctx.stockDocumentHtml(document)).toContain('Отменить продажу');
   expect(ctx.stockDocumentHtml(document)).not.toContain('Принять оплату');
   ctx.ME.abonementAccess = { sellAbonement: true };
   expect(ctx.stockDocumentHtml(document)).toContain('Принять оплату');
-  expect(ctx.stockDocumentHtml(document)).not.toContain('Отменить документ');
+  expect(ctx.stockDocumentHtml(document)).not.toContain('Отменить продажу');
   const legacy = { ...document, abonements: [], hasAbonements: true };
   expect(ctx.stockDocumentHtml(legacy)).toContain('Принять оплату');
-  expect(ctx.stockDocumentHtml(legacy)).not.toContain('Отменить документ');
+  expect(ctx.stockDocumentHtml(legacy)).not.toContain('Отменить продажу');
   const goods = { ...document, abonements: [] };
   expect(ctx.stockDocumentHtml(goods)).toContain('Принять оплату');
-  expect(ctx.stockDocumentHtml(goods)).toContain('Отменить документ');
+  expect(ctx.stockDocumentHtml(goods)).toContain('Отменить продажу');
 });
 test('mixed sale uses one payment total and sends only the selected types and quantities', () => {
   const h = harness();
@@ -653,4 +653,70 @@ test('checkout allocates split payments in kopecks, escaping sale details', () =
   expect(html).toContain('Наличные + Карта');
   expect(html).toContain('9,99');
   expect(html).toContain('10,01');
+});
+
+test('certificate sale uses the shared editor and checkout, with a single full payment', async () => {
+  const { ctx, get, run } = harness();
+  const submit = jest.fn();
+  const modal = get('stockSaleModal');
+  modal.setAttribute = jest.fn();
+  const checkout = get('stockSaleCheckout');
+  checkout.querySelector = () => ({ focus() {} });
+  get('stockSaleSplit').querySelector = () => ({});
+  ctx.stockSaleOpenCertificate({date: ctx.stockSaleDateFields('2026-12-29T14:37', true), fields: ''},
+    { submit, locked: () => false });
+  expect(get('stockSaleBody').innerHTML).toContain('stockSaleClientSearch');
+  expect(get('stockSaleBody').innerHTML).not.toContain('stockSalePhone');
+  expect(get('stockSaleBody').innerHTML).toContain('required readonly');
+  expect(get('stockSaleSaveUnpaid').hidden).toBe(true);
+  ctx.stockSaleCheckout([{title:'Synthetic',qty:1,amount:9000}],9000);
+  expect(checkout.innerHTML).toContain('data-tab="split" hidden');
+  expect(get('stockSaleSave').disabled).toBe(true);
+  checkout.onclick({target:{closest:()=>({dataset:{method:'cash'}})}});
+  expect(get('stockSaleSave').disabled).toBe(false);
+  await ctx.stockSaveSale({preventDefault(){},submitter:get('stockSaleSave'),target:modal});
+  expect(submit).toHaveBeenCalledWith(modal,expect.objectContaining({remaining:0,parts:[{method:'cash',amount:9000}]}));
+  expect(run('_stockSale.checkout.total')).toBe(9000);
+  expect(ctx.api).not.toHaveBeenCalled();
+});
+
+test('certificate cancellation checks eligibility and retries the same refund without a stock cancellation', async () => {
+  const { ctx, get, run } = harness();
+  const doc = {id:8,kind:'sale',origin:'loyalpro',status:'posted',gift_certificate_id:17,total_cost:90,outstandingAmount:90};
+  await ctx.stockLoadDocumentPaymentMethods(doc);
+  expect(ctx.api).not.toHaveBeenCalled();
+  expect(ctx.stockDocumentHtml(doc)).not.toMatch(/Отменить продажу|Принять оплату/);
+  ctx.ME.certificateAccess = {viewCertificates:true, refundCertificate:true};
+  ctx.api.mockResolvedValueOnce({item:{id:17,refundable:false}});
+  await ctx.stockLoadDocumentPaymentMethods(doc);
+  expect(ctx.stockDocumentHtml(doc)).not.toContain('Отменить продажу');
+  ctx.api.mockResolvedValueOnce({item:{id:17,refundable:true}});
+  await ctx.stockLoadDocumentPaymentMethods(doc);
+  expect(ctx.stockDocumentHtml(doc)).toContain('Отменить продажу');
+  run('_stockDoc').openDocument = doc;
+  ctx.confirm = jest.fn(()=>true);
+  ctx.stockRefreshAfterWrite = jest.fn();
+  ctx.api.mockClear();
+  await ctx.stockCancelDocument(8);
+  expect(ctx.api).not.toHaveBeenCalled();
+  get('stockCancelReason').value = 'Synthetic';
+  ctx.api.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({});
+  await ctx.stockCancelDocument(8);
+  expect(get('stockCancelReason').readOnly).toBe(true);
+  await ctx.stockCancelDocument(8);
+  expect(ctx.api.mock.calls[0]).toEqual(['POST','/api/certificates/passes/17/refund',{reason:'Synthetic',requestId:expect.any(String)}]);
+  expect(ctx.api.mock.calls[1]).toEqual(ctx.api.mock.calls[0]);
+  expect(ctx.stockRefreshAfterWrite).toHaveBeenCalledTimes(1);
+});
+
+test('certificate lookup failure keeps the stock document readable without cancellation or late payment', async () => {
+  const { ctx, get } = harness();
+  ctx.ME.certificateAccess = {viewCertificates:true, refundCertificate:true};
+  ctx.stockApi = jest.fn().mockResolvedValue({id:8,kind:'sale',origin:'loyalpro',status:'posted',
+    gift_certificate_id:17,total_cost:90,outstandingAmount:90});
+  ctx.api.mockRejectedValueOnce(new Error('timeout'));
+  await ctx.stockOpenDocument(8);
+  expect(get('stockDocModal').open).toBe(true);
+  expect(get('stockDocBody').innerHTML).not.toMatch(/Отменить продажу|Принять оплату/);
+  expect(get('stockDocError').textContent).toContain('Не удалось проверить');
 });

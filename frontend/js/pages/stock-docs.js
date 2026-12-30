@@ -316,18 +316,33 @@ function stockSaleAbonementNumbersHtml(abonements, status) {
   </li>`).join('')}</ul></div>`;
 }
 function stockDocumentHtml(d) {
-  const canCancel = !d.gift_certificate_id && (!(d.hasAbonements || d.abonements?.length) || abonementAllows('refundAbonement'));
-  return `<h3>${STOCK_KINDS[d.kind] || 'Документ'} №${Number(d.id)}</h3>${stockDocBadge(d)}<p>${stockDate(d.doc_date)} · ${stockMoney(d.total_cost)}</p><p>${stockEsc(d.comment)}</p><p>${stockEsc(d.cancel_reason)}</p><table class="stock-table"><thead><tr><th>Товар</th><th>Количество</th><th>Сумма</th></tr></thead><tbody>${(d.lines || []).map((l) => `<tr><td data-label="Товар">${stockEsc(l.title || l.good_title || 'Товар №' + l.good_row_id)}</td><td data-label="Количество">${stockEsc(stockFmtQty(l.qty_base, l.unit_equals, l.unit, l.service_unit))}</td><td data-label="Сумма">${stockMoney(l.cost)}</td></tr>`).join('')}</tbody></table>${stockSaleAbonementNumbersHtml(d.abonements, d.status)}<p>${(d.payments || []).map((p) => `${p.method === 'cash' ? 'Наличные' : 'Карта'}: ${stockMoney(p.amount)}`).join(' · ')}</p>${d.kind === 'sale' && d.paymentStatus === 'paid' && typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role) ? `<button type="button" class="btn btn-sec" data-fin-receipt-sale="${Number(d.id)}">Скачать чек PDF</button>` : ''}${stockSaleLatePaymentHtml(d)}${typeof stockReceiptEditHtml === 'function' ? stockReceiptEditHtml(d) : ''}${d.record_id ? `<button type="button" ${UIEvents.attrs("click","stock-docs-15",[UIEvents.value(Number(d.record_id))])}>Открыть запись</button>` : ''}${canCancel && d.origin === 'loyalpro' && d.status === 'posted' && ['receipt', 'writeoff', 'move', 'sale', 'inventory'].includes(d.kind) ? `<label>Причина отмены<textarea id="stockCancelReason" maxlength="500"></textarea></label><button type="button" ${UIEvents.attrs("click","stock-docs-16",[UIEvents.value(Number(d.id))])}>Отменить документ</button>` : ''}`;
+  const canCancel = d.gift_certificate_id ? d.certificateRefundable === true && stockCanRefundCertificate() : (!(d.hasAbonements || d.abonements?.length) || abonementAllows('refundAbonement'));
+  return `<h3>${STOCK_KINDS[d.kind] || 'Документ'} №${Number(d.id)}</h3>${stockDocBadge(d)}<p>${stockDate(d.doc_date)} · ${stockMoney(d.total_cost)}</p><p>${stockEsc(d.comment)}</p><p>${stockEsc(d.cancel_reason)}</p><table class="stock-table"><thead><tr><th>Товар</th><th>Количество</th><th>Сумма</th></tr></thead><tbody>${(d.lines || []).map((l) => `<tr><td data-label="Товар">${stockEsc(l.title || l.good_title || 'Товар №' + l.good_row_id)}</td><td data-label="Количество">${stockEsc(stockFmtQty(l.qty_base, l.unit_equals, l.unit, l.service_unit))}</td><td data-label="Сумма">${stockMoney(l.cost)}</td></tr>`).join('')}</tbody></table>${stockSaleAbonementNumbersHtml(d.abonements, d.status)}<p>${(d.payments || []).map((p) => `${p.method === 'cash' ? 'Наличные' : 'Карта'}: ${stockMoney(p.amount)}`).join(' · ')}</p>${d.kind === 'sale' && d.paymentStatus === 'paid' && typeof ME !== 'undefined' && ['owner','admin'].includes(ME?.role) ? `<button type="button" class="btn btn-sec" data-fin-receipt-sale="${Number(d.id)}">Скачать чек PDF</button>` : ''}${stockSaleLatePaymentHtml(d)}${typeof stockReceiptEditHtml === 'function' ? stockReceiptEditHtml(d) : ''}${d.record_id ? `<button type="button" ${UIEvents.attrs("click","stock-docs-15",[UIEvents.value(Number(d.record_id))])}>Открыть запись</button>` : ''}${canCancel && d.origin === 'loyalpro' && d.status === 'posted' && ['receipt', 'writeoff', 'move', 'sale', 'inventory'].includes(d.kind) ? `<label>Причина отмены<textarea id="stockCancelReason" maxlength="${d.gift_certificate_id ? 300 : 500}"></textarea></label><button type="button" ${UIEvents.attrs("click","stock-docs-16",[UIEvents.value(Number(d.id))])}>${d.kind === 'sale' ? 'Отменить продажу' : 'Отменить документ'}</button>` : ''}`;
 }
 function stockSaleLatePaymentHtml(d) {
-  if (d.kind !== 'sale' || d.origin !== 'loyalpro' || d.status !== 'posted' || !(Number(d.outstandingAmount) > 0)) return '';
+  if (d.gift_certificate_id || d.kind !== 'sale' || d.origin !== 'loyalpro' || d.status !== 'posted' || !(Number(d.outstandingAmount) > 0)) return '';
   if ((d.hasAbonements || d.abonements?.length) && !abonementAllows('sellAbonement')) return '';
   const methods = Object.entries({cash:'Наличные',card:'Карта'}).filter(([method]) => d.paymentMethods?.[method] !== false);
   if (!methods.length) return '<p>Способы оплаты продаж отключены.</p>';
   const options = methods.map(([method,label]) => `<option value="${method}">${label}</option>`).join('');
   return `<section class="stock-sale-late-payment"><p>Долг: ${stockMoney(d.outstandingAmount)}</p><label>Способ оплаты<select id="stockSalePaymentMethod">${options}</select></label><label>Сумма, ₽<input id="stockSalePaymentAmount" type="number" min="0.01" max="${Number(d.outstandingAmount)}" step="0.01" value="${Number(d.outstandingAmount)}"></label><button type="button" ${UIEvents.attrs("click","stock-docs-17",[UIEvents.value(Number(d.id))])}>Принять оплату</button></section>`;
 }
+function stockCanRefundCertificate() {
+  return ME?.certificateAccess?.viewCertificates === true && ME.certificateAccess.refundCertificate === true;
+}
 async function stockLoadDocumentPaymentMethods(d) {
+  if (d.gift_certificate_id) {
+    if (d.status === 'posted' && d.origin === 'loyalpro' && stockCanRefundCertificate()) {
+      try {
+        const { item } = await api('GET', '/api/certificates/passes/' + Number(d.gift_certificate_id));
+        d.certificateRefundable = item.refundable === true && Number(item.id) === Number(d.gift_certificate_id);
+      } catch {
+        d.certificateRefundable = false;
+        d.refundCheckFailed = true;
+      }
+    }
+    return d;
+  }
   if (d.kind === 'sale' && d.origin === 'loyalpro' && d.status === 'posted' && Number(d.outstandingAmount) > 0) {
     d.paymentMethods = await stockApi('/sales/payment-methods');
   }
@@ -354,8 +369,7 @@ async function stockPaySale(documentId) {
     await stockApi('/sales/' + Number(documentId) + '/payments', { paymentId: payment.paymentId, method: payment.method, amount: payment.amount });
     paymentAccepted = true;
     const d = await stockLoadDocumentPaymentMethods(await stockApi('/documents/' + Number(documentId)));
-    stockEl('stockDocBody').innerHTML = stockDocumentHtml(d);
-    stockEl('stockDocError').textContent = '';
+    stockRenderDocument(d);
     await stockRefreshAfterWrite();
     if (typeof jrStockRefresh === 'function') await jrStockRefresh();
     _stockDoc.salePayment = null;
@@ -367,9 +381,17 @@ async function stockPaySale(documentId) {
     for (const id of ['stockSalePaymentMethod', 'stockSalePaymentAmount']) if (stockEl(id)) stockEl(id).disabled = false;
   }
 }
+function stockRenderDocument(d) {
+  const { id, kind, gift_certificate_id, certificateRefundable, total_cost } = d;
+  _stockDoc.openDocument = { id, kind, gift_certificate_id, certificateRefundable, total_cost };
+  stockEl('stockDocBody').innerHTML = stockDocumentHtml(d);
+  stockEl('stockDocError').textContent = d.refundCheckFailed
+    ? 'Не удалось проверить возможность отмены продажи. Откройте документ ещё раз.' : '';
+}
 function stockDocumentClose() {
   if (!_stockDoc.busy) {
     ++_stockDoc.request;
+    _stockDoc.openDocument = null;
     stockEl('stockDocModal').close();
   }
 }
@@ -380,9 +402,8 @@ async function stockOpenDocument(id) {
   try {
     const d = await stockLoadDocumentPaymentMethods(await stockApi('/documents/' + Number(id)));
     if (req !== _stockDoc.request) return;
-    stockEl('stockDocBody').innerHTML = stockDocumentHtml(d);
+    stockRenderDocument(d);
     _stockDoc.salePayment = null;
-    stockEl('stockDocError').textContent = '';
     stockEl('stockDocSave').hidden = true;
     stockEl('stockDocModal').showModal();
   } catch (e) {
@@ -396,13 +417,32 @@ async function stockCancelDocument(id) {
     stockEl('stockDocError').textContent = 'Укажите причину отмены.';
     return;
   }
-  if (!confirm('Отменить документ и его движения?')) return;
+  const doc = _stockDoc.openDocument;
+  if (!doc || Number(doc.id) !== Number(id)) return;
+  const certificate = doc.gift_certificate_id;
+  if (certificate && (!doc.certificateRefundable || !stockCanRefundCertificate())) return;
+  const prompt = certificate
+    ? 'Отменить продажу и аннулировать сертификат? Подтвердите после возврата ' + stockMoney(doc.total_cost) +
+      ' клиенту. Деньги на карту автоматически не переводятся.'
+    : doc.kind === 'sale' ? 'Отменить продажу и её движения?' : 'Отменить документ и его движения?';
+  if (!confirm(prompt)) return;
   _stockDoc.busy = true;
   try {
-    await stockApi('/documents/' + Number(id) + '/cancel', { reason });
+    if (certificate) {
+      stockEl('stockCancelReason').readOnly = true;
+      doc.refundRequest ||= { reason, requestId: stockPaymentUuid() };
+      await api('POST', '/api/certificates/passes/' + Number(certificate) + '/refund', doc.refundRequest);
+    } else {
+      await stockApi('/documents/' + Number(id) + '/cancel', { reason });
+    }
+    _stockDoc.openDocument = null;
     stockEl('stockDocModal').close();
     await stockRefreshAfterWrite();
   } catch (e) {
+    if (certificate && _stockDoc.openDocument === doc) {
+      if (e.status >= 400 && e.status < 500 && ![408,429].includes(e.status)) doc.refundRequest = null;
+      stockEl('stockCancelReason').readOnly = !!doc.refundRequest;
+    }
     stockEl('stockDocError').textContent = e.message;
   } finally {
     _stockDoc.busy = false;
