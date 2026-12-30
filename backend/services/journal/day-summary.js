@@ -31,6 +31,11 @@ const SUMMARY_SQL = `WITH open_outbox AS (
             AND a.visit_at >= ($2::date::timestamp AT TIME ZONE 'Europe/Moscow')
             AND a.visit_at < (($2::date + 1)::timestamp AT TIME ZONE 'Europe/Moscow')),0) AS loyalty_amount,
     COALESCE(-SUM(amount) FILTER (WHERE pass_refund),0) AS pass_refunds,
+    (SELECT jsonb_object_agg(record_id, redeemed) FROM (
+       SELECT yclients_record_id AS record_id, -SUM(amount) AS redeemed FROM daily
+       WHERE yclients_record_id IS NOT NULL AND status='confirmed' AND method='bonus'
+         AND kind IN ('bonus_redemption','payment_reversal') GROUP BY yclients_record_id
+     ) by_record) AS redeemed_by_record,
     COUNT(*) FILTER (WHERE status IN ('queued','sending'))::int AS pending_count
   FROM daily
 ), record_rows AS (
@@ -64,27 +69,33 @@ function attendanceOf(record) {
   const value = record?.attendance;
   if (value === undefined || value === null || value === '') return 0;
   const attendance = Number(value);
-  return [0, 1, 2].includes(attendance) ? attendance : null;
+  return [-1, 0, 1, 2].includes(attendance) ? attendance : null;
 }
 
-function summarizeRecords(records, date) {
+function summarizeRecords(records, date, redeemedByRecord = {}) {
   const clients = new Set();
-  let bookedCents = 0, completedCents = 0;
+  let bookedCents = 0, completedCents = 0, missingLoyaltyCents = 0;
   for (const record of records || []) {
     const at = m.moscowParts(record?.datetime || record?.date);
     const attendance = attendanceOf(record);
     if (!at || at.date !== date || deleted(record) || attendance == null) continue;
     const key = clientKey(record);
     if (key) clients.add(key);
-    let recordCents = 0;
+    let recordCents = 0, loyaltyCents = 0;
     for (const service of Array.isArray(record.services) ? record.services : []) {
       // YClients `cost` is already the total for the service line.
-      recordCents += toCents(service?.cost);
+      const payable = toCents(service?.cost_to_pay ?? service?.cost);
+      recordCents += payable;
+      loyaltyCents += Math.max(0, toCents(service?.cost) - payable);
     }
     bookedCents += recordCents;
-    if (attendance === 1) completedCents += recordCents;
+    if (attendance === 1) {
+      completedCents += recordCents;
+      missingLoyaltyCents += Math.max(0, loyaltyCents - Math.max(0, toCents(redeemedByRecord[record.id])));
+    }
   }
   return {
+    missingLoyaltyCents,
     clientCount: clients.size,
     completedAmount: fromCents(completedCents),
     bookedAmount: fromCents(bookedCents),
@@ -99,9 +110,10 @@ async function load(salonId, date, scope) {
   const records = overlay.applyOverlay(Array.isArray(row.records) ? row.records : [], Array.isArray(row.outbox) ? row.outbox : []);
   if (scope) {
     const visible = records.filter(r => scope.staff(r.staff_id || r.staff?.id));
-    return { date: day, scoped: true, ...summarizeRecords(visible, day) };
+    const {clientCount, completedAmount, bookedAmount} = summarizeRecords(visible, day);
+    return { date: day, scoped: true, clientCount, completedAmount, bookedAmount };
   }
-  const recordSummary = summarizeRecords(records, day);
+  const recordSummary = summarizeRecords(records, day, row.redeemed_by_record || {});
   return {
     date: day,
     clientCount: recordSummary.clientCount,
@@ -111,7 +123,7 @@ async function load(salonId, date, scope) {
     otherAmount: money(row.other_amount),
     completedAmount: recordSummary.completedAmount,
     bookedAmount: recordSummary.bookedAmount,
-    loyaltyAmount: money(row.loyalty_amount),
+    loyaltyAmount: fromCents(toCents(row.loyalty_amount) + recordSummary.missingLoyaltyCents),
     abonementRefunds: money(row.pass_refunds),
     goodsAmount: money(row.goods_amount),
     pendingCount: Number(row.pending_count) || 0,

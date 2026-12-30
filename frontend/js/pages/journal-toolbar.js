@@ -187,7 +187,7 @@ function jrSummaryRender(data) {
   if (data.error) { popup.innerHTML = `<p class="jr-summary-error">${jrToolbarEscape(data.error)}</p><button type="button" class="btn btn-sec jr-summary-retry" data-summary-retry>Повторить</button>`; popup.querySelector('[data-summary-retry]').onclick = () => jrSummaryLoad(data.date); if (total) total.textContent = '—'; return; }
   const services = [
     ['Выполнено на сумму', data.completedAmount, 'Стоимость услуг в визитах со статусом «Клиент пришёл».'],
-    ['Записей на сумму', data.bookedAmount, 'Стоимость услуг в активных записях со статусами ожидания, прихода или подтверждения.'],
+    ['Записей на сумму', data.bookedAmount, 'Сумма к оплате по всем неудалённым записям дня, включая неявки.'],
   ];
   const rows = data.scoped ? services : [
     ['Поступили в кассу', data.total, 'Поступления за день с учётом товаров. Возвраты абонементов показаны отдельно.'],

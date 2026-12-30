@@ -27,9 +27,10 @@ test('record summary uses Moscow start date, unique raw client ids, line totals,
   ];
 
   expect(summary.summarizeRecords(records, '2030-04-01')).toEqual({
-    clientCount: 2,
+    clientCount: 3,
+    missingLoyaltyCents: 0,
     completedAmount: 10,
-    bookedAmount: 14.4,
+    bookedAmount: 114.4,
   });
   expect(summary.toCents(0.1) + summary.toCents(0.2)).toBe(30);
 });
