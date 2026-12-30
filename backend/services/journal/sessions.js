@@ -369,7 +369,9 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
   }
   // Payments in step order, each against the form state left by the previous.
   const queued = [...(ctx.queued || [])];
-  const state = () => ({ ...ctx, record: { ...ctx.record, attendance }, queued });
+  // The ledger already includes persisted payments, but not these draft steps.
+  let card = ctx.card;
+  const state = () => ({ ...ctx, card, record: { ...ctx.record, attendance }, queued });
   let arrived = false;
   for (const p of orderedPayments(session)) {
     const options = paymentsLocal.localOptions(state());
@@ -382,6 +384,9 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     if (p.method === 'account' && attendance === 0) {
       if (!p.confirmArrival) m.fail('Для оплаты записи в ожидании подтвердите действие «Оплатить и отметить приход».', 409, 'arrival_confirmation_required');
       attendance = 1; arrived = true;
+    }
+    if (p.method === 'loyalty_card' && card?.ledger != null) {
+      card = { ...card, ledger: (kop(card.ledger) - kop(p.amount)) / 100 };
     }
     queued.push({ kind: 'pay', method: p.method, methodId: p.methodId, amount: p.amount });
   }

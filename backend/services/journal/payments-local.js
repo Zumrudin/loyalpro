@@ -159,7 +159,7 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
     // С журналом (этап 3): card.ledger уже без всей очереди — лимит от него, «до оплаты» = он + очередь визита.
     const ledgerNow = card.ledger != null ? kop(card.ledger) : null;
     const balance = ledgerNow != null ? ledgerNow + bonusQueued : kop(card.balance);
-    const spendable = ledgerNow != null ? ledgerNow : balance;
+    const spendable = ledgerNow != null ? ledgerNow : balance - Math.max(0, bonusQueued);
     const already = paid.filter(p => p.method === 'loyalty_card').reduce((n, p) => n + kop(p.amount), 0)
       + qPays.filter(x => x.method === 'loyalty_card').reduce((n, x) => n + kop(x.amount), 0);
     const pct = Number(bonusPercent);

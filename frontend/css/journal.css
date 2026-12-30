@@ -1415,6 +1415,64 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
   #jrModal.jr-dialog-payment .jr-pay-abonements .btn{min-height:44px}
 }
 
+#jrModal.jr-dialog-payment:has(.jr-pay-header)>.jr-dialog-head{display:none}
+#jrModal.jr-dialog-payment .jr-payment-layout:has(.jr-pay-header){grid-template-columns:minmax(12rem,1fr) minmax(0,3fr)}
+#jrModal.jr-dialog-payment .jr-payment-content:has(.jr-pay-header){min-width:0}
+.jr-pay-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#jrModal.jr-dialog-payment .jr-pay-header h3{margin:0;font-size:1.55em}
+.jr-pay-tabs{display:flex;margin:14px 0 22px}
+.jr-pay-tab{
+  min-width:0;min-height:44px;padding:8px 12px;border:0;border-bottom:4px solid transparent;
+  background:transparent;color:var(--t3);font:inherit;text-align:center;cursor:pointer;
+}
+.jr-pay-tab.is-active{border-bottom-color:#ffcb00;color:var(--t1);font-weight:500}
+.jr-pay-tab:focus-visible,.jr-pay-quick-card:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+.jr-pay-actions{position:sticky;bottom:0;justify-content:flex-end;background:var(--card);padding:10px 0;margin-top:8px;z-index:1}
+#jrModal.jr-dialog-payment:has(.jr-pay-actions) #jrModalBody{scroll-padding-bottom:72px}
+.jr-payment-content .jr-payment-methods{gap:12px;margin:0 0 20px}
+.jr-payment-content .jr-payment-methods.jr-pay-quick{
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,max(11rem,calc((100% - 24px) / 3))),1fr));
+}
+.jr-payment-content .jr-pay-detailed{grid-template-columns:repeat(auto-fill,minmax(min(100%,max(12rem,calc((100% - 24px) / 3))),1fr))}
+.jr-pay-abonements li.is-found{border-color:#ffcb00;box-shadow:inset 3px 0 #ffcb00}
+.jr-pay-amount input[aria-invalid="true"]{border-color:var(--red,#c33)}
+.jr-pay-detailed-card .jr-pay-card-title{margin-bottom:8px}
+.jr-payment-content .jr-pay-method{padding:14px;min-width:0;color:var(--t1)}
+.jr-payment-content .jr-pay-quick-card{align-content:start;min-height:132px}
+.jr-pay-quick-card:not(:disabled):hover{background:var(--as);border-color:var(--a)}
+.jr-payment-content .jr-pay-detailed-card{display:flex;flex-direction:column;align-items:flex-start;min-height:190px;cursor:default}
+.jr-pay-card-heading{display:flex;align-items:center;gap:10px}
+.jr-pay-method-icon{display:grid;place-items:center;flex:0 0 34px;height:34px;border-radius:50%}
+.jr-pay-method-icon svg{width:17px;height:17px}
+.jr-pay-icon-card{background:#def4df;color:#168323}
+.jr-pay-icon-cash{background:#ebedfc;color:#304ee7}
+.jr-pay-icon-loyalty{background:#ffedbb;color:#8f5300}
+.jr-pay-card-title{display:block;font-size:1.15em;font-weight:500;line-height:1.3}
+.jr-pay-card-subtitle{display:block;font-size:.9em}
+.jr-pay-card-meta{display:block;font-size:.86em}
+.jr-pay-loyalty-heading{margin:0 0 12px;font-size:1.1em}
+.jr-pay-amount,.jr-pay-lookup label{display:grid;gap:5px;min-width:0;color:var(--t2);font-size:.9em}
+.jr-pay-amount{width:100%;margin-top:4px}
+.jr-pay-amount input,.jr-pay-lookup-input{box-sizing:border-box;width:100%;min-width:0;min-height:44px}
+.jr-pay-detailed-card .jr-pay-card-submit{margin-top:auto}
+.jr-pay-lookup{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;max-width:22rem;margin:20px 0 10px}
+.jr-pay-lookup-label{grid-column:1/-1}
+.jr-pay-lookup .jr-pay-lookup-button{
+  display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;
+  border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--t1);cursor:pointer;
+}
+.jr-pay-lookup-button svg{width:20px;height:20px}
+.jr-pay-lookup-button:disabled{opacity:.55;cursor:default}
+@media(max-width:700px){
+  #jrModal.jr-dialog-payment .jr-payment-layout:has(.jr-pay-header){grid-template-columns:minmax(0,1fr)}
+  .jr-pay-tab{flex:1;padding-inline:5px}
+  .jr-pay-header .btn,.jr-pay-detailed-card .jr-pay-card-submit{min-height:44px}
+}
+@media(max-width:480px){
+  .jr-payment-content .jr-payment-methods:is(.jr-pay-quick,.jr-pay-detailed){grid-template-columns:minmax(0,1fr)}
+  .jr-payment-content .jr-pay-quick-card,.jr-payment-content .jr-pay-detailed-card{min-height:0}
+}
+
 .jr-client-lookup {position:relative}
 .jr-lookup-popup {position:absolute;inset:calc(100% + 4px) 0 auto;z-index:5;max-height:min(35vh,280px);overflow:auto;overscroll-behavior:contain;padding:8px;background:var(--card,#fff);border:1px solid var(--bd,#ddd);border-radius:10px;box-shadow:0 6px 20px #0002}
 .jr-lookup-popup strong {display:block;padding:4px 7px;font-size:12px}

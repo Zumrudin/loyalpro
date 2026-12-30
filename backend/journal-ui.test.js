@@ -15,7 +15,7 @@ function harness(documentOverrides = {}) {
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, { value: '', textContent: '', innerHTML: '', hidden: false, disabled: false, open: false,
       get options() { return Array.from({ length: (this.innerHTML.match(/<option/g) || []).length }); }, selectedOptions: [],
-      before: jest.fn(), setCustomValidity(message) { this.validationMessage = message; }, addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
+      before: jest.fn(), setAttribute: jest.fn(), setCustomValidity(message) { this.validationMessage = message; }, addEventListener: jest.fn(), querySelectorAll: () => [], insertAdjacentHTML: jest.fn(), showModal() { this.open = true; }, close() { this.open = false; } });
     return nodes.get(id);
   };
   let uuid = 0;
@@ -671,8 +671,8 @@ test('create with «Карта» validates once, chooses methods locally and «�
  expect(h.context.jrApi.mock.calls[0][0]).toBe('sessions/validate');
  expect(h.context.jrApi.mock.calls[0][1].create).toMatchObject({time:'09:15',staffId:1});
  expect(h.get('jrModalBody').innerHTML).toContain('id="jrPayDone"');
- h.get('jrPayPartial').value='';h.context.jrPayMethod(2);  // bonuses 30
- h.get('jrPayPartial').value='';h.context.jrPayMethod(0);  // rest by card
+ h.context.jrPayMethod(2);  // bonuses 30
+ h.context.jrPayMethod(0);  // rest by card
  expect(h.context.jrApi).toHaveBeenCalledTimes(1);
  const html=h.get('jrModalBody').innerHTML;
  expect(html).toContain('будет передано');expect(html).toContain('Будет оплачено полностью');
@@ -686,14 +686,51 @@ test('create with «Карта» validates once, chooses methods locally and «�
  expect(body.sessionId).toBe(h.context.jrApi.mock.calls[0][1].sessionId);
  expect(h.get('jrModal').open).toBe(false);
 });
+test('one lookup finds an eligible pass locally and submits only an unmatched certificate code', async () => {
+ const h=harness(), options=passPaymentOptions();
+ options.abonements[0]={...passOption,number:'001234'};
+ options.certificateAccess={lookup:true};
+ h.run('journal.session=jrNewSession({recordId:8})');
+ h.context.jrPaymentShow(options);
+ const focus=jest.fn();
+ h.get('jrPayAbonements').querySelector=jest.fn(()=>({focus}));
+ h.context.jrApi=jest.fn().mockResolvedValue({certificates:[]});
+ expect(h.get('jrModalBody').innerHTML.match(/id="jrCertificateCode"/g)).toHaveLength(1);
+ h.get('jrCertificateCode').value=' 001234 ';
+ await h.context.jrLookupPaymentInstrument();
+ expect(focus).toHaveBeenCalled();expect(h.context.jrApi).not.toHaveBeenCalled();
+ expect(h.get('jrCertificateCode').value).toBe('');
+ h.get('jrCertificateCode').value='TEST1234';
+ await h.context.jrLookupPaymentInstrument();
+ expect(h.context.jrApi).toHaveBeenCalledWith('payments/8/certificates',{code:'TEST1234'});
+ expect(h.get('jrModalBody').innerHTML).toContain('Подходящих сертификатов нет');
+ expect(h.get('jrModalBody').innerHTML).not.toContain('TEST1234');
+});
+test('detailed bonus payment accepts an exact decimal limit and rejects invalid amounts',()=>{
+ const h=harness();h.run('journal.session=jrNewSession({recordId:8,payments:[]})');
+ const options=createOptions();options.methods[2].limit=29.99;
+ h.context.jrPaymentShow(options);h.get('jrPayTabDetailed').onclick();
+ const input=h.get('jrPayAmount2');
+ for(const value of ['', '0','-1','1e1','29.991','30','30,01']){
+  input.value=value;input.oninput();expect(h.get('jrPaySubmit2').disabled).toBe(true);
+  h.context.jrPayMethod(2);expect(h.run('journal.session.payments.length')).toBe(0);
+ }
+ input.value='29,99';input.oninput();expect(h.get('jrPaySubmit2').disabled).toBe(false);
+ h.context.jrPayMethod(2);
+ expect(h.run('journal.session.payments[0].amount')).toBe(29.99);
+ expect(h.run('journal.payment.data.methods[2].limit')).toBe(0);
+});
 test('local recompute reduces due and limits, bonus limit by its own spend, and a queued payment can be dropped',async()=>{
  const h=harness();h.run(`journal.session={sessionId:'s',create:{},payments:[],removePayments:[]};journal.modalRequest=1`);
  h.context.jrPaymentShow(createOptions());
- h.get('jrPayPartial').value='20';h.context.jrPayMethod(2);
+ h.get('jrPayTabDetailed').onclick();h.get('jrPayAmount2').value='20';h.context.jrPayMethod(2);
  expect(h.run('journal.payment.data.due')).toBe(80);
  expect(h.run('journal.payment.data.methods[2].limit')).toBe(10);
  expect(h.run('journal.payment.data.methods[0].limit')).toBe(80);
- h.get('jrPayPartial').value='';h.context.jrPayMethod(0);
+ expect(h.run('journal.payment.tab')).toBe('detailed');
+ h.get('jrPayAmount2').value='10.01';h.context.jrPayMethod(2);
+ expect(h.run('journal.session.payments.length')).toBe(1);
+ h.get('jrPayTabQuick').onclick();h.context.jrPayMethod(0);
  expect(h.run('journal.payment.data.methods.every(m=>!m.available)')).toBe(true);
  h.context.jrDropPayment(1);
  expect(h.run('journal.payment.data.due')).toBe(80);expect(h.run('journal.session.payments.length')).toBe(1);
@@ -725,7 +762,7 @@ test('waiting visit: account payment needs the arrival block, then is queued wit
  h.context.jrApi=paymentApi(data,null);h.context.loadJournal=jest.fn();
  await h.context.jrOpenPayment(8);
  expect(h.get('jrModalBody').innerHTML).toContain('Статус визита станет «Пришёл»');
- h.get('jrPayPartial').value='60';h.context.jrPayMethod(0);
+ h.get('jrPayTabDetailed').onclick();h.get('jrPayAmount0').value='60';h.context.jrPayMethod(0);
  expect(h.run('journal.session.payments.length')).toBe(0);
  expect(h.get('jrPayArrival').hidden).toBe(false);
  expect(h.get('jrPayArrival').innerHTML).toContain('Оплатить и отметить приход');
@@ -735,7 +772,7 @@ test('waiting visit: account payment needs the arrival block, then is queued wit
  const confirm=h.get('jrPayArrivalConfirm').onclick;confirm();confirm();
  expect(h.run('JSON.stringify(journal.session.payments)')).toBe(JSON.stringify([{method:'account',methodId:9,amount:60,confirmArrival:true}]));
  expect(h.run('journal.payment.data.methods[1].requiresArrivalConfirmation')).toBe(false);
- h.get('jrPayPartial').value='';h.context.jrPayMethod(1);
+ h.get('jrPayTabQuick').onclick();h.context.jrPayMethod(1);
  expect(h.run('journal.session.payments[1]')).toEqual({method:'account',methodId:5,amount:40});
  const calls=h.context.jrApi.mock.calls.length;
  await h.get('jrPayDone').onclick();
@@ -747,7 +784,7 @@ test('create session at attendance 0: arrival confirmation lands in the sent pay
  const options=createOptions();options.methods[0].requiresArrivalConfirmation=true;
  h.context.jrApi=jest.fn().mockResolvedValueOnce({ok:true,options}).mockResolvedValueOnce({outboxId:7,recordId:-5,status:'queued'});
  h.run(`journal.payAfterCreate='card'`);await h.get('jrForm').onsubmit({preventDefault(){}});
- h.get('jrPayPartial').value='';h.context.jrPayMethod(0);
+ h.context.jrPayMethod(0);
  expect(h.get('jrPayArrival').innerHTML).toContain('Оплатить и отметить приход');
  h.get('jrPayArrivalConfirm').onclick();
  await h.get('jrPayDone').onclick();
@@ -755,17 +792,17 @@ test('create session at attendance 0: arrival confirmation lands in the sent pay
 });
 test.each(['cancel','input','close'])('%s invalidates a previously displayed arrival approval',async action=>{
  const h=harness();h.context.jrApi=paymentApi(arrivalPaymentData(),null);
- await h.context.jrOpenPayment(8);h.context.jrPayMethod(0);
+ await h.context.jrOpenPayment(8);h.get('jrPayTabDetailed').onclick();h.get('jrPayAmount0').value='60';h.context.jrPayMethod(0);
  const confirm=h.get('jrPayArrivalConfirm').onclick;
  if(action==='cancel')h.get('jrPayArrivalCancel').onclick();
- if(action==='input'){h.get('jrPayPartial').value='50';h.get('jrPayPartial').oninput();}
+ if(action==='input'){h.get('jrPayAmount0').value='50';h.get('jrPayAmount0').oninput();}
  if(action==='close')h.context.jrClose();
  confirm();expect(h.run('journal.session?.payments?.length||0')).toBe(0);
 });
 test('arrival confirmation rechecks the amount before queueing',async()=>{
  const h=harness();h.context.jrApi=paymentApi(arrivalPaymentData(),null);
- await h.context.jrOpenPayment(8);h.context.jrPayMethod(0);
- h.get('jrPayPartial').value='50';h.get('jrPayArrivalConfirm').onclick();
+ await h.context.jrOpenPayment(8);h.get('jrPayTabDetailed').onclick();h.get('jrPayAmount0').value='60';h.context.jrPayMethod(0);
+ h.get('jrPayAmount0').value='50';h.get('jrPayArrivalConfirm').onclick();
  expect(h.run('journal.session.payments.length')).toBe(0);expect(h.get('jrModalError').textContent).toContain('Сумма изменилась');
 });
 test('choosing bonuses clears outstanding arrival approval and never consents to a status change',async()=>{
@@ -2500,7 +2537,7 @@ test('confirmed full payment renders a receipt and centered success instead of p
  expect(html).toContain('&lt;Card&gt;');
  expect(html).toContain('&lt;Service&gt;');
  expect(html).toContain('Бонусы');
- expect(html).not.toContain('jrPayPartial');
+ expect(html).not.toContain('jr-pay-tabs');
  expect(html).not.toContain('data-method-index');
  expect(html).not.toContain('data-remove-payment');
  expect(typeof h.get('jrPayClose').onclick).toBe('function');
@@ -2510,14 +2547,14 @@ test.each(['queued','sending','failed'])('zero due with %s payment keeps the pay
  const h = harness();
  h.run(`journal.session = jrNewSession({recordId:8}); journal.payment = {recordId:8,base:{due:0,summary:{paidConfirmed:100,paidQueued:100},paid:[{title:'Карта',amount:100}],payments:[{status:'${status}',amount:100,title:'Карта'}],methods:[]}}; jrRenderPayment();`);
  expect(h.get('jrModalBody').innerHTML).not.toContain('jr-payment-complete-layout');
- expect(h.get('jrModalBody').innerHTML).toContain('jrPayPartial');
+ expect(h.get('jrModalBody').innerHTML).toContain('jr-pay-tabs');
 });
 test('removing a confirmed payment reopens payment controls without making a request', () => {
  const h = harness();
  h.context.jrApi = jest.fn();
  h.run(`journal.session = jrNewSession({recordId:8}); journal.payment = {recordId:8,base:{due:0,summary:{paidConfirmed:100},paid:[{id:1,method:'account',methodId:2,title:'Карта',amount:100}],payments:[{status:'confirmed'}],methods:[{method:'account',id:2,limit:0}]}}; jrRenderPayment(); jrRemovePayment(0);`);
  expect(h.get('jrModalBody').innerHTML).not.toContain('jr-payment-complete-layout');
- expect(h.get('jrModalBody').innerHTML).toContain('jrPayPartial');
+ expect(h.get('jrModalBody').innerHTML).toContain('jr-pay-tabs');
  expect(h.run('journal.payment.data.due')).toBe(100);
  expect(h.context.jrApi).not.toHaveBeenCalled();
 });

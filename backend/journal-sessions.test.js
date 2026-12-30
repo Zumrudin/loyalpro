@@ -71,6 +71,7 @@ function setup(over = {}) {
 }
 beforeEach(() => { jest.clearAllMocks(); config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = true; setup(); });
 afterEach(() => {
+  delete config.BONUS_LEDGER_PRIMARY;
   expect(yc.__calls).toEqual([]);
   expect(pool.connect).not.toHaveBeenCalled();
 });
@@ -178,6 +179,14 @@ describe('validate', () => {
     expect(r.overlay.attendance).toBe(1);
     expect(r.options.due).toBe(0);
     expect(r.steps.map(x => x.params.method || x.kind)).toEqual(['create', 'loyalty_card', 'account']);
+  });
+  test.each([false, true])('split bonus payments share the card balance down to the kopeck (ledger %s)', async primary => {
+    config.BONUS_LEDGER_PRIMARY = primary;
+    Object.assign(state.card, { yclients_card_balance: primary ? 500 : 100, ledger_open: true, bonus_balance: 100 });
+    const split = amount => parse({ recordId: 42, payments: [pay('loyalty_card', 88, 60), pay('loyalty_card', 88, amount)] });
+    await expect(s.validate(3, split(40.01))).rejects.toMatchObject({ status: 409 });
+    const result = await s.validate(3, split(40));
+    expect(result.options.methods.find(m => m.method === 'loyalty_card').limit).toBe(0);
   });
   test('amount above due → 409', async () => {
     await expect(s.validate(3, parse({ recordId: 42, payments: [pay('account', 10, 3000.01, { confirmArrival: true })] })))
