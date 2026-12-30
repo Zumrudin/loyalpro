@@ -236,7 +236,8 @@ test('ntCascadeLine / ntModeLine', () => {
   assert.strictEqual(ctx.ntCascadeLine({ ...s, prefer_last_channel: false, default_channels: ['max', 'tdlib'] }), 'MAX → Telegram');
   // пустой каскад + «сначала последний» не должен давать бессмыслицу «…, затем не задан»
   assert.strictEqual(ctx.ntCascadeLine({ ...s, default_channels: [] }), 'не задан — отправок не будет');
-  assert.match(ctx.ntModeLine(s), /^Режим: ⚪ выключен · Каскад: /);
+  assert.match(ctx.ntModeLine(s), /^Режим: ⚪ выключен · Источник: YCLIENTS · Каскад: /);
+  assert.match(ctx.ntModeLine({ ...s, event_source: 'loyalpro' }), /Источник: LoyalPro/);
   assert.match(ctx.ntModeLine({ ...s, mode: 'shadow' }), /^Режим: 🟡 теневой/);
   assert.match(ctx.ntModeLine({ ...s, mode: 'live' }), /^Режим: 🟢 боевой/);
   // неизвестный режим читается как выключенный (fail-closed, как на бэкенде)
@@ -269,6 +270,7 @@ test('ntJobsQuery: пустые фильтры и нулевая страниц�
   assert.strictEqual(ctx.ntJobsQuery({ type: 'visit_review', status: 'sent', date: '2026-10-14', page: 2 }),
     '?type=visit_review&status=sent&date=2026-10-14&page=2');
   assert.strictEqual(ctx.ntJobsQuery({ status: 'shadow' }), '?status=shadow');
+  assert.strictEqual(ctx.ntJobsQuery({ source: 'loyalpro' }), '?source=loyalpro');
   assert.strictEqual(ctx.ntJobsQuery(null), '');
 });
 
@@ -279,6 +281,50 @@ test('сверка: разница «мы − Chatpush» и подпись со 
   assert.strictEqual(ctx.ntParityDeltaText(2), '+2');
   assert.strictEqual(ctx.ntParityDeltaText(0), '0');
   assert.strictEqual(ctx.ntParityDeltaText(-7), '-7');
+});
+
+test('смена источника: сверка, отмена подтверждения, конфликт и повторная сверка', async () => {
+  const controls = new Map();
+  let confirmed = false;
+  const page = loadPage({
+    confirm: () => confirmed,
+    document: {
+      getElementById(id) {
+        if (!controls.has(id)) controls.set(id, { disabled: false, value: '' });
+        return controls.get(id);
+      },
+    },
+  });
+  const el = (id) => page.document.getElementById(id);
+  const calls = [];
+  let current = { mode: 'off', event_source: 'yclients', source_version: 1 };
+  page.api = async (method, url, body) => {
+    calls.push({ method, url, body: body && plain(body) });
+    if (url.endsWith('source-preview')) return { ...current, future: 4, kept: 3, missing: 1, conflicts: 0, inflight: 0 };
+    if (url.endsWith('source-switch') && body.source_version !== current.source_version) {
+      throw Object.assign(new Error('Настройки изменились. Повторите сверку'), { status: 409 });
+    }
+    if (url.endsWith('source-switch')) current = { ...current, event_source: body.event_source, source_version: 3 };
+    if (url.endsWith('source-history')) return { items: [] };
+    return current;
+  };
+  el('ntsSource').value = 'loyalpro';
+  await page.ntPreviewSource();
+  assert.match(el('ntsSourceResult').textContent, /Будущих визитов: 4/);
+  assert.equal(el('ntsSwitchBtn').disabled, false);
+  await page.ntSwitchSource();
+  assert.equal(calls.length, 1);
+  confirmed = true;
+  current = { ...current, source_version: 2 };
+  await page.ntSwitchSource();
+  assert.deepEqual(calls[1].body, { event_source: 'loyalpro', source_version: 1 });
+  assert.match(el('ntsSourceResult').textContent, /Повторите сверку/);
+  assert.equal(el('ntsSwitchBtn').disabled, true);
+  await page.ntPreviewSource();
+  await page.ntSwitchSource();
+  assert.deepEqual(calls[4].body, { event_source: 'loyalpro', source_version: 2 });
+  assert.match(el('ntsActiveSource').textContent, /LoyalPro/);
+  assert.match(el('ntsSourceResult').textContent, /Источник изменён/);
 });
 
 test('ntRatingsLine: склонение и пустая сводка', () => {

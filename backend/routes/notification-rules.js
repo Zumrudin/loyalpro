@@ -58,6 +58,7 @@ const SETTINGS_ERRORS = {
   BAD_MODE: 'Режим: off, shadow или live',
   BAD_CHANNELS: 'Порядок каскада: список мессенджеров (массив)',
   BAD_PILOT_PHONES: 'Пилотные номера: список номеров (массив)',
+  SOURCE_SWITCH_REQUIRED: 'Для смены источника выполните сверку в настройках уведомлений',
 };
 
 // Шаблоны LIKE для служебных исходящих Chatpush по типу уведомления. Сверены с реальными текстами
@@ -248,22 +249,59 @@ function ruleParams(v) {
 // Колонки журнала job'ов — общие для /jobs и /:id/jobs.
 const JOB_COLS = `j.id, j.rule_id, j.rule_title, j.trigger_type, j.yclients_record_id, j.visit_datetime, j.phone, j.status,
   j.attempts, j.error, j.rendered_text, j.attachment_url, j.routing, j.cascade_log, j.channel_used, j.delivery_id,
-  j.scheduled_at, j.sent_at, j.created_at, j.confirmed_at, j.decision_reason, c.name AS client_name`;
+  j.scheduled_at, j.sent_at, j.created_at, j.confirmed_at, j.decision_reason, j.event_source, c.name AS client_name`;
 
 // ════════════ статические пути — СТРОГО до :id-маршрутов ════════════
 
 // ── настройки салона ──
 router.get('/settings', guard, async (req, res) => {
-  try { res.json(await settingsSvc.getSettings(req.user.salonId)); }
+  try { res.json(await settingsSvc.getSettings(req.user.salonId, { fresh: true })); }
   catch (e) { fail(res, 'settings get', e); }
 });
 router.put('/settings', guard, async (req, res) => {
   try { res.json(await settingsSvc.updateSettings(req.user.salonId, req.body || {})); }
   catch (e) {
     if (e && Object.prototype.hasOwnProperty.call(SETTINGS_ERRORS, e.code)) return res.status(400).json({ error: SETTINGS_ERRORS[e.code] });
+    if (e?.status === 409) return sourceFailure(res, 'settings put', e);
     fail(res, 'settings put', e);
   }
 });
+
+router.post('/settings/source-preview', guard, async (req, res) => {
+  const { event_source: source } = req.body || {};
+  if (!settingsSvc.EVENT_SOURCES.includes(source)) return res.status(400).json({ error: 'Укажите источник уведомлений' });
+  try {
+    res.json(await require('../services/notifications/source-switch').preview(req.user.salonId, source));
+  } catch (e) { sourceFailure(res, 'source preview', e); }
+});
+
+router.post('/settings/source-switch', guard, async (req, res) => {
+  const { event_source: source, source_version: version } = req.body || {};
+  if (!settingsSvc.EVENT_SOURCES.includes(source) || !Number.isSafeInteger(version) || version < 1) {
+    return res.status(400).json({ error: 'Укажите источник и версию сверки' });
+  }
+  try {
+    const result = await require('../services/notifications/source-switch').switchSource(req.user.salonId, source, version, req.user.userId);
+    settingsSvc.invalidate(req.user.salonId);
+    res.json(result);
+  } catch (e) { sourceFailure(res, 'source switch', e); }
+});
+
+router.get('/settings/source-history', guard, async (req, res) => {
+  try {
+    const items = await require('../services/notifications/source-switch').history(req.user.salonId);
+    res.json({ items });
+  } catch (e) { sourceFailure(res, 'source history', e); }
+});
+
+function sourceFailure(res, operation, e) {
+  if (e?.status === 409) {
+    return res.status(409).json({ error: 'Переключение недоступно. Проверьте текущий источник и повторите сверку' });
+  }
+  if (e?.status === 400) return res.status(400).json({ error: 'Некорректные данные для смены источника' });
+  log.error(`${operation}: ошибка операции`);
+  return res.status(500).json({ error: INTERNAL_ERROR });
+}
 
 // ── журнал job'ов: ?type=&status=&date=YYYY-MM-DD&page= ──
 router.get('/jobs', guard, async (req, res) => {
@@ -271,6 +309,7 @@ router.get('/jobs', guard, async (req, res) => {
     const type = TRIGGER_TYPES.includes(req.query.type) ? req.query.type : null;
     const status = JOB_STATUSES.includes(req.query.status) ? req.query.status : null;
     const date = calendarDate(req.query.date);
+    const source = settingsSvc.EVENT_SOURCES.includes(req.query.source) ? req.query.source : null;
     const page = Math.min(Math.max(0, parseInt(req.query.page || '0', 10) || 0), 10000);
     const items = await db.any(
       `SELECT ${JOB_COLS}
@@ -279,9 +318,10 @@ router.get('/jobs', guard, async (req, res) => {
           AND ($2::text IS NULL OR j.trigger_type = $2)
           AND ($3::text IS NULL OR j.status = $3)
           AND ($4::date IS NULL OR (j.scheduled_at AT TIME ZONE 'Europe/Moscow')::date = $4::date)
+          AND ($6::text IS NULL OR j.event_source = $6)
         ORDER BY CASE WHEN j.status = 'pending' THEN j.scheduled_at END ASC, j.id DESC
         LIMIT 100 OFFSET $5`,
-      [req.user.salonId, type, status, date, page * 100]);
+      [req.user.salonId, type, status, date, page * 100, source]);
     res.json({ items, page });
   } catch (e) { fail(res, 'jobs', e); }
 });

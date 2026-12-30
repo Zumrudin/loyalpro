@@ -37,8 +37,12 @@ jest.mock('./middleware/auth', () => ({
   requireRole: jest.requireActual('./middleware/auth').requireRole,
 }));
 
-const mockSettings = { getSettings: jest.fn(), updateSettings: jest.fn() };
+const mockSettings = { getSettings: jest.fn(), updateSettings: jest.fn(), invalidate: jest.fn() };
+const mockSourceSwitch = { preview: jest.fn(), switchSource: jest.fn(), history: jest.fn() };
+jest.mock('./services/notifications/source-switch', () => mockSourceSwitch, { virtual: true });
 jest.mock('./services/notifications/settings', () => ({
+  EVENT_SOURCES: jest.requireActual('./services/notifications/settings').EVENT_SOURCES,
+  invalidate: (...a) => mockSettings.invalidate(...a),
   getSettings: (...a) => mockSettings.getSettings(...a),
   updateSettings: (...a) => mockSettings.updateSettings(...a),
   // чистая сверка пилотного номера — боевая, копия правила в моке разъехалась бы с settings.js
@@ -208,7 +212,8 @@ test('порядок: статические пути объявлены РАН�
   const statics = layers.map((l, i) => ({ l, i })).filter(({ l }) => !isParam(l) && firstSeg(l.route.path) !== '');
   expect(params.length).toBeGreaterThan(0);
 
-  const expected = ['/settings', '/jobs', '/jobs/:id/cancel', '/ratings', '/parity', '/dictionaries'];
+  const expected = ['/settings', '/settings/source-preview', '/settings/source-switch', '/settings/source-history',
+    '/jobs', '/jobs/:id/cancel', '/ratings', '/parity', '/dictionaries'];
   for (const p of expected) expect(statics.some(({ l }) => l.route.path === p)).toBe(true);
 
   for (const s of statics) {
@@ -271,7 +276,8 @@ afterAll((done) => { server.close(done); });
 
 beforeEach(() => {
   mockUser = { salonId: 1, userId: 42, role: 'owner' };
-  for (const f of [mockDb.any, mockDb.one, mockDb.oneOrNone, mockDb.query, mockClient.query, mockYcGet, mockSettings.getSettings, mockSettings.updateSettings]) f.mockReset();
+  for (const f of [mockDb.any, mockDb.one, mockDb.oneOrNone, mockDb.query, mockClient.query, mockYcGet,
+    ...Object.values(mockSettings), ...Object.values(mockSourceSwitch)]) f.mockReset();
   mockWithTx.mockClear();                                    // реализация (fn(mockClient)) остаётся
   for (const f of Object.values(mockLog)) f.mockClear();
 });
@@ -324,7 +330,41 @@ describe('настройки салона', () => {
     mockSettings.getSettings.mockResolvedValue({ mode: 'off' });
     const r = await call('GET', '/settings');
     expect(r).toEqual({ status: 200, body: { mode: 'off' } });
-    expect(mockSettings.getSettings).toHaveBeenCalledWith(1);
+    expect(mockSettings.getSettings).toHaveBeenCalledWith(1, { fresh: true });
+  });
+
+  test.each(['owner', 'admin'])('%s: сверка и переключение используют салон и сотрудника из сессии', async (role) => {
+    mockUser = { salonId: 2, userId: 7, role };
+    const preview = { event_source: 'yclients', source_version: 1, future: 2 };
+    const switched = { event_source: 'loyalpro', source_version: 2, future: 2 };
+    const changes = [{ event_source: 'loyalpro', previous_source: 'yclients', user_id: 7, created_at: '2026-12-30T12:00:00Z' }];
+    mockSourceSwitch.preview.mockResolvedValueOnce(preview);
+    mockSourceSwitch.switchSource.mockResolvedValueOnce(switched);
+    mockSourceSwitch.history.mockResolvedValueOnce(changes);
+    const patch = { event_source: 'loyalpro', source_version: 1, salon_id: 1, user_id: 45 };
+    expect(await call('POST', '/settings/source-preview', patch)).toEqual({ status: 200, body: preview });
+    expect(mockSourceSwitch.preview).toHaveBeenLastCalledWith(2, 'loyalpro');
+    expect(await call('POST', '/settings/source-switch', patch)).toEqual({ status: 200, body: switched });
+    expect(mockSourceSwitch.switchSource).toHaveBeenLastCalledWith(2, 'loyalpro', 1, 7);
+    expect(mockSettings.invalidate).toHaveBeenCalledWith(2);
+    expect(await call('GET', '/settings/source-history')).toEqual({ status: 200, body: { items: changes } });
+    expect(mockSourceSwitch.history).toHaveBeenLastCalledWith(2);
+  });
+
+  test('проверяет роль, источник, версию и конфликт сверки', async () => {
+    const patch = { event_source: 'loyalpro', source_version: 1 };
+    mockUser = { salonId: 1, userId: 7, role: 'specialist' };
+    for (const [method, path] of [['POST', 'source-preview'], ['POST', 'source-switch'], ['GET', 'source-history']]) {
+      expect((await call(method, '/settings/' + path, method === 'POST' ? patch : undefined)).status).toBe(403);
+    }
+    mockUser.role = 'owner';
+    expect((await call('POST', '/settings/source-preview', { event_source: 'else' })).status).toBe(400);
+    expect((await call('POST', '/settings/source-switch', { ...patch, source_version: '1' })).status).toBe(400);
+    mockSourceSwitch.switchSource.mockRejectedValueOnce(Object.assign(new Error('private detail'), { status: 409 }));
+    const result = await call('POST', '/settings/source-switch', patch);
+    expect(result.status).toBe(409);
+    expect(result.body.error).not.toContain('private detail');
+    expect(mockSettings.invalidate).not.toHaveBeenCalled();
   });
 
   test('PUT /settings доходит до сервиса настроек, а не до PUT /:id', async () => {
@@ -656,14 +696,15 @@ describe('справочники', () => {
 describe('журнал job\'ов', () => {
   test('GET /jobs: фильтры валидируются, мусор игнорируется, запрос скоупится салоном', async () => {
     mockDb.any.mockResolvedValue([{ id: 1 }]);
-    const r = await call('GET', '/jobs?type=visit_review&status=shadow&date=2026-10-14&page=2');
+    const r = await call('GET', '/jobs?type=visit_review&status=shadow&date=2026-10-14&page=2&source=loyalpro');
     expect(r.body).toEqual({ items: [{ id: 1 }], page: 2 });
     const [sql, params] = mockDb.any.mock.calls[0];
-    expect(params).toEqual([1, 'visit_review', 'shadow', '2026-10-14', 200]);
+    expect(params).toEqual([1, 'visit_review', 'shadow', '2026-10-14', 200, 'loyalpro']);
     expect(sql).toMatch(/j\.salon_id = \$1/);
+    expect(sql).toMatch(/j\.event_source = \$6/);
 
     await call('GET', '/jobs?type=birthday&status=zzz&date=14.10.2026&page=-5');
-    expect(mockDb.any.mock.calls[1][1]).toEqual([1, null, null, null, 0]);
+    expect(mockDb.any.mock.calls[1][1]).toEqual([1, null, null, null, 0, null]);
   });
 
   // Регэксп YYYY-MM-DD пропускает '2026-02-31', а `$4::date` в PG на нём падает → раньше был 500.

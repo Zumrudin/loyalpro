@@ -137,9 +137,9 @@ async function liveDialogReason(salonId, msg, job, cfg, phoneKey, { withHistory 
 // visit_ratings легла бы «оценка записи 0».
 async function lastJob(salonId, phoneKey, type, hours) {
   return db.oneOrNone(
-    `SELECT id, yclients_record_id, client_id, visit_datetime, meta, rendered_text, sent_at FROM notification_jobs
+    `SELECT id, yclients_record_id, client_id, phone, visit_datetime, meta, rendered_text, sent_at FROM notification_jobs
       WHERE salon_id = $1 AND phone = $2 AND trigger_type = $3 AND status = 'sent'
-        AND yclients_record_id > 0
+        AND yclients_record_id <> 0
         AND sent_at > NOW() - make_interval(hours => $4)
       ORDER BY sent_at DESC LIMIT 1`,
     [salonId, phoneKey, type, hours]);
@@ -227,6 +227,7 @@ async function staleReminder(salonId, job) {
 
 async function handleConfirmation(salonId, msg, cfg, phoneKey, last) {
   const job = await lastJob(salonId, phoneKey, 'visit_reminder', CONFIRM_WINDOW_H);
+  if (job && cfg.source_version && await require('./label-opt-out').isBlocked(salonId,job.yclients_record_id)) return NOT_HANDLED;
   if (!job || !(job.meta && job.meta.askConfirmation)) return NOT_HANDLED;
   if (!isOurLetter(last, job)) {
     log.info(`record ${job.yclients_record_id}: последнее исходящее — не наше письмо (job #${job.id}) — ход Миле`);
@@ -248,7 +249,9 @@ async function handleConfirmation(salonId, msg, cfg, phoneKey, last) {
   }
   let res;
   try {
-    res = await confirmBookingRecord(salonId, Number(job.yclients_record_id), { expectedPhone: phoneKey });
+    res = cfg.event_source === 'loyalpro'
+      ? await require('./local-confirm').confirm(salonId,job)
+      : Number(job.yclients_record_id) > 0 && await confirmBookingRecord(salonId, Number(job.yclients_record_id), { expectedPhone: phoneKey });
   } catch (e) {
     res = { ok: false, error: String((e && e.message) || e) };
   }
@@ -264,6 +267,7 @@ async function handleConfirmation(salonId, msg, cfg, phoneKey, last) {
 
 async function handleRating(salonId, msg, rating, cfg, phoneKey, last) {
   const job = await lastJob(salonId, phoneKey, 'visit_review', RATING_WINDOW_H);
+  if (job && cfg.source_version && await require('./label-opt-out').isBlocked(salonId,job.yclients_record_id)) return NOT_HANDLED;
   if (!job) return NOT_HANDLED;
   if (!isOurLetter(last, job)) {
     log.info(`record ${job.yclients_record_id}: последнее исходящее — не наше письмо (job #${job.id}) — ход Миле`);
@@ -318,7 +322,7 @@ async function handleIncoming(salonId, msg) {
     const confirming = isPureConfirmation(text);
     const rating = confirming ? null : parseRating(text);
     if (!confirming && rating == null) return NOT_HANDLED;
-    const cfg = await settingsSvc.getSettings(salonId);
+    const cfg = await settingsSvc.getSettings(salonId, { fresh:true });
     // live — все; shadow — только пилотные номера (им письма реально уходят, см. worker.js); off — никто.
     const live = !!cfg && (cfg.mode === 'live' || (cfg.mode === 'shadow' && settingsSvc.isPilotPhone(cfg, phoneKey)));
     if (!live) return NOT_HANDLED;

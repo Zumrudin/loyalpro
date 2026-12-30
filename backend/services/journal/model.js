@@ -1,4 +1,5 @@
 'use strict';
+const { LOCAL_LABEL_ID, LABEL_TITLE, isLocalNotificationLabelId } = require('./notification-label');
 const { buildClientFio } = require('../../utils/client-name');
 const crypto = require('crypto');
 const pricing = require('./pricing');
@@ -72,12 +73,14 @@ function normColor(v) {
 // overlay (we send ids in PUT). A plain id has no title: the UI resolves it
 // from the salon's label list (GET /day → labels).
 function normalizeLabels(list) {
-  return (Array.isArray(list) ? list : []).map(l => (l && typeof l === 'object')
+  return (Array.isArray(list) ? list : []).map(l => isLocalNotificationLabelId(l?.id ?? l)
+    ? { id: LOCAL_LABEL_ID, title: LABEL_TITLE, color: '' }
+    : (l && typeof l === 'object')
     ? { id: Number(l.id), title: String(l.title || ''), color: normColor(l.color) || '' }
     : (typeof l === 'number' || (typeof l === 'string' && /^\d+$/.test(l.trim())))
       ? { id: Number(l), title: '', color: '' } : null)
     .filter(Boolean)
-    .filter(l => Number.isSafeInteger(l.id) && l.id > 0);
+    .filter(l => l.id === LOCAL_LABEL_ID || (Number.isSafeInteger(l.id) && l.id > 0));
 }
 function parseResourceInstanceIds(ids) {
   if (!Array.isArray(ids) || ids.length > 100 || ids.some(id => !Number.isSafeInteger(id) || id < 1)) fail('Некорректный список аппаратов.');
@@ -230,7 +233,7 @@ function recordExtras(r) {
   const out = {};
   // YClients keeps the colour without «#»; guard against a mirrored «#rrggbb».
   if (typeof r.custom_color === 'string' && r.custom_color) out.custom_color = r.custom_color.replace(/^#/, '');
-  if (Array.isArray(r.record_labels)) out.record_labels = normalizeLabels(r.record_labels).map(l => l.id);
+  if (Array.isArray(r.record_labels)) out.record_labels = normalizeLabels(r.record_labels).map(l => l.id).filter(id => id > 0);
   if (nonNegSeconds(r.technical_break_duration) > 0) out.technical_break_duration = nonNegSeconds(r.technical_break_duration);
   return out;
 }

@@ -1394,12 +1394,12 @@ describe('startNotificationWorker', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
-  test('тик раз в 10 с; повторный запуск игнорируется', () => {
+  test('тик раз в 10 с; повторный запуск игнорируется', async () => {
     const { w, dbm } = fresh();
     w.startNotificationWorker();
     w.startNotificationWorker();
     expect(leases(dbm)).toBe(0);
-    jest.advanceTimersByTime(10000);
+    await jest.advanceTimersByTimeAsync(10000);
     expect(leases(dbm)).toBe(1);
   });
 
@@ -1475,5 +1475,26 @@ describe('service prohibition before delivery', () => {
     expect(transport.sendFile).not.toHaveBeenCalled();
     expect(db.oneOrNone.mock.calls.find(([sql]) => /FROM notification_record_state/.test(sql))[1]).toEqual([42, 100]);
     expect(db.query.mock.calls.some(([, p]) => p?.includes('услуга «Запрет на отправку»'))).toBe(true);
+  });
+});
+
+describe('смена источника и запрет по метке',()=>{
+  const cfg = {event_source:'loyalpro',source_version:2};
+  test('старая аренда не отправляется после переключения',async()=>{
+    setup({jobs:[job({source_version:1,event_source:'yclients'})],cfgOver:cfg});
+    await worker.processTick();
+    expect(transport.sendMessage).not.toHaveBeenCalled();
+  });
+  test('метка, добавленная после захвата, запрещает фактическую отправку',async()=>{
+    setup({jobs:[job(cfg)],cfgOver:cfg});
+    let reads = 0;
+    db.query.mockImplementation(async sql=>{
+      if (sql.includes('WITH parent AS') && ++reads===2) return {rows:[{record_labels:[-1]}]};
+      return {rowCount:1,rows:[]};
+    });
+    await worker.processTick();
+    expect(reads).toBe(2);
+    expect(transport.sendMessage).not.toHaveBeenCalled();
+    expect(db.query.mock.calls.some(([,p])=>p?.[1]==='cancelled')).toBe(true);
   });
 });

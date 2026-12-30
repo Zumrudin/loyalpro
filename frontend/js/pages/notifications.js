@@ -93,7 +93,7 @@ const NT_VARS = [
   ['{first_name}', 'имя клиента (если опознано; иначе пусто)'], ['{name}', 'имя из карточки клиента'],
   ['{date}', 'дата визита ДД.ММ.ГГГГ'], ['{time}', 'время начала'], ['{end_time}', 'время окончания'],
   ['{services}', 'услуги записи'], ['{staff}', 'мастер'], ['{salon}', 'название клиники'],
-  ['{record_link}', 'ссылка на запись в YClients'],
+  ['{record_link}', 'ссылка на запись, если доступна'],
 ];
 
 const NT_JOBS_PAGE = 100;               // размер страницы журнала — LIMIT 100 у GET /jobs
@@ -195,9 +195,14 @@ function ntCascadeLine(s) {
 
 function ntModeInfo(mode) { return NT_MODES[mode] || NT_MODES.off; }
 
+function ntSourceLabel(source) {
+  if (source === 'loyalpro') return 'LoyalPro';
+  return source === 'yclients' ? 'YCLIENTS' : '—';
+}
+
 function ntModeLine(s) {
   const m = ntModeInfo(s && s.mode);
-  return `Режим: ${m.icon} ${m.line} · Каскад: ${ntCascadeLine(s)}`;
+  return `Режим: ${m.icon} ${m.line} · Источник: ${ntSourceLabel(s?.event_source || 'yclients')} · Каскад: ${ntCascadeLine(s)}`;
 }
 
 function ntStatus(st) { return NT_ST[st] || { lbl: st || '—', color: '#9ca3af' }; }
@@ -242,6 +247,7 @@ function ntJobsQuery(f) {
   if (f && f.type) q.set('type', f.type);
   if (f && f.status) q.set('status', f.status);
   if (f && f.date) q.set('date', f.date);
+  if (f && f.source) q.set('source', f.source);
   if (f && f.page > 0) q.set('page', String(f.page));
   const s = q.toString();
   return s ? `?${s}` : '';
@@ -396,6 +402,9 @@ let _ntDicts = null;                  // { staff, categories, services } — с�
 let _ntDictsP = null;
 let _ntEditId = null;
 let _ntCascade = [];                  // порядок каскада в открытой модалке настроек
+let _ntSourcePreview = null;
+let _ntSourceSeq = 0;
+let _ntSourceSwitching = false;
 let _ntLoaded = false;
 let _ntJobsPage = 0;
 let _ntTestRuleId = null;
@@ -600,7 +609,7 @@ function ntRenderTypeFields(r) {
     html += `<div class="fg"><label class="fl">За сколько часов до визита</label>
         <input type="number" id="ntHours" min="1" max="72" step="1" value="${esc(String(ntHoursOr24(r.hours_before)))}"></div>
       <label class="nt-check"><input type="checkbox" id="ntAsk" ${r.ask_confirmation!==false?'checked':''} ${UIEvents.attrs("change","notifications-7",[])}>
-        <span>Просить подтверждение: ответ «Подтверждаю» или «+» ставит статус «Подтвердил» в YClients</span></label>`;
+        <span>Просить подтверждение: ответ «Подтверждаю» или «+» ставит статус «Подтвердил» в выбранной системе</span></label>`;
   }
   if (t === 'visit_review' || t === 'visit_after') {
     html += `<div class="fg"><label class="fl">Через сколько минут после окончания визита</label>
@@ -769,16 +778,15 @@ async function ntRunTest() {
 // ═══ 8. Настройки салона ═══════════════════════════════════════════════════
 
 async function ntOpenSettings() {
-  if (!_ntSettings) {
-    try { _ntSettings = await api('GET', '/api/notification-rules/settings'); }
-    catch (e) { notify('Не удалось загрузить настройки: ' + e.message, 'err'); return; }
-  }
+  try { _ntSettings = await api('GET', '/api/notification-rules/settings'); }
+  catch (e) { notify('Не удалось загрузить настройки: ' + e.message, 'err'); return; }
   const s = _ntSettings;
   const set = (id, v) => { document.getElementById(id).value = v == null ? '' : v; };
   _ntCascade = [...(s.default_channels || [])];
   ntRenderCascade();
   document.getElementById('ntsPreferLast').checked = s.prefer_last_channel !== false;
   set('ntsMode', s.mode);
+  set('ntsSource', s.event_source || 'yclients');
   set('ntsPilotPhones', ntPilotPhonesText(s.pilot_phones));
   set('ntsQuietFrom', s.quiet_from);
   set('ntsQuietTo', s.quiet_to);
@@ -789,10 +797,108 @@ async function ntOpenSettings() {
   document.getElementById('ntsEscalate').checked = !!s.rating_escalate_low;
   document.getElementById('ntsSaveBtn').disabled = false;
   ntRenderModeHint();
+  ntResetSourcePreview();
   ntShowOv('ntSettingsOv');
+  ntLoadSourceHistory();
 }
 
-function ntCloseSettings() { document.getElementById('ntSettingsOv').classList.remove('open'); }
+function ntCloseSettings() {
+  if (_ntSourceSwitching) return;
+  document.getElementById('ntSettingsOv').classList.remove('open');
+  ntResetSourcePreview();
+}
+
+function ntResetSourcePreview(message = '') {
+  _ntSourceSeq++;
+  _ntSourcePreview = null;
+  document.getElementById('ntsActiveSource').textContent =
+    'Действующий источник: ' + ntSourceLabel(_ntSettings?.event_source || 'yclients');
+  document.getElementById('ntsSourceResult').textContent = message;
+  document.getElementById('ntsPreviewBtn').disabled = false;
+  document.getElementById('ntsSwitchBtn').disabled = true;
+}
+
+function ntSourceCounts(result) {
+  return [
+    ['Будущих визитов', result.future],
+    ['Заданий к сохранению', result.kept],
+    ['Недостающих заданий', result.missing],
+    ['Устаревших заданий', result.obsolete],
+    ['Расхождений', result.conflicts],
+    ['Незавершённых отправок', result.inflight],
+  ].map(([label, count]) => `${label}: ${Number(count) || 0}`).join(' · ');
+}
+
+async function ntPreviewSource() {
+  ntResetSourcePreview('Выполняется сверка…');
+  const seq = _ntSourceSeq;
+  const source = document.getElementById('ntsSource').value;
+  const previewBtn = document.getElementById('ntsPreviewBtn');
+  const result = document.getElementById('ntsSourceResult');
+  previewBtn.disabled = true;
+  try {
+    const report = await api('POST', '/api/notification-rules/settings/source-preview', { event_source: source });
+    if (seq !== _ntSourceSeq) return;
+    _ntSettings = { ..._ntSettings, event_source: report.event_source, source_version: report.source_version };
+    document.getElementById('ntsActiveSource').textContent = 'Действующий источник: ' + ntSourceLabel(report.event_source);
+    ntRenderMode();
+    result.textContent = ntSourceCounts(report);
+    if (report.conflicts > 0 || report.inflight > 0) {
+      result.textContent += '. Смена доступна после устранения расхождений и завершения отправок.';
+    } else if (source !== report.event_source) {
+      _ntSourcePreview = { event_source: source, source_version: report.source_version };
+      document.getElementById('ntsSwitchBtn').disabled = false;
+    }
+  } catch (e) {
+    if (seq === _ntSourceSeq) result.textContent = e.message || 'Не удалось выполнить сверку';
+  } finally {
+    if (seq === _ntSourceSeq) previewBtn.disabled = false;
+  }
+}
+
+async function ntSwitchSource() {
+  if (!_ntSourcePreview || _ntSourceSwitching || document.getElementById('ntsSaveBtn').disabled) return;
+  const body = _ntSourcePreview;
+  if (!confirm(`Сменить источник уведомлений на ${ntSourceLabel(body.event_source)}?`)) return;
+  _ntSourceSwitching = true;
+  ntResetSourcePreview('Выполняется смена источника…');
+  const controls = ['ntsSource', 'ntsPreviewBtn', 'ntsSaveBtn'].map((id) => document.getElementById(id));
+  controls.forEach((el) => { el.disabled = true; });
+  let message;
+  try {
+    const report = await api('POST', '/api/notification-rules/settings/source-switch', body);
+    _ntSettings = { ..._ntSettings, event_source: report.event_source, source_version: report.source_version };
+    ntRenderMode();
+    ntLoadSourceHistory();
+    message = 'Источник изменён. ' + ntSourceCounts(report);
+  } catch (e) {
+    message = e.message || 'Не удалось сменить источник';
+    if (e.status === 409) {
+      const current = await api('GET', '/api/notification-rules/settings').catch(() => null);
+      if (current) {
+        _ntSettings = current;
+        ntRenderMode();
+      }
+    }
+  } finally {
+    _ntSourceSwitching = false;
+    controls.forEach((el) => { el.disabled = false; });
+    ntResetSourcePreview(message);
+  }
+}
+
+async function ntLoadSourceHistory() {
+  const list = document.getElementById('ntsSourceHistory');
+  list.innerHTML = '<li>Загрузка…</li>';
+  try {
+    const { items } = await api('GET', '/api/notification-rules/settings/source-history');
+    list.innerHTML = items.length ? items.map((item) => `<li>${esc(ntFmt(item.created_at))} ·
+      ${ntSourceLabel(item.previous_source)} → ${ntSourceLabel(item.event_source)} · сотрудник № ${Number(item.user_id) || '—'}</li>`).join('')
+      : '<li>Источник ещё не менялся</li>';
+  } catch (e) {
+    list.innerHTML = '<li>Не удалось загрузить историю</li>';
+  }
+}
 
 function ntRenderModeHint() {
   const mode = document.getElementById('ntsMode').value;
@@ -827,6 +933,7 @@ function ntMoveCh(i, d) {
 
 async function ntSaveSettings() {
   const v = (id) => document.getElementById(id).value;
+  if (v('ntsSource') !== _ntSettings.event_source && !confirm('Выбранный источник не применён. Сохранить только остальные настройки?')) return;
   const body = ntBuildSettingsBody({
     mode: v('ntsMode'), preferLast: document.getElementById('ntsPreferLast').checked,
     quietFrom: v('ntsQuietFrom'), quietTo: v('ntsQuietTo'),
@@ -864,7 +971,7 @@ function ntFillJobTypes() {
 function ntJobsFilterChanged() { _ntJobsPage = 0; ntLoadJobs(); }
 
 function ntJobsReset() {
-  for (const id of ['ntJobType', 'ntJobStatus', 'ntJobDate']) document.getElementById(id).value = '';
+  for (const id of ['ntJobType', 'ntJobStatus', 'ntJobDate', 'ntJobSource']) document.getElementById(id).value = '';
   ntJobsFilterChanged();
 }
 
@@ -882,7 +989,7 @@ async function ntLoadJobs() {
   try {
     const d = await api('GET', '/api/notification-rules/jobs' + ntJobsQuery({
       type: document.getElementById('ntJobType').value, status: document.getElementById('ntJobStatus').value,
-      date: document.getElementById('ntJobDate').value, page: _ntJobsPage,
+      date: document.getElementById('ntJobDate').value, source: document.getElementById('ntJobSource').value, page: _ntJobsPage,
     }));
     if (seq !== _ntJobsSeq) return;
     const items = (d && d.items) || [];
@@ -918,6 +1025,7 @@ function ntJobRow(j) {
     <td data-label="Когда"><span>${esc(ntFmt(when.ts))}${when.plan ? ' <span class="nt-plan">(план)</span>' : ''}</span></td>
     <td class="mtbl-title"><b>${esc(who)}</b>${j.client_name && j.phone ? `<div class="care-meta" style="margin-top:2px">${esc(j.phone)}</div>` : ''}</td>
     <td data-label="Уведомление">${esc(ntTypeLabel(j.trigger_type))}${isTest ? ' <span class="bc-chip" title="Тестовая отправка администратором">тест</span>' : ''}
+      ${!isTest ? `<div class="care-meta">Источник: ${ntSourceLabel(j.event_source)}</div>` : ''}
       <div class="care-meta" style="margin-top:2px">${esc(j.rule_title || '')}</div>${j.visit_datetime ? `<div class="care-meta">визит ${esc(ntFmt(j.visit_datetime))}</div>` : ''}</td>
     <td data-label="Статус"><span class="care-badge" style="background:${st.color}22;color:${st.color}">${esc(st.lbl)}</span>${j.channel_used ? ` · ${esc(NT_CH[j.channel_used] || j.channel_used)}` : ''}
       ${path}${reply}${reason ? `<div class="nt-path">${esc(reason)}</div>` : ''}</td>

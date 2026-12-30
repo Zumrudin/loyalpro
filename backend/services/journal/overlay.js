@@ -46,6 +46,7 @@ function synthetic(row, o, sync) {
     comment: o.comment || '',
     ...(o.custom_color !== undefined ? { custom_color: o.custom_color } : {}),
     ...(o.record_labels !== undefined ? { record_labels: o.record_labels } : {}),
+    ...(o.notify_client !== undefined ? { notify_client: o.notify_client } : {}),
     ...(o.resource_instance_ids !== undefined ? { resource_instance_ids: o.resource_instance_ids } : {}),
     attendance: o.attendance ?? 0,
     deleted: false,

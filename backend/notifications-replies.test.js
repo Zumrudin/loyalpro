@@ -211,12 +211,12 @@ describe('подтверждение визита', () => {
     expect(jobLookup()[1][1]).toBe(KEY);
   });
 
-  test('поиск job: только отправленные, не тестовые (record_id>0); подтверждённые не отфильтрованы — повтор узнаётся захватом', async () => {
+  test('поиск job: только отправленные, не тестовые (record_id<>0); подтверждённые не отфильтрованы — повтор узнаётся захватом', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB });
     await replies.handleIncoming(1, msg('Подтверждаю'));
     const sql = jobLookup()[0];
     expect(sql).toMatch(/status\s*=\s*'sent'/);
-    expect(sql).toMatch(/yclients_record_id\s*>\s*0/);
+    expect(sql).toMatch(/yclients_record_id\s*<>\s*0/);
     expect(sql).toMatch(/salon_id\s*=\s*\$1/);
     expect(sql).toMatch(/rendered_text/);   // строгая связь с письмом
     expect(sql).toMatch(/sent_at/);         // окно живого диалога считается от момента отправки
@@ -851,7 +851,7 @@ describe('оценка визита', () => {
     setup({ last: FROM_SYSTEM(SURVEY), job: REV_JOB });
     await replies.handleIncoming(1, msg('5'));
     expect(jobLookup()[1][3]).toBe(168);
-    expect(jobLookup()[0]).toMatch(/yclients_record_id\s*>\s*0/);
+    expect(jobLookup()[0]).toMatch(/yclients_record_id\s*<>\s*0/);
   });
 
   test('диалог уже на операторе (status=escalated) → инструмент не зовём: прежняя причина (complication) не затирается', async () => {

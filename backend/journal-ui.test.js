@@ -2800,3 +2800,16 @@ test('saved pass deletion previews all visits, can be undone and saves only the 
  await h.context.jrPayDone();
  expect(h.context.jrApi.mock.calls[4]).toEqual(['sessions',{sessionId:expect.any(String),recordId:8,removeAbonements:[{passId:7,version:passOption.version}]}]);
 });
+
+test('card shows the selected local notification label and can remove it', async () => {
+  const h = cardHarness();
+  h.run(`journal.data.labels.push({id:-1,title:'Не отправлять уведомления'})`);
+  h.context.jrRenderRecord({ ...CARD, labels: [{ id: -1, title: 'Не отправлять уведомления' }] });
+  expect(h.context.jrAppointmentCard({ ...CARD, labels: [{ id: -1 }] }))
+    .toMatch(/data-label="-1" checked/);
+  h.context.jrCardEdit('labelIds', []);
+  h.context.jrApi = jest.fn().mockResolvedValue({ outboxId: 1, recordId: 8, status: 'queued' });
+  h.context.loadJournal = jest.fn();
+  await h.get('jrSaveChanges').onclick();
+  expect(h.context.jrApi).toHaveBeenCalledWith('sessions', expect.objectContaining({ edit: { labelIds: [] } }));
+});

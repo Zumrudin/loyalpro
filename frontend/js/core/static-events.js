@@ -363,7 +363,10 @@
     s358: function (event) { stockSaveSale(event) },
     s359: function (event) { stockSaleClose() },
     s360: function (event) { stockSaveRef(event) },
-    s361: function (event) { stockCloseRef() }
+    s361: function (event) { stockCloseRef() },
+    s362: function (event) { ntResetSourcePreview() },
+    s363: function (event) { ntPreviewSource() },
+    s364: function (event) { ntSwitchSource() }
   };
   const events = ["change", "click", "focus", "input", "keydown", "submit"];
   const bound = new WeakMap();

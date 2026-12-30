@@ -52,11 +52,14 @@ async function change(client, bookingId, action, at, requestedKey, now) {
     const id = model.nonZeroId(visit.row.journal_id);
     const session = sessions.parseSession({sessionId:key, recordId:id, ...(at
       ? {move:{date:at.date,time:at.time,staffId:Number(visit.record.staff_id)}} : {status:action})});
-    const {overlay,steps,audit} = await sessions.validate(client.salonId,session);
+    const {overlay,steps,audit,beforeRecord} = await sessions.validate(client.salonId,session);
     const stored = require('./journal/audit').attach(overlay,audit,{name:'Клиент'});
-    await query(`INSERT INTO journal_outbox(salon_id,session_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
-      VALUES($1,$2,$3,$4,$5,'queued',$6,$7)`,[client.salonId,key,hash,id>0?id:null,id<0?-id:null,
+    const { rows } = await query(`INSERT INTO journal_outbox(salon_id,session_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
+      VALUES($1,$2,$3,$4,$5,'queued',$6,$7) RETURNING id`,[client.salonId,key,hash,id>0?id:null,id<0?-id:null,
       JSON.stringify(steps.map(step=>({...step,state:'done'}))),JSON.stringify({...stored,localVisit:true})]);
+    await require('./notifications/local-events').enqueue(client.salonId, rows[0], {
+      recordId: id > 0 ? id : null, createOutboxId: id < 0 ? -id : null, overlay, beforeRecord,
+    }, query);
     return {...result,duplicate:false};
   });
 }

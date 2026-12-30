@@ -1392,7 +1392,7 @@ describe('backfillReminders', () => {
     setup({ rules: [reminder()] });
     const r = await enroll.backfillReminders(salon, [rec()], NOW, { dryRun: true });
     expect(r).toMatchObject({ scanned: 1, eligible: 1, queued: 0 });
-    expect(db.query).not.toHaveBeenCalled();
+    expect(db.query.mock.calls.every(([sql]) => !/\b(INSERT|UPDATE|DELETE)\b/i.test(sql))).toBe(true);
   });
 
   test('состояние пишется ТОЛЬКО если строки ещё нет: выгрузка не откатывает более свежее состояние от вебхуков', async () => {
@@ -1703,4 +1703,31 @@ describe('service «Запрет на отправку»', () => {
     expect(out.skipped.serviceOptOut).toBe(1);
     expect(inserts()).toHaveLength(0);
   });
+});
+
+test('поздний create после переключения не повторяет уведомление о создании',async()=>{
+  setup({prev:prevOf(NOW+2*24*H,{source_seeded:true}),rules:[rule({})]});
+  await enroll.handleRecordEvent(salon,payload(),NOW);
+  expect(inserts()).toHaveLength(0);
+});
+
+test('оба источника одинаково планируют семь типов правил без отправок', async()=>{
+  const types = ['record_created','record_rescheduled','record_cancelled','first_visit','visit_reminder','visit_review','visit_after'];
+  const rules = types.map((trigger_type,i)=>rule({id:i+1,trigger_type}));
+  async function simulate(source) {
+    const {jobs} = fakeTables(rules);
+    const base = payload().data;
+    const moved = {...base,datetime:new Date(NOW+72*H).toISOString()};
+    const changes = [base,moved,{...moved,attendance:-1},moved,{...moved,attendance:1}];
+    for (const [i,data] of changes.entries()) {
+      const evt = {status:i===0?'create':'update',data};
+      if (source==='loyalpro') {
+        await enroll.handleEvent(salon,{...evt,previous:changes[i-1]},{mode:'live',event_source:source,source_version:2},NOW);
+      } else await enroll.handleRecordEvent(salon,evt,NOW);
+    }
+    return jobs.map(({trigger,visit,scheduled,status})=>({trigger,visit,scheduled,status}));
+  }
+  const yc = await simulate('yclients');
+  expect(new Set(yc.map(j=>j.trigger))).toEqual(new Set(types));
+  expect(await simulate('loyalpro')).toEqual(yc);
 });

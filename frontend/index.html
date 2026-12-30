@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-<script src="js/core/static-events.js?v=20261221-finance-release"></script>
+<script src="js/core/static-events.js?v=20261230-notification-source"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=2026-11-13">
@@ -1496,6 +1496,11 @@
               <option value="failed">Ошибка</option>
             </select>
             <input type="date" id="ntJobDate" data-static-onchange="s165" title="День отправки (по плану)">
+            <select id="ntJobSource" data-static-onchange="s165" aria-label="Источник задания">
+              <option value="">Все источники</option>
+              <option value="yclients">YCLIENTS</option>
+              <option value="loyalpro">LoyalPro</option>
+            </select>
             <button class="btn btn-sec btn-sm" data-static-onclick="s166">Сбросить</button>
           </div>
           <div id="ntJobsList"></div>
@@ -1838,6 +1843,28 @@
               <option value="live">🟢 Боевой — уходит клиентам</option>
             </select>
             <div class="bc-section-hint" id="ntsModeHint" style="margin:8px 0 0"></div>
+          </div>
+
+          <div class="bc-section">
+            <label class="bc-section-title" for="ntsSource">Источник событий</label>
+            <div class="bc-section-hint" id="ntsActiveSource"></div>
+            <select id="ntsSource" data-static-onchange="s362" aria-describedby="ntsSourceHint">
+              <option value="yclients">YCLIENTS</option>
+              <option value="loyalpro">LoyalPro</option>
+            </select>
+            <div class="bc-section-hint" id="ntsSourceHint">
+              Источник действует для всех правил. Перед переходом на LoyalPro переведите каналы записи на локальный журнал.
+              Сверка показывает будущие визиты и задания без отправки сообщений.
+            </div>
+            <div class="bc-actions">
+              <button type="button" class="btn btn-sec" id="ntsPreviewBtn" data-static-onclick="s363">Выполнить сверку</button>
+              <button type="button" class="btn btn-pri" id="ntsSwitchBtn" data-static-onclick="s364" disabled>Сменить источник</button>
+            </div>
+            <div class="bc-section-hint" id="ntsSourceResult" role="status"></div>
+            <details>
+              <summary>История смены источника</summary>
+              <ul id="ntsSourceHistory"></ul>
+            </details>
           </div>
 
           <div class="bc-section">
@@ -2861,7 +2888,7 @@
 <script src="js/pages/journal-toolbar.js?v=gift-sale-20261228"></script>
 <script src="js/pages/journal-grid.js?v=journal-rights-20261228"></script>
 <script src="js/pages/journal-staff-menu.js?v=journal-rights-20261228"></script>
-<script src="js/pages/journal-card.js?v=journal-rights-20261228"></script>
+<script src="js/pages/journal-card.js?v=notification-label-20261230"></script>
 <script src="js/pages/journal-prescriptions.js?v=20261223-client-panel"></script>
 <script src="vendor/libphonenumber-1.13.19.js"></script>
 <script src="js/pages/journal-forms.js?v=journal-rights-20261228"></script>
@@ -2895,7 +2922,7 @@
 <script src="js/pages/broadcasts-monitor.js?v=2026-11-06a"></script>
 <script src="js/pages/broadcasts.js?v=2026-11-01b"></script>
 <script src="js/pages/conditions-editor.js?v=2026-08-07a"></script>
-<script src="js/pages/notifications.js?v=2026-10-16a"></script>
+<script src="js/pages/notifications.js?v=20261230-notification-source"></script>
 <script src="js/pages/care.js?v=2026-08-07a"></script>
 <script src="js/pages/reminders-plan.js?v=2026-08-09a"></script>
 <script src="js/pages/reminders.js?v=2026-08-19a"></script>

@@ -3,6 +3,7 @@ const JR_EXTRA_COLORS = [
   ['#f4a0a0', 'Красный'], ['#ffad79', 'Оранжевый'], ['#f7c76d', 'Жёлтый'],
   ['#c5e384', 'Зелёный'], ['#a8d8f0', 'Голубой'], ['#b3bdfd', 'Синий'], ['#d7a6e8', 'Фиолетовый'],
 ];
+const JR_LOCAL_NOTIFICATION_LABEL_ID = -1;
 const JR_EXTRA_FIELDS = {
   comment: 'Комментарий к записи',
   resourceInstanceIds: 'Ресурсы',
@@ -29,7 +30,8 @@ function jrExtraValues(record) {
   const resourceIds = ids(record.resourceInstanceIds || []);
   return {
     resources: resourceIds.length ? resourceIds : [null],
-    labels: ids(record.labelIds || (record.labels || []).map(label => label.id)),
+    labels: [...new Set((record.labelIds || (record.labels || []).map(label => label.id)).map(Number)
+      .filter(id => id === JR_LOCAL_NOTIFICATION_LABEL_ID || (Number.isSafeInteger(id) && id > 0)))],
     color: JR_HEX.test(record.customColor || '') ? record.customColor.toLowerCase() : null,
   };
 }

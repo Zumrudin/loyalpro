@@ -38,6 +38,7 @@
 const fs = require('fs');
 const path = require('path');
 const { db } = require('../../db');
+const labels = require('./label-opt-out');
 const transport = require('../messaging/transport');
 const settingsSvc = require('./settings');
 const { lastConversation } = require('./rules');
@@ -197,6 +198,10 @@ async function staleReason(job) {
     const dueMs = job.scheduled_at ? new Date(job.scheduled_at).getTime() : NaN;
     return Date.now() - dueMs > TEST_MAX_AGE_MS ? 'тестовая отправка устарела' : null;
   }
+  if (job.source_version) {
+    const reason = await labels.getVisitOptOut(job.salon_id, job.yclients_record_id);
+    if (reason) return reason;
+  }
   const t = job.trigger_type;
 
   const now = Date.now();
@@ -215,9 +220,10 @@ async function staleReason(job) {
   if (!rule.is_enabled) return 'правило выключено';
 
   const st = await db.oneOrNone(
-    'SELECT visit_datetime, attendance, deleted, services FROM notification_record_state WHERE salon_id=$1 AND yclients_record_id=$2',
+    'SELECT visit_datetime, attendance, deleted, services, phone FROM notification_record_state WHERE salon_id=$1 AND yclients_record_id=$2',
     [job.salon_id, job.yclients_record_id]);
   if (st) {   // состояния нет (создано до выката) — по записи не мешаем
+    if (st.phone && st.phone !== job.phone) return 'получатель записи изменился';
     if (hasServiceOptOut(st.services)) return SERVICE_OPT_OUT_REASON;
     const cancelledNow = !!st.deleted || Number(st.attendance) === -1;
     if (t === 'record_cancelled') {
@@ -225,10 +231,10 @@ async function staleReason(job) {
     } else if (cancelledNow) {
       return 'запись отменена к моменту отправки';
     }
-    if (t === 'visit_reminder') {
+    if (t === 'visit_reminder' || (job.event_source === 'loyalpro' && ['record_created','record_rescheduled'].includes(t))) {
       if (job.visit_datetime && st.visit_datetime
           && new Date(st.visit_datetime).getTime() !== new Date(job.visit_datetime).getTime()) return 'запись перенесена к моменту отправки';
-      if (Number(st.attendance) === 2) return 'визит уже подтверждён';
+      if (t === 'visit_reminder' && Number(st.attendance) === 2) return 'визит уже подтверждён';
     }
     if ((t === 'visit_review' || t === 'visit_after') && Number(st.attendance) !== 1) return 'статус «пришёл» снят';
   }
@@ -343,6 +349,8 @@ async function processOne(job, cfg) {
   // настроек (30 с) отстал. Отсюда и откат попытки — страховка.
   if (mode !== 'live' && mode !== 'shadow') { await releaseLease(job); return; }
 
+  if (!job.meta?.test && job.source_version &&
+      (job.source_version !== cfg.source_version || job.event_source !== cfg.event_source)) return;
   const stale = await staleReason(job);
   if (stale) {
     await setStatus(job.id, 'cancelled', { reason: stale });
@@ -391,9 +399,14 @@ async function processOne(job, cfg) {
   // чистим check_at и error прошлых кругов. Падение процесса после захвата теряет сообщение,
   // но не дублирует его — выбор at-most-once.
   const cap = await db.query(
-    `UPDATE notification_jobs SET status='sent', sent_at=NOW(), routing=$2::jsonb, check_at=NULL, error=NULL
-      WHERE id=$1 AND status='pending'`,
-    [job.id, JSON.stringify(cascade)]);
+    `UPDATE notification_jobs SET status='sent', sent_at=NOW(), routing=$2::jsonb, check_at=NULL, error=NULL, channel_used=NULL
+      WHERE id=$1 AND status='pending' AND salon_id=$3
+        AND EXISTS (SELECT 1 FROM notification_settings cfg WHERE cfg.salon_id=$3 AND cfg.mode=$4
+          AND ($5::boolean OR (cfg.event_source=$6 AND cfg.source_version=$7
+            AND notification_jobs.source_version=cfg.source_version
+            AND NOT EXISTS (SELECT 1 FROM notification_local_events e WHERE e.salon_id=$3
+              AND e.source_version=cfg.source_version AND e.record_id=notification_jobs.yclients_record_id AND e.processed_at IS NULL))) FOR SHARE)`,
+    [job.id, JSON.stringify(cascade),job.salon_id,mode,!!job.meta?.test,job.event_source,job.source_version]);
   if (!cap.rowCount) { log.info(`#${job.id}: захват не удался — строка уже не pending`); return; }
 
   const steps = [];
@@ -404,6 +417,20 @@ async function processOne(job, cfg) {
     const ch = cascade[pos];
     const target = recipientFor(ch, job.phone, conv.chats || {});
     if (!target) { steps.push(step(ch, 'no_recipient')); continue; }
+    if (job.source_version && !job.meta?.test) {
+      // Already claimed. A failed gate must never put a possibly delivered job back into circulation.
+      let reason;
+      try {
+        const fresh = await settingsSvc.getSettings(job.salon_id, {fresh:true});
+        reason = fresh.mode !== mode || fresh.source_version !== job.source_version ||
+          fresh.event_source !== job.event_source ? 'режим изменён' :
+          await labels.getVisitOptOut(job.salon_id,job.yclients_record_id);
+      } catch (_) { reason = 'не удалось проверить запреты отправки'; }
+      if (reason) {
+        await setStatus(job.id,'cancelled',{reason,clearSentAt:true}).catch(() => {});
+        return;
+      }
+    }
     let delivery;
     try {
       delivery = await deliver(job, target);
@@ -484,10 +511,12 @@ async function checkOne(r) {
   await db.query(
     `UPDATE notification_jobs SET status=$2, cascade_pos=$3, attempts=0, last_attempt_at=NULL,
         error=$4, cascade_log = cascade_log || $5::jsonb
-      WHERE id=$1 AND status='sent'`,
+      WHERE id=$1 AND status='sent' AND salon_id=$6
+        AND EXISTS (SELECT 1 FROM notification_settings cfg WHERE cfg.salon_id=$6
+          AND cfg.mode IN ('shadow','live') AND cfg.source_version=notification_jobs.source_version FOR SHARE)`,
     [r.id, hasNext ? 'pending' : 'failed', hasNext ? next : Number(r.cascade_pos) || 0,
      `${r.channel_used}: «Невозможно доставить»${hasNext ? ' — следующий мессенджер' : ' — мессенджеры закончились'}`,
-     JSON.stringify([step(r.channel_used, 'undeliverable')])]);
+     JSON.stringify([step(r.channel_used, 'undeliverable')]), r.salon_id]);
   log.info(`#${r.id} ${r.channel_used} не доставлено → ${hasNext ? `шаг ${next + 1}` : 'failed'}`);
 }
 
@@ -503,7 +532,7 @@ async function processTick() {
   const rows = await db.any(LEASE_SQL, [RETRY_BACKOFF_S, BATCH]);
   for (const row of rows) {
     try {
-      const cfg = await settingsSvc.getSettings(row.salon_id);
+      const cfg = await settingsSvc.getSettings(row.salon_id, { fresh:true });
       await processOne(row, cfg);
     } catch (e) {
       log.error(`#${row.id}: ${e.message}`);
@@ -527,7 +556,8 @@ function startNotificationWorker() {
   setInterval(() => {
     if (_inFlight) return;
     _inFlight = true;
-    processTick().catch((e) => log.error(`tick: ${e.message}`)).finally(() => { _inFlight = false; });
+    require('./local-consumer').drain().catch(() => log.error('local_notification_tick_failed'))
+      .then(processTick).catch(() => log.error('notification_tick_failed')).finally(() => { _inFlight = false; });
   }, TICK_MS);
   log.info(`Notification worker started (tick=${TICK_MS}ms)`);
 }

@@ -1,5 +1,6 @@
 'use strict';
 const m = require('./model');
+const { LOCAL_LABEL_ID, isLocalNotificationLabelId } = require('./notification-label');
 const pricing = require('./pricing');
 const { shiftDate } = require('./mirror');
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -66,6 +67,7 @@ function parse(input) {
     if (!Array.isArray(input.labelIds) || input.labelIds.length > MAX_LABELS) m.fail('Некорректный список меток.');
     // Numbers or digit strings only (positiveId would take `true` as 1).
     out.labelIds = [...new Set(input.labelIds.map(v => {
+      if (isLocalNotificationLabelId(v)) return LOCAL_LABEL_ID;
       if (typeof v !== 'number' && !(typeof v === 'string' && /^\d+$/.test(v))) m.fail('Некорректная метка.');
       return m.positiveId(v);
     }))];
@@ -87,7 +89,7 @@ async function appearance(edit, src) {
       const known = typeof src.labels === 'function' ? await src.labels() : null;
       if (!Array.isArray(known) || !known.length) m.fail('Справочник меток ещё не загружен. Повторите позже.', 503, 'cache_cold');
       const ids = new Set(m.normalizeLabels(known).map(l => l.id));
-      if (edit.labelIds.some(id => !ids.has(id))) m.fail('Метка не найдена. Обновите журнал.', 409);
+      if (edit.labelIds.some(id => !ids.has(id) && id !== LOCAL_LABEL_ID)) m.fail('Метка не найдена. Обновите журнал.', 409);
     }
     out.record_labels = edit.labelIds;
   }

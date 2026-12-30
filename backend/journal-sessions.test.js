@@ -392,24 +392,39 @@ describe('posting arrival consumables', () => {
     expect(consumables.applyAttendance).toHaveBeenCalledWith(3, 4, 42, expect.any(Function));
   });
 
-  test('leaves a failed transaction uncommitted and allows the form to retry', async () => {
+  test('rolls back the visit and notification event together and only registers a successful retry', async () => {
+    const events = [];
     const transaction = withTransaction.getMockImplementation();
     withTransaction.mockImplementationOnce(async fn => {
       try {
-        return await transaction(fn);
+        return await transaction(conn => fn({ query: notificationQuery(conn) }));
       } catch (error) {
+        events.length = 0;
         state.inserted.length = 0;
         state.outbox = null;
         throw error;
       }
     });
+    const notificationQuery = conn => async (sql, params) => {
+      if (sql.includes('SELECT source_version')) return { rows: [{ source_version: 2 }] };
+      if (sql.includes('INSERT INTO notification_local_events')) {
+        events.push(params);
+        return { rows: [] };
+      }
+      return conn.query(sql, params);
+    };
+    withTransaction.mockImplementation(fn => transaction(conn => fn({ query: notificationQuery(conn) })));
     consumables.applyAttendance.mockRejectedValueOnce(new StockError('Проверьте склад.', 409, 'storage_required'));
     const request = parse({ recordId: 42, edit: { attendance: 1 } });
     await expect(s.enqueue(3, 4, request)).rejects.toMatchObject({ status: 409, code: 'storage_required' });
     expect(state.inserted).toEqual([]);
+    expect(events).toHaveLength(0);
     expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
     await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ recordId: 42 });
     expect(state.inserted).toHaveLength(1);
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ duplicate: true });
+    expect(events).toHaveLength(1);
+    expect(events[0].slice(0, 3)).toEqual([3, 7, 2]);
   });
 });
 

@@ -1,5 +1,8 @@
 'use strict';
 jest.mock('./db', () => ({ db: { oneOrNone: jest.fn(), query: jest.fn() } }));
+jest.mock('./services/notifications/source-switch', () => ({
+  changeMode: jest.fn((salonId, previous, next, write) => write(require('./db').db.query)),
+}), { virtual: true });
 const { db } = require('./db');
 const settings = require('./services/notifications/settings');
 
@@ -16,7 +19,7 @@ const written = () => db.query.mock.calls.find(([sql]) => /INSERT INTO notificat
 describe('getSettings', () => {
   test('строки нет → дефолты, режим off (ничего не уходит без явного включения)', async () => {
     const s = await settings.getSettings(1);
-    expect(s).toMatchObject({ salon_id: 1, mode: 'off', prefer_last_channel: true, quiet_from: '21:00', quiet_to: '09:00',
+    expect(s).toMatchObject({ salon_id: 1, mode: 'off', event_source: 'yclients', source_version: 1, prefer_last_channel: true, quiet_from: '21:00', quiet_to: '09:00',
       default_channels: ['tdlib', 'whatsapp', 'max'], rating_escalate_low: true });
     expect(s.confirm_reply_text).toMatch(/подтверждена/);
   });
@@ -88,6 +91,20 @@ describe('getSettings', () => {
 });
 
 describe('updateSettings', () => {
+  test('старый PUT сохраняет источник, смена режима проходит через сверку, источник нельзя изменить через PUT', async () => {
+    const changeMode = require('./services/notifications/source-switch').changeMode;
+    db.oneOrNone.mockImplementation(async (sql, [salonId]) =>
+      salonId === 2 ? { mode: 'shadow', event_source: 'loyalpro', source_version: 3 } : null);
+    expect(await settings.getSettings(1)).toMatchObject({ event_source: 'yclients', source_version: 1 });
+    expect(await settings.updateSettings(2, { mode: 'live' }))
+      .toMatchObject({ event_source: 'loyalpro', source_version: 3 });
+    expect(changeMode).toHaveBeenCalledWith(2, 'shadow', 'live', expect.any(Function));
+    expect(db.query.mock.calls[0][0]).not.toMatch(/event_source|source_version/);
+    await expect(settings.updateSettings(2, { event_source: 'yclients' })).rejects.toMatchObject({ code: 'SOURCE_SWITCH_REQUIRED' });
+    await expect(settings.updateSettings(2, { source_version: 5 })).rejects.toMatchObject({ code: 'SOURCE_SWITCH_REQUIRED' });
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
   // Опечатка в переключателе, который включает отправку живым клиентам, не должна молча сохраняться как «режим
   // не менялся»: админ увидел бы 200 и считал бы, что режим переключён. Поэтому чужое значение — BAD_MODE (400 в API).
   test('режим: только off|shadow|live; чужое значение → BAD_MODE и ничего не пишется', async () => {
@@ -148,7 +165,7 @@ describe('updateSettings', () => {
     await settings.getSettings(1);
     db.oneOrNone.mockResolvedValue({ salon_id: 1, mode: 'shadow' });
     const s = await settings.updateSettings(1, null);
-    expect(written()[1]).toBe('off');
+    expect(written()[1]).toBe('shadow');
     expect(s.mode).toBe('shadow');                         // после записи перечитано из БД, не из старого кэша
   });
 });

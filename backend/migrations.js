@@ -1175,6 +1175,7 @@ async function runMigrations(client) {
     )
   `).catch(() => {});
 
+  await client.query(NOTIFICATION_SOURCE_DDL);
   await client.query(`
     CREATE TABLE IF NOT EXISTS visit_ratings (
       id                  BIGSERIAL PRIMARY KEY,
@@ -4631,3 +4632,28 @@ module.exports.CERTIFICATES_DDL = CERTIFICATES_DDL;
 
 const CERTIFICATE_VISIT_DDL = require('./services/certificate-visit-ddl');
 module.exports.CERTIFICATE_VISIT_DDL = CERTIFICATE_VISIT_DDL;
+
+const NOTIFICATION_SOURCE_DDL = `
+ALTER TABLE notification_record_state ADD COLUMN IF NOT EXISTS source_seeded BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE notification_settings
+  ADD COLUMN IF NOT EXISTS event_source TEXT NOT NULL DEFAULT 'yclients' CHECK(event_source IN ('yclients','loyalpro')),
+  ADD COLUMN IF NOT EXISTS source_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE notification_jobs
+  ADD COLUMN IF NOT EXISTS event_source TEXT NOT NULL DEFAULT 'yclients',
+  ADD COLUMN IF NOT EXISTS source_version INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS notification_local_events (
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  outbox_id BIGINT NOT NULL, record_id BIGINT NOT NULL, source_version INTEGER NOT NULL, snapshot JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), processed_at TIMESTAMPTZ,
+  attempts INTEGER NOT NULL DEFAULT 0, retry_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(salon_id,outbox_id)
+);
+CREATE INDEX IF NOT EXISTS notification_local_due ON notification_local_events(salon_id,record_id,outbox_id)
+  WHERE processed_at IS NULL;
+CREATE TABLE IF NOT EXISTS notification_source_history (
+  id BIGSERIAL PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL, previous_source TEXT NOT NULL, event_source TEXT NOT NULL,
+  source_version INTEGER NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  summary JSONB NOT NULL DEFAULT '{}'::jsonb, UNIQUE(salon_id,source_version)
+);`;
+module.exports.NOTIFICATION_SOURCE_DDL = NOTIFICATION_SOURCE_DDL;

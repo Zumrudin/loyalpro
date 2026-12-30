@@ -429,7 +429,7 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     options.certificateAccess = certificateVisit.accessOf(appointmentAccess, session.recordId);
     if (options.certificateAccess.undo) options.savedCertificates = (ctx.certificateUses || []).filter(item => item.eventId);
   }
-  return { steps, overlay, postConsumables, options, redemption, undone, certificatePlan, drops: session.dropPayments || [],
+  return { steps, overlay, beforeRecord, postConsumables, options, redemption, undone, certificatePlan, drops: session.dropPayments || [],
     audit: audit.build({ session, overlay, beforeRecord, droppedPayments, accounts: ctx.accounts, steps }) };
 }
 
@@ -504,9 +504,14 @@ async function deleteUnsent(salonId, uid, session, hash, parent, actor, scope) {
     const opts = await paymentsLocal.localPaymentOptions(salonId, session.recordId, false, false, scope);
     if (opts.items?.some(item=>item.abonementTitle)) m.fail('У визита есть списание по абонементу.',409);
     if (opts.summary.paidConfirmed > 0) m.fail('Сначала удалите оплаты визита.', 409);
+    const notificationBefore = (await paymentsLocal.loadContext(salonId, session.recordId)).record;
     const result = await client.query(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
       hash, JSON.stringify([]), JSON.stringify(stored)]);
-    return result.rows[0];
+    const saved = result.rows[0];
+    if (saved) await require('../notifications/local-events').enqueue(salonId, saved, {
+      createOutboxId: parent.id, overlay, beforeRecord: notificationBefore,
+    }, client.query.bind(client));
+    return saved;
   });
   if (!row) return null;
   // Queued bonus/cash operations of the cancelled packages leave the ledger.
@@ -556,7 +561,7 @@ async function lockSalon(client, salonId) {
   const lock = await client.query('SELECT pg_try_advisory_xact_lock($1::int,$2::int) AS locked', [31841, salonId]);
   if (!lock.rows[0]?.locked) m.fail('Сохраняется другая запись. Повторите через несколько секунд.', 409, 'busy');
 }
-async function enqueue(salonId, userId, session, appointmentAccess) {
+async function enqueue(salonId, userId, session, appointmentAccess, guard) {
   const hash = m.fingerprint(session);
   try {
     // Idempotency first: a replay of a queued session must get the same answer
@@ -580,12 +585,15 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
       // All appointment and settlement decisions for a salon see the previous committed save.
       await lockSalon(client, salonId);
       if ((await client.query(OUTBOX_BY_SESSION, [salonId, session.sessionId])).rows.length) return {};
-      if (session.certificates || session.removeCertificates) {
-        // Keep the mirrored visit stable while the certificate balance is settled.
+      if (guard || session.certificates || session.removeCertificates) {
+        // Keep the mirrored visit stable while the save's preconditions are checked.
         await client.query('SELECT yclients_record_id FROM records WHERE salon_id=$1 AND yclients_record_id=$2 FOR UPDATE',
           [salonId, recordId]);
       }
-      const { steps, overlay, drops, postConsumables, redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+      const { steps, overlay, beforeRecord, drops, postConsumables, redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+      const q = client.query.bind(client);
+      if (guard) await guard(q, beforeRecord);
+      if (session.create) overlay.notify_client = session.create.notifyClient !== false;
       const storedOverlay = { ...audit.attach(overlay, auditDraft, actor), localVisit: true };
       const onlyDrops = drops.length > 0 && !steps.length;
       for (const step of steps) step.state = 'done';
@@ -604,7 +612,9 @@ async function enqueue(salonId, userId, session, appointmentAccess) {
       if (certificatePlan) {
         await certificateVisit.commit(client, salonId, owner, recordId, row.id, certificatePlan, steps, appointmentAccess.certificateUser);
       }
-      const q = client.query.bind(client);
+      if (!onlyDrops) await require('../notifications/local-events').enqueue(salonId, row, {
+        recordId, createOutboxId: parent?.id, overlay, beforeRecord,
+      }, q);
       if (steps.some(s => PAYMENT_KINDS.has(s.kind))) {
         await finOps.recordJournalPackage({ ...row, salon_id: salonId, user_id: owner,
           yclients_record_id: recordId, create_outbox_id: parent?.id, overlay: storedOverlay

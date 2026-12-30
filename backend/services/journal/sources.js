@@ -6,6 +6,7 @@ const { db } = require('../../db');
 const yc = require('./yclients');
 const m = require('./model');
 const reference = require('./reference-cache');
+const { withNotificationLabel } = require('./notification-label');
 const overlay = require('./overlay');
 const scheduleOverlay = require('./schedule-overlay');
 
@@ -29,7 +30,7 @@ function withClientDisplayName(row) {
 }
 
 async function localLabels(salonId) {
-  return (await reference.getReference(salonId, 'labels')) || [];
+  return withNotificationLabel(await reference.getReference(salonId, 'labels'));
 }
 
 function live(salon) {
@@ -62,7 +63,7 @@ function local(salon) {
   return {
     kind: 'local',
     staff: ref('staff'), services: ref('services'), resources: ref('resources'), accounts: ref('accounts'),
-    // Labels are decoration: a cold cache is an empty list, not an error.
+    // The local notification category remains available with a cold cache.
     labels: () => localLabels(salon.id),
     // A single snapshot for both choosing the first working employee and rendering the grid.
     async schedules(staffIds, from, to) {

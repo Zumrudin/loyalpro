@@ -87,7 +87,9 @@
 //  • каталог категорий недоступен, а у правила условие по категории → исключение ДО записи: вебхук в этом случае пишет
 //    skipped с причиной, а для пачки это были бы сотни запертых ключей (повторный запуск их уже не поставит).
 // ============================================================
-const { db, pool } = require('../../db');
+const { pool, withTransaction } = require('../../db');
+const { bound, current: storage } = require('./enrollment-db');
+const labels = require('./label-opt-out');
 const { createLogger } = require('../../logger');
 const settingsSvc = require('./settings');
 const ev = require('./events');
@@ -122,7 +124,7 @@ const CATALOG_REASON = 'каталог услуг YClients недоступен'
 const JOURNAL_OPT_OUT_REASON = journalPrefs.OPT_OUT_REASON;
 
 async function loadState(salonId, recordId) {
-  const row = await db.oneOrNone(
+  const row = await storage().oneOrNone(
     'SELECT * FROM notification_record_state WHERE salon_id = $1 AND yclients_record_id = $2', [salonId, recordId]);
   if (!row) return null;
   return { ...row, visitAt: row.visit_datetime ? new Date(row.visit_datetime).getTime() : null };
@@ -140,7 +142,7 @@ const STATE_OVERWRITE_SQL = `DO UPDATE SET visit_datetime=EXCLUDED.visit_datetim
  * Вебхук, наоборот, всегда перезаписывает: его снимок и есть самое свежее.
  */
 async function saveState(salonId, snap, { onlyIfAbsent = false } = {}) {
-  await db.query(
+  await storage().query(
     `INSERT INTO notification_record_state (salon_id, yclients_record_id, visit_datetime, seance_length, attendance, deleted,
         services, staff_id, client_yc_id, phone, created_user_id, updated_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,NOW())
@@ -150,7 +152,7 @@ async function saveState(salonId, snap, { onlyIfAbsent = false } = {}) {
 }
 
 async function cancelPending(salonId, recordId, reason, onlyTypes = null) {
-  const res = await db.query(
+  const res = await storage().query(
     `UPDATE notification_jobs SET status='cancelled', decision_reason=$3
       WHERE salon_id=$1 AND yclients_record_id=$2 AND status='pending'
         AND ($4::text[] IS NULL OR trigger_type = ANY($4::text[]))`,
@@ -159,12 +161,14 @@ async function cancelPending(salonId, recordId, reason, onlyTypes = null) {
 }
 
 const REVIVE_CANCELLED_SQL = `DO UPDATE SET status=EXCLUDED.status, scheduled_at=EXCLUDED.scheduled_at, rendered_text=EXCLUDED.rendered_text,
-        meta=EXCLUDED.meta, decision_reason=EXCLUDED.decision_reason, phone=EXCLUDED.phone,
+        event_source=EXCLUDED.event_source, source_version=EXCLUDED.source_version, meta=EXCLUDED.meta, decision_reason=EXCLUDED.decision_reason, phone=EXCLUDED.phone,
         rule_title=EXCLUDED.rule_title, client_id=EXCLUDED.client_id, attachment_url=EXCLUDED.attachment_url,
         attempts=0, error=NULL, last_attempt_at=NULL, routing=NULL, cascade_pos=0, cascade_log='[]'::jsonb,
         sent_at=NULL, channel_used=NULL, delivery_id=NULL, account_id=NULL, check_at=NULL, confirmed_at=NULL,
         created_at=NOW()
-     WHERE notification_jobs.status='cancelled'`;
+     WHERE notification_jobs.status='cancelled'
+       AND notification_jobs.salon_id=EXCLUDED.salon_id
+       AND COALESCE(notification_jobs.decision_reason,'') NOT IN ('отменено администратором','journal_opt_out','метка «Не отправлять уведомления»')`;
 
 /**
  * Один job на (правило, запись, момент визита). Повтор вебхука — тот же ключ: если строка в
@@ -178,17 +182,17 @@ const REVIVE_CANCELLED_SQL = `DO UPDATE SET status=EXCLUDED.status, scheduled_at
  * которое администратор отменил руками («отменено администратором»), при повторном запуске скрипта.
  */
 async function insertJob(salonId, rule, snap, client, scheduledMs, text, extra = {}) {
-  const res = await db.query(
+  const res = await storage().query(
     `INSERT INTO notification_jobs (salon_id, rule_id, trigger_type, rule_title, yclients_record_id, visit_datetime, scheduled_at,
-        client_id, rendered_text, status, phone, attachment_url, meta, decision_reason)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14)
+        client_id, rendered_text, status, phone, attachment_url, meta, decision_reason, event_source, source_version)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16)
      ON CONFLICT (rule_id, yclients_record_id, COALESCE(visit_datetime, 'epoch'::timestamptz))
      ${extra.reviveCancelled === false ? 'DO NOTHING' : REVIVE_CANCELLED_SQL}`,
     [salonId, rule.id, rule.trigger_type, rule.title, snap.recordId,
      snap.visitAt != null ? new Date(snap.visitAt) : null, new Date(scheduledMs),
      client ? client.id : null, text, extra.status || 'pending', snap.phone, rule.attachment_url || null,
      JSON.stringify({ askConfirmation: !!rule.ask_confirmation, ...(extra.meta || {}) }),
-     extra.reason || null]);
+     extra.reason || null, snap.source || 'yclients', snap.version || 1]);
   if (res.rowCount) log.info(`job ${rule.trigger_type} rule=${rule.id} record=${snap.recordId} → ${extra.status || 'pending'}${extra.reason ? ': ' + extra.reason : ''}`);
   return res.rowCount || 0;
 }
@@ -202,7 +206,7 @@ async function insertJob(salonId, rule, snap, client, scheduledMs, text, extra =
  */
 async function pastVisitsCount(salonId, clientYcId, recordId) {
   if (clientYcId == null) return 0;
-  const row = await db.oneOrNone(
+  const row = await storage().oneOrNone(
     `SELECT count(*)::int AS n FROM records
       WHERE salon_id = $1 AND yclients_client_id = $2 AND status IN ('arrived','completed')
         AND yclients_record_id <> $3`,
@@ -212,7 +216,7 @@ async function pastVisitsCount(salonId, clientYcId, recordId) {
 
 /** Был ли этому телефону опрос (в работе, отправленный или теневой) за последние 30 дней. */
 async function recentReviewExists(salonId, phone) {
-  const row = await db.oneOrNone(
+  const row = await storage().oneOrNone(
     `SELECT 1 AS hit FROM notification_jobs
       WHERE salon_id = $1 AND phone = $2 AND trigger_type = 'visit_review'
         AND status IN ('pending','sent','shadow')
@@ -224,7 +228,7 @@ async function recentReviewExists(salonId, phone) {
 
 /** Приглашали ли этот телефон в программу лояльности (в работе, отправлено или теневое) — без срока давности. */
 async function inviteAlreadySent(salonId, phone) {
-  const row = await db.oneOrNone(
+  const row = await storage().oneOrNone(
     `SELECT 1 AS hit FROM notification_jobs
       WHERE salon_id = $1 AND phone = $2 AND trigger_type = 'first_visit'
         AND status IN ('pending','sent','shadow')
@@ -279,10 +283,18 @@ const isActiveMode = (cfg) => !!cfg && (cfg.mode === 'shadow' || cfg.mode === 'l
  * не читаются вовсе, и каталога нет). Пустая карта — сбой (rules.getServiceCategoryMap при ошибке YClients
  * отдаёт пустую и не кэширует её), а не «категорий нет»; бросок трактуется так же.
  */
+async function localCategories(salonId) {
+  const rows = await storage().any(`SELECT COALESCE(c.yclients_id,-c.id) AS service,
+      COALESCE(k.yclients_id,-k.id) AS category
+    FROM service_catalog c JOIN service_categories k ON k.salon_id=c.salon_id AND k.id=c.category_id
+    WHERE c.salon_id=$1`, [salonId]);
+  return new Map(rows.map(r => [String(r.service), String(r.category)]));
+}
+
 async function loadCatalog(salon, snap, rules) {
   if (!snap.services.length || !rules.some((r) => hasCategoryCondition(r.conditions))) return { map: new Map(), down: false };
   try {
-    const map = await getServiceCategoryMap(salon);
+    const map = snap.source === 'loyalpro' ? await localCategories(salon.id) : await getServiceCategoryMap(salon);
     if (map instanceof Map && map.size > 0) return { map, down: false };
   } catch (e) { log.warn(`каталог услуг: ${e.message}`); }
   return { map: new Map(), down: true };
@@ -355,24 +367,48 @@ async function lockedRun(salonId, who, fn) {
 }
 
 async function handleRecordEvent(salon, payload, nowMs) {
+  const cfg = await settingsSvc.getSettings(salon.id, { fresh: true });
+  if (cfg?.event_source && cfg.event_source !== 'yclients') return;
+  return handleEvent(salon, payload, cfg, nowMs);
+}
+
+async function handleEvent(salon, payload, cfg, nowMs) {
   const snap = ev.recordSnapshot(payload);
   if (!Number.isInteger(snap.recordId)) return;
   const salonId = salon.id;
   const who = snap.clientYcId != null ? `c${snap.clientYcId}` : (snap.phone ? `p${snap.phone}` : null);
   // ДО замка: настройки (кэш 30 с), правила и каталог услуг — внешний HTTP не должен держать соединение пула,
   // а в режиме off не нужны ни правила, ни каталог.
-  const cfg = await settingsSvc.getSettings(salonId);
+  snap.source = cfg?.event_source || 'yclients';
+  snap.version = cfg?.source_version;
+  snap.raw = payload.data;
+  if (snap.source === 'loyalpro') {
+    snap.localClientId = payload.data.local_client_id;
+    if (payload.previous) snap.previous = ev.recordSnapshot({data:payload.previous});
+  }
   const rules = isActiveMode(cfg)
-    ? await db.any('SELECT * FROM notification_rules WHERE salon_id = $1 AND is_enabled = TRUE', [salonId])
+    ? await storage().any('SELECT * FROM notification_rules WHERE salon_id = $1 AND is_enabled = TRUE', [salonId])
     : [];
   const catalog = await loadCatalog(salon, snap, rules);
   // «Сейчас» берём уже ПОД замком: ожидание очереди могло занять время.
-  return withClientLock(salonId, who, () => enrollEvent(salon, snap, Number.isFinite(nowMs) ? nowMs : Date.now(), { cfg, rules, catalog }));
+  const run = () => enrollEvent(salon, snap, Number.isFinite(nowMs) ? nowMs : Date.now(), { cfg, rules, catalog });
+  if (snap.source === 'loyalpro') return run(); // already serialized by the event consumer
+  return withClientLock(salonId, who, () => {
+    if (!snap.version) return run();
+    return withTransaction(async conn => {
+      const row = (await conn.query('SELECT event_source,source_version,mode FROM notification_settings WHERE salon_id=$1 FOR SHARE',[salonId])).rows[0];
+      if (!row || row.event_source !== snap.source || row.source_version !== snap.version || row.mode !== cfg.mode) return;
+      return bound(conn.query.bind(conn), run);
+    });
+  });
 }
 
 async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
   const salonId = salon.id;
-  const prev = await loadState(salonId, snap.recordId);
+  const prev = snap.previous || await loadState(salonId, snap.recordId);
+  // The cutover already accounted for this visit. A delayed creation webhook
+  // must not send a historical welcome or recreate a cancelled reminder.
+  if (prev?.source_seeded && snap.status === 'create') return;
   const kinds = ev.classifyRecordEvent(prev, snap);
   // Поздний create (состояние уже есть) несёт старые данные — состояние по нему не перезаписываем.
   if (!ev.isLateCreate(prev, snap)) await saveState(salonId, snap);
@@ -386,7 +422,10 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
 
   // Журнал: «не уведомлять клиента» действует на все типы правил по этой записи; флаг могли поставить
   // уже после того, как напоминание встало в очередь — гасим и его. Проверка best-effort (сбой → уведомляем).
-  const journalOptOut = await journalPrefs.optOutForEvent(salonId, snap.recordId, snap.apiId);
+  const visitOptOut = await labels.getVisitOptOut(salonId, snap.recordId, snap.raw, storage().query);
+  if (visitOptOut) await cancelPending(salonId, snap.recordId, visitOptOut);
+  const journalOptOut = !visitOptOut && snap.source === 'yclients'
+    && await journalPrefs.optOutForEvent(salonId, snap.recordId, snap.apiId);
   if (journalOptOut) await cancelPending(salonId, snap.recordId, JOURNAL_OPT_OUT_REASON);
 
   // Отмена/перенос гасят запланированное ВСЕГДА, даже без правил на эти события и даже когда
@@ -415,7 +454,8 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
     }
   };
 
-  const client = snap.clientYcId ? await db.oneOrNone(
+  const client = snap.localClientId ? await storage().oneOrNone(
+    'SELECT id, name, is_blacklisted FROM clients WHERE salon_id=$1 AND id=$2', [salonId, snap.localClientId]) : snap.clientYcId ? await storage().oneOrNone(
     'SELECT id, name, is_blacklisted FROM clients WHERE salon_id = $1 AND yclients_client_id = $2', [salonId, snap.clientYcId]) : null;
   const renderCtx = buildRenderCtx(snap, salon, client, { nameDictionary: await salonNames.load(salonId).catch(() => null) });
 
@@ -425,8 +465,8 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
   // ставим как раньше.
   const visitEnd = snap.visitAt != null ? snap.visitAt + snap.seanceLength * 1000 : null;
   const visitStale = visitEnd != null && now - visitEnd > AFTER_VISIT_MAX_AGE_MS;
-  const baseSkipReason = serviceOptOut ? SERVICE_OPT_OUT_REASON : journalOptOut ? JOURNAL_OPT_OUT_REASON : !snap.phone ? 'нет телефона клиента'
-    : (client && client.is_blacklisted ? 'клиент в чёрном списке' : null);
+  const baseSkipReason = visitOptOut || (serviceOptOut ? SERVICE_OPT_OUT_REASON : journalOptOut ? JOURNAL_OPT_OUT_REASON : !snap.phone ? 'нет телефона клиента'
+    : (client && client.is_blacklisted ? 'клиент в чёрном списке' : null));
 
   /**
    * Ставит job по правилу. when — момент отправки (мс) или функция (вызывается ПОСЛЕ проверки условий,
@@ -484,7 +524,9 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
         if (!(kinds.created && visitAhead)) break;
         await fire(rule, () => ev.applyQuietHours(now, cfg), {
           gate: async () => {
-            const n = await pastVisitsCount(salonId, snap.clientYcId, snap.recordId);
+            const n = snap.source === 'loyalpro'
+              ? await require('./local-events').pastVisitsCount(salonId,snap.raw,storage().query)
+              : await pastVisitsCount(salonId, snap.clientYcId, snap.recordId);
             if (n > 0) log.info(`first_visit rule=${rule.id} record=${snap.recordId}: у клиента уже ${n} визит(ов) — приглашения нет`);
             return n === 0;
           },
@@ -518,13 +560,14 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
  * ни одного правила не совпали, tooSoon — момент напоминания уже прошёл). dryRun ничего не пишет (только читает).
  * Бросает, если каталог категорий нужен и недоступен, и при сбое БД: частично выполненный догон безопасно повторить.
  */
-async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = false } = {}) {
+async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = false, settings, collect } = {}) {
   const salonId = salon.id;
   const list = Array.isArray(records) ? records : [];
   const skipped = { past: 0, cancelled: 0, confirmed: 0, noPhone: 0, blacklisted: 0, noRule: 0, tooSoon: 0, serviceOptOut: 0 };
   const out = { scanned: list.length, eligible: 0, queued: 0, rules: 0, skipped };
-  const cfg = await settingsSvc.getSettings(salonId);
-  const rules = await db.any(
+  const cfg = settings || await settingsSvc.getSettings(salonId, { fresh: true });
+  if (!settings && cfg.event_source === 'loyalpro') return out;
+  const rules = await storage().any(
     `SELECT * FROM notification_rules WHERE salon_id = $1 AND is_enabled = TRUE AND trigger_type = 'visit_reminder'`, [salonId]);
   out.rules = rules.length;
   if (!rules.length) return out;
@@ -533,7 +576,7 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
   // событие, здесь — на пачку). Недоступный каталог (getServiceCategoryMap отдаёт пустую карту, а не бросает) — стоп.
   let catMap = new Map();
   if (rules.some((r) => hasCategoryCondition(r.conditions))) {
-    try { catMap = await getServiceCategoryMap(salon); } catch (e) { log.warn(`каталог услуг: ${e.message}`); }
+    try { catMap = settings ? await localCategories(salonId) : await getServiceCategoryMap(salon); } catch (e) { log.warn(`каталог услуг: ${e.message}`); }
     if (!(catMap instanceof Map) || catMap.size === 0) {
       throw new Error(`${CATALOG_REASON}: условия правил по категории не проверить, догон остановлен — повторите позже`);
     }
@@ -543,6 +586,8 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
 
   for (const rec of list) {
     const snap = ev.recordSnapshot({ status: 'update', data: rec });
+    snap.source = cfg.event_source;
+    snap.version = cfg.source_version;
     if (!Number.isInteger(snap.recordId)) continue;
     if (snap.deleted || snap.attendance === -1) { skipped.cancelled += 1; continue; }
     if (snap.visitAt == null || snap.visitAt <= nowMs) { skipped.past += 1; continue; }
@@ -550,8 +595,10 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
     // обязан распознаться вебхуком. Строка уже есть — не трогаем (см. шапку).
     if (!dryRun) await saveState(salonId, snap, { onlyIfAbsent: true });
     // Existing state may be newer than the backfill snapshot. Respect either prohibition.
-    const current = await loadState(salonId, snap.recordId);
-    if (hasServiceOptOut(snap.services) || hasServiceOptOut(current?.services)) {
+    const current = settings ? null : await loadState(salonId, snap.recordId);
+    if (hasServiceOptOut(snap.services) || hasServiceOptOut(current?.services) || rec.notify_client === false
+        || await labels.isBlocked(salonId, snap.recordId, rec, storage().query)
+        || (!settings && await journalPrefs.optOutForEvent(salonId, snap.recordId, snap.apiId))) {
       skipped.serviceOptOut += 1;
       continue;
     }
@@ -559,9 +606,11 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
     if (!snap.phone) { skipped.noPhone += 1; continue; }
 
     let client = null;
-    if (snap.clientYcId != null) {
+    if (settings && rec.local_client_id) {
+      client = await storage().oneOrNone('SELECT id,name,is_blacklisted FROM clients WHERE salon_id=$1 AND id=$2',[salonId,rec.local_client_id]);
+    } else if (snap.clientYcId != null) {
       if (!clients.has(snap.clientYcId)) {
-        clients.set(snap.clientYcId, await db.oneOrNone(
+        clients.set(snap.clientYcId, await storage().oneOrNone(
           'SELECT id, name, is_blacklisted FROM clients WHERE salon_id = $1 AND yclients_client_id = $2', [salonId, snap.clientYcId]));
       }
       client = clients.get(snap.clientYcId);
@@ -583,6 +632,7 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
       if (at == null) continue;
       planned += 1;
       out.eligible += 1;
+      if (collect) collect({rule,snap,client,at,text:renderTemplate(rule.message_template,renderCtx)});
       if (!dryRun) {
         out.queued += await insertJob(salonId, rule, snap, client, at, renderTemplate(rule.message_template, renderCtx),
           { meta: { backfill: true }, reviveCancelled: false });
@@ -596,6 +646,6 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
 }
 
 module.exports = {
-  handleRecordEvent, backfillReminders, cancelPending, _loadState: loadState,
+  handleRecordEvent, handleEvent, saveState, insertJob, backfillReminders, cancelPending, _loadState: loadState,
   AFTER_VISIT_MAX_AGE_MS, NOTIFY_LOCK_NS, LOCK_SLOTS, SLOT_WAIT_MS, LOCK_TIMEOUT_MS,
 };

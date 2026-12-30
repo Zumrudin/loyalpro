@@ -302,6 +302,7 @@ async function prepare(salon, draft, opts = {}) {
   }
   if (draft.action === 'edit') {
     const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.live(salon), availability, opts.paid === true, opts.appointmentAccess);
+    if (Array.isArray(patch.record_labels)) patch.record_labels = m.recordExtras(patch).record_labels;
     if (draft.edit.client) {
       const { name, phone } = draft.edit.client;
       patch.client = await require('./booking-client').forDispatch(salon, {clientName:name, clientPhone:phone}, true);

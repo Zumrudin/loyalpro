@@ -175,9 +175,9 @@ test('route ids: negative accepted, zero and junk rejected', () => {
   expect(m.nonZeroId('8')).toBe(8);
   for (const v of ['0', 'nope', '1.5', '', '-']) expect(() => m.nonZeroId(v)).toThrow();
 });
-test('local labels with a cold cache are an empty list (review T2)', async () => {
+test('a cold directory offers the local notification category', async () => {
   reference.getReference.mockResolvedValue(null);
-  await expect(sources.local(salon).labels()).resolves.toEqual([]);
+  await expect(sources.local(salon).labels()).resolves.toEqual([{ id: -1, title: 'Не отправлять уведомления' }]);
 });
 test('detail: «не уведомлять» — from the create step of a queued record, from prefs of a mirrored one (12.11.2026)', async () => {
   outbox = [{ id: 41, status: 'queued', yclients_record_id: null, updated_at: new Date().toISOString(),
