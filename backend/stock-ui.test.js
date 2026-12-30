@@ -655,29 +655,68 @@ test('checkout allocates split payments in kopecks, escaping sale details', () =
   expect(html).toContain('10,01');
 });
 
-test('certificate sale uses the shared editor and checkout, with a single full payment', async () => {
+test('certificate picker and typed product selection both render one code per certificate', () => {
   const { ctx, get, run } = harness();
-  const submit = jest.fn();
+  const state = run('_stockSale');
+  state.certTypes = [{id:8,title:'Gift',price:90},{id:9,title:'Batch',price:40,preprinted:true}];
+  const items = ctx.stockSaleItems([{id:8,title:'Cream',sale_price:5}],{types:[{id:8,title:'Pass',price:25}]},state.certTypes);
+  expect(items.map(i=>i.key)).toEqual(['g8','a8','c8','c9']);
+  const mixed = ctx.stockSaleMerge([],items);
+  expect(mixed).toHaveLength(4);
+  const html = ctx.stockLinesHtml('stockSale',mixed,[]);
+  expect(html).toContain('c8 — Gift');
+  expect(html).toContain('data-certificate-type="8"');
+  expect(html.match(/data-certificate-code/g)).toHaveLength(2);
+  expect(html.match(/data-generate-code/g)).toHaveLength(2);
+  expect(html).toContain('Номер из тиража');
+  ctx.stockReadLines = () => [{goodRowId:0}];
+  ctx.stockLineGood('stockSale',0,'c8 — Gift');
+  expect(get('stockSaleLines').innerHTML).toContain('data-certificate-code');
+  expect(state.lines[0]).toMatchObject({certificateId:8,costPerUnit:90});
+  expect(ctx.stockSaleCodeFields(2,['TEST01','TEST02'],state.certTypes[0]).match(/data-certificate-code/g)).toHaveLength(2);
+});
+
+test.each(['cash','card'])('one %s click submits immediately, only confirmed payment turns green', async method => {
+  const { ctx, get, run } = harness();
   const modal = get('stockSaleModal');
-  modal.setAttribute = jest.fn();
-  const checkout = get('stockSaleCheckout');
-  checkout.querySelector = () => ({ focus() {} });
+  modal.classList.add = jest.fn();
+  const section = get('stockSaleCheckout');
+  section.querySelector = () => ({focus() {}});
   get('stockSaleSplit').querySelector = () => ({});
-  ctx.stockSaleOpenCertificate({date: ctx.stockSaleDateFields('2026-12-29T14:37', true), fields: ''},
-    { submit, locked: () => false });
-  expect(get('stockSaleBody').innerHTML).toContain('stockSaleClientSearch');
-  expect(get('stockSaleBody').innerHTML).not.toContain('stockSalePhone');
-  expect(get('stockSaleBody').innerHTML).toContain('required readonly');
-  expect(get('stockSaleSaveUnpaid').hidden).toBe(true);
-  ctx.stockSaleCheckout([{title:'Synthetic',qty:1,amount:9000}],9000);
-  expect(checkout.innerHTML).toContain('data-tab="split" hidden');
-  expect(get('stockSaleSave').disabled).toBe(true);
-  checkout.onclick({target:{closest:()=>({dataset:{method:'cash'}})}});
-  expect(get('stockSaleSave').disabled).toBe(false);
-  await ctx.stockSaveSale({preventDefault(){},submitter:get('stockSaleSave'),target:modal});
-  expect(submit).toHaveBeenCalledWith(modal,expect.objectContaining({remaining:0,parts:[{method:'cash',amount:9000}]}));
-  expect(run('_stockSale.checkout.total')).toBe(9000);
-  expect(ctx.api).not.toHaveBeenCalled();
+  ctx.stockRefreshAfterWrite = jest.fn();
+  ctx.stockReadLines = () => [{certificateId:3,qty:1,codes:['TEST01'],costPerUnit:90,discount:0}];
+  run('_stockSale.certTypes=[{id:3, price:90}]');
+  ctx.stockSaleCheckout([{title:'Synthetic',qty:1,certificateId:3,amount:9000}],9000);
+  expect(section.innerHTML).toContain('data-tab="split" hidden');
+  expect(get('stockSaleActions').style.display).toBe('none');
+  let done;
+  ctx.stockApi = jest.fn(()=>new Promise(resolve=>{done=resolve;}));
+  const click = () => section.onclick({target:{closest:()=>({dataset:{method}})}});
+  const result = click();
+  click();
+  expect(ctx.stockApi).toHaveBeenCalledTimes(1);
+  expect(ctx.stockApi).toHaveBeenCalledWith('/sales',expect.objectContaining({
+    payments:[{method,amount:90}],lines:[],certificates:[{typeId:3,code:'TEST01',expectedPrice:90}],
+  }));
+  expect(modal.classList.add).not.toHaveBeenCalled();
+  done({document:{paymentStatus:'paid',outstandingAmount:0,certificates:[{title:'Synthetic',code:'TEST01'}]}});
+  await result;
+  expect(modal.classList.add).toHaveBeenCalledWith('sale-paid');
+  expect(get('stockSaleBody').innerHTML).toContain('Всё оплачено');
+  expect(get('stockSaleBody').innerHTML).toContain('TEST01');
+});
+
+test('failed payment preserves the basket, without a paid state', async () => {
+  const {ctx,get,run} = harness();
+  run('_stockSale.checkout={total:100,remaining:0,parts:[],items:[]}');
+  get('stockSaleCheckout').replaceChildren = jest.fn();
+  get('stockSaleSave').focus = jest.fn();
+  ctx.stockSaleDraft = () => ({});
+  ctx.stockApi = jest.fn().mockRejectedValue(Object.assign(new Error('Отказ'),{status:409}));
+  await ctx.stockSubmitSale('paid');
+  expect(get('stockSaleError').textContent).toBe('Отказ');
+  expect(get('stockSaleEditor').hidden).toBe(false);
+  expect(get('stockSaleBody').innerHTML).not.toContain('Всё оплачено');
 });
 
 test('certificate cancellation checks eligibility and retries the same refund without a stock cancellation', async () => {

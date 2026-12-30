@@ -457,16 +457,18 @@ function stockRemoveLineAttrs(prefix, index) {
   return UIEvents.attrs("click","stock-docs-20",[String(prefix),UIEvents.value(index)]);
 }
 function stockLinesHtml(prefix, lines, goods) {
-  if (prefix === 'stockSale')
+  if (prefix === 'stockSale') {
+    const extra = stockSaleItems([], _stockSale.catalog || {}, _stockSale.certTypes);
     return (
-      `<datalist id="${prefix}Goods">${goods.map((g) => `<option value="${Number(g.id)} — ${stockEsc(g.title)}"></option>`).join('')}</datalist>` +
-      `<div class="stock-sale-line-head"><span>№</span><span>${_stockSale.passOnly ? 'Абонемент' : 'Товар'}</span><span>Цена, ₽</span><span>Количество</span><span>Скидка, %</span><span>Сумма, ₽</span><span></span></div>${lines.map((l, i) => {
+      `<datalist id="${prefix}Goods">${extra.map(item => `<option value="${item.key} — ${stockEsc(item.title)}"></option>`).join('')}${goods.map((g) => `<option value="${Number(g.id)} — ${stockEsc(g.title)}"></option>`).join('')}</datalist>` +
+      `<div class="stock-sale-line-head"><span>№</span><span>${_stockSale.passOnly ? 'Позиция' : 'Товар'}</span><span>Цена, ₽</span><span>Количество</span><span>Скидка, %</span><span>Сумма, ₽</span><span></span></div>${lines.map((l, i) => {
         const g = goods.find((g) => Number(g.id) === Number(l.goodRowId));
         const amount = Math.round(Number(l.qty || 0) * Number(l.costPerUnit || 0) * (1 - Number(l.discount || 0) / 100) * 100) / 100;
-        if (l.typeId) return stockSaleAbonementLineHtml(l, i, amount);
+        if (l.typeId || l.certificateId) return stockSaleCodeLineHtml(l, i, amount);
         return `<div class="stock-sale-line" data-stock-line="${i}"><span>${i+1}</span><label><input data-field="good" aria-label="Товар" list="${prefix}Goods" value="${g?Number(g.id)+' — '+stockEsc(g.title):''}" required placeholder="Название или артикул" ${UIEvents.attrs("input","stock-docs-18",[String(prefix)])} ${UIEvents.attrs("change","stock-docs-19",[String(prefix),UIEvents.value(i)])}><select data-field="unitType" aria-label="Единица"><option value="1" ${l.unitType===1?'selected':''}>${stockEsc(g?.unit||'Продажи')}</option><option value="2" ${l.unitType===2?'selected':''}>${stockEsc(g?.service_unit||'Списания')}</option></select></label><label><input data-field="costPerUnit" aria-label="Цена, ₽" type="number" min="0" step="0.01" value="${Number(l.costPerUnit)||0}" required></label><label><input data-field="qty" aria-label="Количество" type="number" min="0.0001" step="any" required value="${Number(l.qty)||1}"></label><label><input data-field="discount" aria-label="Скидка, %" type="number" min="0" max="100" step="any" value="${Number(l.discount)||0}"></label><span data-stock-line-total>${stockMoney(amount)}</span><button type="button" aria-label="Удалить товар" ${stockRemoveLineAttrs(prefix,i)}>Удалить</button></div>`;
       }).join('')}`
     );
+  }
   return (
     `<datalist id="${prefix}Goods">${goods.map((g) => `<option value="${Number(g.id)} — ${stockEsc(g.title)}"></option>`).join('')}</datalist>` +
     lines
@@ -480,10 +482,10 @@ function stockLinesHtml(prefix, lines, goods) {
 function stockReadLines(prefix) {
   return [...stockEl(prefix + 'Lines').querySelectorAll('[data-stock-line]')].map((row) => {
     const v = (k) => row.querySelector('[data-field="' + k + '"]').value;
-    if (row.dataset.abonementType) {
+    if (row.dataset.abonementType || row.dataset.certificateType) {
       return {
-        typeId: Number(row.dataset.abonementType),
-        codes: [...row.querySelectorAll('[data-pass-code]')].map(input => input.value.trim()),
+        ...(row.dataset.certificateType ? {certificateId:Number(row.dataset.certificateType)} : {typeId:Number(row.dataset.abonementType)}),
+        codes: [...row.querySelectorAll('[data-pass-code],[data-certificate-code]')].map(input => input.value.trim()),
         title: row.querySelector('.stock-sale-abonement-title strong').textContent,
         qty: Number(v('qty')),
         costPerUnit: Number(v('costPerUnit')),
@@ -509,6 +511,13 @@ function stockRenderLines(prefix) {
 }
 function stockUpdateTotal(prefix) {
   if (prefix === 'stockSale') {
+    const hasCertificates = !!stockEl(prefix + 'Lines').querySelector('[data-certificate-type]');
+    stockEl('stockSaleSaveUnpaid').hidden = _stockSale.passOnly || hasCertificates;
+    const gift = stockEl('stockSaleGift');
+    if (gift) {
+      gift.disabled = hasCertificates;
+      if (hasCertificates) gift.checked = false;
+    }
     for (const row of stockEl(prefix + 'Lines').querySelectorAll('[data-stock-line]')) {
       const v = (k) => Number(row.querySelector('[data-field="' + k + '"]')?.value || 0);
       const cell = row.querySelector('[data-stock-line-total]');
@@ -519,6 +528,13 @@ function stockUpdateTotal(prefix) {
   if (el) el.textContent = 'Итого: ' + stockMoney(stockLinesTotal(stockReadLines(prefix)) / 100);
 }
 function stockAddLine(prefix) {
+  if (prefix === 'stockSale') {
+    const empty = [...stockEl('stockSaleLines').querySelectorAll('[data-field=good]')].find(input => !input.value.trim());
+    if (empty) {
+      empty.focus();
+      return;
+    }
+  }
   const s = stockLineState(prefix);
   s.lines = stockReadLines(prefix);
   s.lines.push({ qty: 1, unitType: 1, costPerUnit: 0, discount: 0 });
@@ -533,7 +549,16 @@ function stockRemoveLine(prefix, i) {
 function stockLineGood(prefix, i, value) {
   const s = stockLineState(prefix);
   s.lines = stockReadLines(prefix);
-  const g = s.goods.find((g) => Number(g.id) === Number(value.split(' — ')[0]));
+  const key = value.split(' — ')[0];
+  if (prefix === 'stockSale' && /^[ac]\d+$/.test(key)) {
+    const item = stockSaleItems([],s.catalog || {},s.certTypes).find(item => item.key === key);
+    if (item) {
+      s.lines[i] = stockSaleMerge([], [item])[0];
+      stockRenderLines(prefix);
+      return;
+    }
+  }
+  const g = s.goods.find((g) => Number(g.id) === Number(key));
   if (g) {
     s.lines[i].goodRowId = Number(g.id);
     s.lines[i].costPerUnit = Number(g.local_sale_price ?? g.sale_price) || 0;

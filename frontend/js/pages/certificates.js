@@ -12,24 +12,12 @@ const certificatesPage = (() => {
   const can = right => ME?.certificateAccess?.[right] === true;
   const allowed = () => can('viewCertificates');
   const canSell = () => allowed() && can('sellCertificate');
-  const canBackdate = () => ['owner', 'admin'].includes(ME?.role);
   const personal = item => item.ownerClientId != null;
   const restricted = item => Array.isArray(item.serviceIds) && item.serviceIds.length > 0;
   const manualRedeem = item => !personal(item) && !restricted(item) && can('redeemCertificate');
   const batchAllowed = type => type?.preprinted && !type.archived && allowed() &&
     can('manageCertificateTypes') && can('revealCertificateCode');
   const restrictedHint = 'Применяется только в визитах, где все платные услуги входят в список.';
-  const moscowInput = () => new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short'
-  }).format(new Date()).replace(' ', 'T');
-  function earliestSale(dateTime) {
-    const [year, month, day] = dateTime.slice(0, 10).split('-').map(Number);
-    const previous = new Date(Date.UTC(year, month - 2, 1));
-    const days = new Date(Date.UTC(year, month - 1, 0)).getUTCDate();
-    previous.setUTCDate(Math.min(day, days));
-    return previous.toISOString().slice(0, 10) + dateTime.slice(10);
-  }
-
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = value => rubles.format(value);
   const date = value => value ? String(value).slice(0, 10).split('-').reverse().join('.') : 'Бессрочно';
@@ -52,7 +40,7 @@ const certificatesPage = (() => {
   };
   let tab = 'passes', query = '', number = 1, revision = 0;
   let dialog, mode, current, draft, busy = false, reading = false, modalRevision = 0;
-  let types = [], saleTypes = [], currentEvents = [], revealedCode = '', redeemCode = '', correction, saleContext;
+  let types = [], currentEvents = [], revealedCode = '', redeemCode = '', correction;
   const pending = new Map();
 
   function initialize() {
@@ -148,8 +136,7 @@ const certificatesPage = (() => {
   }
 
   function message(value) {
-    if (mode === 'sell' && !dialog.open && stockEl('stockSaleModal').open) stockEl('stockSaleError').textContent = value;
-    else dialog.querySelector('.gc-error').textContent = value;
+    dialog.querySelector('.gc-error').textContent = value;
   }
 
   function close() {
@@ -159,7 +146,7 @@ const certificatesPage = (() => {
     dialog.close();
     dialog.querySelector('.gc-modal').replaceChildren();
     message('');
-    current = draft = correction = saleContext = null;
+    current = draft = correction = null;
     currentEvents = [];
     revealedCode = redeemCode = '';
   }
@@ -256,141 +243,30 @@ const certificatesPage = (() => {
     }
   }
 
-  const clientLabel = client => client.name
-    ? client.name + ' · №' + client.id : 'Клиент №' + client.id;
-
   async function sell(context = {}) {
-    if (!page || !canSell() || busy || dialog?.open || stockEl('stockSaleModal').open || _stockSale.busy) return;
+    if (!page || !canSell() || busy || dialog?.open) return;
     if (!dialog) initialize();
-    mode = 'sell';
-    saleContext = context;
-    draft = pending.get('sell') || null;
-    const token = ++modalRevision;
-    show('Продажа сертификата', '<p role="status">Загрузка формы…</p>');
-    try {
-      const [data, saleOptions] = await Promise.all([
-        call('GET', '/types'),
-        call('GET', '/sale-options')
-      ]);
-      if (token !== modalRevision || !canSell()) return;
-      saleTypes = data.types.filter(type => !type.archived || String(type.id) === String(draft?.body.typeId));
-      if (!saleTypes.length && !draft) {
-        return show('Продажа сертификата', '<p>Для продажи нужен действующий тип сертификата.</p>' + (can('manageCertificateTypes') ? button('new', 'Создать тип', true) : ''));
-      }
-      const saved = draft?.body;
-      const buyer = !saved ? context.client : saved.buyerClientId && {
-        id: saved.buyerClientId,
-        name: String(context.client?.id) === String(saved.buyerClientId) ? context.client.name : null
-      };
-      const dateMax = moscowInput();
-      const saleSelect = (name, list, label, initial) => '<select name="' + name + '">' +
-        options({ '': 'Не выбран', ...Object.fromEntries(list.map(row => [row.id, row[label]])) }, (saved ? saved[name] : initial) ?? '') + '</select>';
-      dialog.close();
-      const editor = stockSaleOpenCertificate({
-        date: stockSaleDateFields(saved?.soldAt || dateMax, !canBackdate()),
-        fields: '<div class="stock-sale-meta">' + field('Сотрудник', saleSelect('staffId', saleOptions.staff, 'name', context.staffId)) +
-        field('Склад', saleSelect('storageId', saleOptions.storages, 'title', context.storageId ||
-          (saleOptions.storages.length === 1 ? saleOptions.storages[0].id : null))) + '</div>' +
-        '<section class="stock-sale-lines"><div class="stock-sale-meta">' +
-        field('Сертификат', '<select name="typeId" required>' + options(Object.fromEntries(saleTypes.map(type =>
-          [type.id, type.title + ' · ' + (type.minNominal != null ? nominalRange(type) : money(type.price))])), saved?.typeId) + '</select>') +
-        '<div data-sale-nominal hidden>' + field('Номинал и цена, ₽', '<input type="number" name="nominal" step="1" value="' + esc(saved?.nominal) + '" required disabled>') + '</div>' +
-        '<div class="stock-pass-codes"><label>Код сертификата<span><input name="code" maxlength="32" pattern="[A-Z0-9]{6,32}" value="' +
-        esc(saved?.code) + '" placeholder="Автоматически при продаже" autocomplete="off" spellcheck="false" aria-describedby="gc-code-note">' +
-        '<button type="button" data-gc="suggest" aria-label="Сгенерировать код" title="Сгенерировать код">⟳</button></span></label></div></div>' +
-        '<p class="gc-muted" id="gc-code-note"></p>' +
-        '<div class="stock-sale-add"><p id="stockSaleTotal" aria-live="polite"></p></div></section>' +
-        '<details class="stock-sale-comment"><summary>Предпросмотр сертификата</summary><div class="gc-preview"></div></details>'
-      }, {
-        buyer: buyer && { id: buyer.id, displayName: clientLabel(buyer) },
-        search: query => call('POST', '/clients', { query }),
-        submit: submitSale, close, locked: () => Boolean(draft)
-      });
-      editor.addEventListener('click', clickAction);
-      editor.addEventListener('input', event => {
-        if (event.target.name === 'code') event.target.value = event.target.value.toUpperCase();
-        if (event.target.name === 'typeId') {
-          editor.form.elements.nominal.value = '';
-          editor.form.elements.code.value = '';
+    return stockSaleOpen({
+      kind: 'certificate', clientId: context.client?.id, client: context.client,
+      staffYcId: context.staffId, storageId: context.storageId,
+      onSold: () => {
+        if (page.classList.contains('active')) {
+          query = '';
+          number = 1;
+          page.querySelector('.gc-search').reset();
+          void load('passes');
         }
-        preview();
-      });
-      preview();
-      if (draft) {
-        editor.disabled = true;
-        openPayment(editor.form, saved.method);
-        lockPayment();
-        message('Предыдущая продажа ожидает подтверждения сервера. Повторите сохранение.');
-      }
-    } catch (error) {
-      if (token === modalRevision) message(error.message);
-    }
+        return context.onSold?.();
+      },
+    });
   }
 
-  function preview() {
-    const form = stockEl('stockSaleEditor').form;
-    const { typeId, code, nominal } = form.elements;
-    const type = saleTypes.find(item => String(item.id) === typeId.value);
-    if (!type) return;
-    const preprinted = type.preprinted === true;
-    code.required = preprinted;
-    form.querySelector('[data-gc=suggest]').hidden = preprinted;
-    form.querySelector('#gc-code-note').textContent = preprinted
-      ? 'Введите номер из тиража этого типа, от 6 до 32 латинских букв и цифр. Доступно: ' + (type.availableCount ?? '—') + '.'
-      : 'От 6 до 32 латинских букв и цифр. Пустое поле — автоматический код при продаже.';
-    const variable = type.minNominal != null;
-    form.querySelector('[data-sale-nominal]').hidden = !variable;
-    nominal.disabled = !variable;
-    if (variable) {
-      nominal.min = type.minNominal;
-      nominal.max = type.maxNominal;
-    }
-    const value = variable ? Number(nominal.value || type.minNominal) : type.nominal;
-    form.querySelector('.gc-preview').innerHTML = gift({ ...type, nominal: value }, code.value, true);
-    stockEl('stockSaleTotal').textContent = variable && !nominal.value ? 'Введите сумму от ' + nominalRange(type) + '.'
-      : 'К оплате ' + money(variable ? value : type.price);
-  }
-
-  function openPayment(form, method) {
-    const type = saleTypes.find(item => String(item.id) === form.elements.typeId.value);
-    const total = (type.minNominal == null ? type.price : Number(form.elements.nominal.value)) * 100;
-    stockSaleCheckout([{ title: type.title, qty: 1, amount: total }], total, method);
-  }
-
-  function lockPayment() {
-    stockEl('stockSaleCheckout').inert = true;
-    stockEl('stockSaleSave').textContent = 'Повторить сохранение';
-  }
-
-  function submitSale(form, checkout) {
-    if (!canSell() || busy || reading || mode !== 'sell') return;
-    message('');
-    if (!draft) {
-      const fields = Object.fromEntries(new FormData(form));
-      const type = saleTypes.find(item => String(item.id) === fields.typeId);
-      if (!type) return;
-      const dateTime = stockSaleDateValue();
-      if (canBackdate() && (dateTime > moscowInput() || dateTime < earliestSale(moscowInput()))) {
-        return message('Укажите дату продажи за последний месяц по московскому времени.');
-      }
-      if (type.preprinted && !/^[A-Z0-9]{6,32}$/.test(fields.code || '')) return message('Введите номер из тиража этого типа.');
-      if (!_stockSale.clientId && stockEl('stockSaleClientSearch').value.trim()) return message('Выберите клиента из списка или очистите поиск.');
-      if (!checkout) return openPayment(form);
-      if (checkout.remaining !== 0 || checkout.parts.length !== 1 ||
-          checkout.total !== (type.minNominal == null ? type.price : Number(fields.nominal)) * 100) {
-        return message('Выберите один способ оплаты на всю сумму.');
-      }
-      const body = { typeId: Number(fields.typeId), method: checkout.parts[0].method, requestId: crypto.randomUUID() };
-      if (canBackdate()) body.soldAt = dateTime + ':00+03:00';
-      body.code = fields.code;
-      if (_stockSale.clientId) body.buyerClientId = Number(_stockSale.clientId);
-      for (const key of ['staffId', 'storageId', 'nominal']) {
-        if (fields[key]) body[key] = Number(fields[key]);
-      }
-      draft = { body };
-    }
-    pending.set('sell', draft);
-    return write(form, '/passes', draft.body, 'sell');
+  function openSold(item) {
+    if (!allowed() || busy || dialog?.open) return;
+    if (!dialog) initialize();
+    revealedCode = can('revealCertificateCode') && /^[A-Z0-9]{6,32}$/.test(item.code) ? item.code : '';
+    show('Сертификат', '<p role="status">Загрузка карточки…</p>');
+    return detail(item.id, true);
   }
 
   async function detail(id, preserveCode = false) {
@@ -578,9 +454,7 @@ const certificatesPage = (() => {
 
   async function write(form, path, body, retry) {
     const token = modalRevision;
-    const selling = retry === 'sell';
-    if (selling) _stockSale.busy = true;
-    const submit = selling ? stockEl('stockSaleSave') : form.querySelector('button:not([type="button"])');
+    const submit = form.querySelector('button:not([type="button"])');
     const fields = form.querySelector('fieldset');
     busy = true;
     submit.disabled = true;
@@ -596,16 +470,6 @@ const certificatesPage = (() => {
         close();
         load('types');
       } else {
-        if (mode === 'sell') {
-          stockSaleClearCertificate();
-          stockEl('stockSaleModal').close();
-          revealedCode = !personal(result.item) && can('revealCertificateCode') && /^[A-Z0-9]{6,32}$/.test(result.item.code) ? result.item.code : '';
-          query = '';
-          number = 1;
-          page.querySelector('.gc-search').reset();
-          const refresh = saleContext?.onSold;
-          if (refresh) void Promise.resolve().then(refresh).catch(() => {});
-        }
         redeemCode = '';
         present({ ...result.item, code: mask(result.item) }, []);
         if (page.classList.contains('active')) load('passes');
@@ -624,17 +488,9 @@ const certificatesPage = (() => {
       if (mode === 'confirm-correction') {
         confirmCorrection(correction.action, correction.item, correction.source, body);
       }
-      if (selling) {
-        if (draft) lockPayment();
-        else {
-          stockEl('stockSaleCheckout').inert = false;
-          stockSaleBack();
-        }
-      }
       message(error.message);
     } finally {
       busy = false;
-      if (selling) _stockSale.busy = false;
       submit.disabled = false;
     }
   }
@@ -739,28 +595,6 @@ const certificatesPage = (() => {
     }
   }
 
-  async function suggest() {
-    if (!can('sellCertificate')) return;
-    const token = modalRevision;
-    const form = stockEl('stockSaleEditor').form;
-    const trigger = form.querySelector('[data-gc="suggest"]');
-    if (trigger.hidden || form.elements.code.disabled) return;
-    reading = true;
-    trigger.disabled = true;
-    message('');
-    try {
-      const result = await call('POST', '/suggest');
-      if (token !== modalRevision || !allowed()) return;
-      form.elements.code.value = result.code;
-      preview();
-    } catch (error) {
-      if (token === modalRevision) message(error.message);
-    } finally {
-      trigger.disabled = false;
-      if (token === modalRevision) reading = false;
-    }
-  }
-
   function print() {
     if (!current || personal(current) || !can('revealCertificateCode') || !revealedCode || current.status !== 'active' || current.balance !== current.nominal) return;
     const card = dialog.querySelector('.gc-gift').cloneNode(true);
@@ -788,7 +622,6 @@ const certificatesPage = (() => {
       case 'sell': sell(); break;
       case 'detail': detail(trigger.dataset.id); break;
       case 'close': close(); break;
-      case 'suggest': if (!reading) suggest(); break;
       case 'load-services': loadServices(trigger.closest('form')); break;
       case 'batch': {
         const type = types.find(item => String(item.id) === trigger.dataset.id);
@@ -845,12 +678,11 @@ const certificatesPage = (() => {
     if (typeof resetCertificateBatch === 'function') resetCertificateBatch();
     revision++;
     modalRevision++;
-    if (clearPending) pending.clear();
-    if (mode === 'sell' && typeof stockSaleClearCertificate === 'function' && _stockSale.certificate) {
-      stockSaleClearCertificate();
-      stockEl('stockSaleModal').close();
+    if (clearPending) {
+      pending.clear();
+      if (typeof stockSaleResetCertificates === 'function') stockSaleResetCertificates();
     }
-    current = draft = correction = saleContext = null;
+    current = draft = correction = null;
     currentEvents = [];
     revealedCode = redeemCode = '';
     mode = null;
@@ -859,7 +691,6 @@ const certificatesPage = (() => {
     number = 1;
     tab = 'passes';
     types = [];
-    saleTypes = [];
     if (!dialog) return;
     if (dialog.open) dialog.close();
     page.querySelector('.gc-search').reset();
@@ -909,7 +740,8 @@ const certificatesPage = (() => {
     void refresh();
   }
 
-  return { load, reset, sell, canSell, canView: allowed, mountClient };
+  return { load, reset, sell, canSell, canView: allowed, mountClient, openSold,
+    preview: (type, nominal, code) => gift({...type, nominal}, code, true) };
 })();
 
 function loadCertificates() { return certificatesPage.load(); }

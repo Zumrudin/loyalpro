@@ -425,7 +425,7 @@ async function checkSale(c, salon, fields, snapshot) {
   return terms;
 }
 
-async function sell(c, salon, user, body) {
+async function sell(c, salon, user, body, checkoutHash) {
   const typeId = id(body.typeId);
   const code = normalCode(body.code);
   const { method } = body;
@@ -433,6 +433,7 @@ async function sell(c, salon, user, body) {
   const request = requestId(body.requestId);
   const fields = saleFields(body);
   const payload = { typeId, code, method, actorId: user, ...fields };
+  if (checkoutHash) payload.checkoutHash = checkoutHash;
   await lockNumbers(c, salon);
   const existing = await replay(c, salon, request, 'sale', payload);
   if (existing) {

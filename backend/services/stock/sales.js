@@ -101,7 +101,27 @@ function paymentErrors(body, total) {
   return errors;
 }
 
-async function create(salonId, userId, body, { authorizeAbonement, paidAbonementsOnly = false } = {}) {
+async function create(salonId, userId, body, options = {}) {
+  if (body?.certificates === undefined) return createStock(salonId, userId, body, options);
+  if (!options.authorizeCertificate) m.fail('Нет права продавать сертификаты.', 403);
+  if (!validUuid(body.requestId)) validation(['requestId: UUID.']);
+  const cart = require('./sale-certificates').prepare(body);
+  const checkout = async (q, post) => {
+    const access = await options.authorizeCertificate(q);
+    if (!access?.sellCertificate || !access.viewCertificates) m.fail('Нет права продавать сертификаты.', 403);
+    const doc = post ? await post(q) : null;
+    try {
+      return await cart.issue(q, salonId, userId, access, doc);
+    } catch (e) {
+      if ([400,403,404,409].includes(e.status)) m.fail(e.message, e.status, 'certificate_sale');
+      throw e;
+    }
+  };
+  if (!cart.mixed) return transaction(salonId, q => checkout(q));
+  return createStock(salonId, userId, cart.stockBody, options, checkout, cart.hash);
+}
+
+async function createStock(salonId, userId, body, { authorizeAbonement, paidAbonementsOnly = false }, checkout, checkoutHash) {
   const b = body || {};
   const abonements = saleAbonements.requested(b.abonements);
   const hasAbonements = abonements.length > 0;
@@ -133,6 +153,9 @@ async function create(salonId, userId, body, { authorizeAbonement, paidAbonement
       !['number', 'string'].includes(typeof p.amount) || !Number.isSafeInteger(m.kop(p.amount)) || m.kop(p.amount) <= 0))
     result.errors.push('Укажите положительную сумму оплаты наличными или картой.');
   if (result.errors.length) validation(result.errors);
+  const certificateGoods = new Set(goods.filter(g => g.loyalty_certificate_type_id != null).map(g => Number(g.id)));
+  if (result.normalized.lines.some(line => certificateGoods.has(line.goodRowId)))
+    validation(['Для продажи сертификата выберите тип и укажите код.']);
   if (!hasAbonements && authorizeAbonement) {
     const passGoods = new Set(goods.filter(good => good.loyalty_abonement_type_id != null).map(good => Number(good.id)));
     if (result.normalized.lines.some(line => passGoods.has(line.goodRowId))) await authorizeAbonement();
@@ -144,10 +167,11 @@ async function create(salonId, userId, body, { authorizeAbonement, paidAbonement
   const { lines, ...normalized } = result.normalized;
   const goodsClient = hasAbonements ? null : await resolveClient(salonId, b);
   const requestId = b.requestId ? b.requestId.toLowerCase() : null;
-  return transaction(salonId, async q => {
+  const post = async q => {
     if (requestId) await q('SELECT pg_advisory_xact_lock($1, hashtext($2))', [salonId, requestId]);
     const client = goodsClient || await resolveAbonementClient(q, salonId, b.clientId, phone);
-    const requestHash = requestId ? createRequestHash({ userId, body: b, normalized, lines, client, abonements }) : null;
+    let requestHash = requestId ? createRequestHash({ userId, body: b, normalized, lines, client, abonements }) : null;
+    if (checkoutHash) requestHash = crypto.createHash('sha256').update(requestHash + checkoutHash).digest('hex');
     if (requestId) {
       const existing = await store.documentByRequestId(salonId, requestId, q);
       if (existing) {
@@ -190,7 +214,8 @@ async function create(salonId, userId, body, { authorizeAbonement, paidAbonement
     if (hasAbonements && m.kop(summary.outstandingAmount) === 0)
       await saleAbonements.issue(q, salonId, userId, doc, sold);
     return { ...doc, lines, payments, warnings: result.warnings, ...summary, ...saleAbonements.response(sold) };
-  });
+  };
+  return transaction(salonId, checkout ? q => checkout(q, post) : post);
 }
 
 async function addPayment(salonId, userId, documentId, body, authorizeAbonement) {

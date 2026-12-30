@@ -329,4 +329,48 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
     expect(await eligible()).toBe(false);
   });
 
+  test('one checkout issues certificates, goods and passes exactly once, rolling back a partial failure', async () => {
+    const { CERTIFICATES_DDL } = require('./migrations');
+    await mockPool.query(`
+      ALTER TABLE finance_cashboxes ADD title text, ADD method text, ADD is_active boolean DEFAULT true,
+        ADD sort_order int DEFAULT 0, ADD opening_amount numeric, ADD acquiring_bank text, ADD acquiring_percent numeric, ADD acquiring_counterparty_id bigint;
+      CREATE TABLE finance_counterparties(salon_id int,id bigint,name text,is_active boolean);
+      INSERT INTO finance_cashboxes(salon_id,account_id,title,method) VALUES(1,-1,'Cash','cash');
+      CREATE TABLE finance_user_permissions(salon_id int,user_id int,policy jsonb);
+      UPDATE users SET role='owner' WHERE salon_id=1 AND id=4;
+      ${CERTIFICATES_DDL}
+      INSERT INTO gift_certificate_types(salon_id,id,title,price,nominal,theme,description,single_use)
+        VALUES(1,6,'Synthetic',100,125,'rose','',false),(2,8,'Other',100,125,'rose','',false);`);
+    const options = {authorizeCertificate: async () => ({viewCertificates:true,sellCertificate:true,canBackdate:true,revealCertificateCode:true})};
+    const request = draft({docDate:new Date(Date.now()-60000).toISOString(),storageId:2,
+      lines:[{goodRowId:3,qty:1,unitType:1,costPerUnit:15}],
+      certificates:['TEST01','TEST02'].map(code=>({typeId:6,code,expectedPrice:100})),
+      payments:[{method:'cash',amount:465}]});
+    const post = body => sales.create(1,4,body,options);
+    const totals = async () => (await mockPool.query(`SELECT
+      (SELECT count(*)::int FROM gift_certificates WHERE salon_id=1) AS gifts,
+      (SELECT count(*)::int FROM stock_documents WHERE salon_id=1) AS docs,
+      (SELECT count(*)::int FROM stock_movements WHERE salon_id=1) AS movements,
+      (SELECT count(*)::int FROM stock_sale_abonements WHERE salon_id=1) AS passes,
+      (SELECT sum(amount)::int FROM finance_operations WHERE salon_id=1 AND status='confirmed') AS paid`)).rows[0];
+    const before = await totals();
+    await expect(sales.create(1,4,request)).rejects.toMatchObject({status:403});
+    const [a,b] = await Promise.all([post(request),post(request)]);
+    expect(a.certificates).toEqual(b.certificates);
+    expect(a.certificates.map(c=>c.code)).toEqual(['TEST01','TEST02']);
+    expect(a.abonements).toHaveLength(1);
+    expect(a.paymentStatus).toBe('paid');
+    const after = await totals();
+    expect(after).toEqual({gifts:2,docs:before.docs+3,movements:before.movements+1,passes:before.passes+1,paid:before.paid+465});
+    const changed = {...request,certificates:[{...request.certificates[0],code:'TEST03'},request.certificates[1]]};
+    await expect(post(changed)).rejects.toMatchObject({status:409});
+    await expect(post({...changed,requestId:randomUUID()})).rejects.toMatchObject({status:409});
+    await expect(post({...changed,requestId:randomUUID(),certificates:[{...changed.certificates[0],typeId:8},request.certificates[1]]})).rejects.toMatchObject({status:404});
+    expect(await totals()).toEqual(after);
+    const single = {...request, requestId:randomUUID(),lines:[],abonements:[],clientId:null,certificates:[changed.certificates[0]],payments:[{method:'cash',amount:100}]};
+    await expect(post(single)).resolves.toMatchObject({paymentStatus:'paid',certificates:[{code:'TEST03'}]});
+    await expect(post({...single,requestId:randomUUID(),certificates:[{typeId:6,code:'TEST04',expectedPrice:1}],payments:[{method:'cash',amount:1}]})).rejects.toMatchObject({status:409});
+    expect((await totals()).paid).toBe(after.paid+100);
+  });
+
 });

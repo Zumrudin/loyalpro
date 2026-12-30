@@ -1,6 +1,7 @@
 'use strict';
 jest.mock('./db', () => ({ pool: { connect: jest.fn() }, db: { query: jest.fn(), any: jest.fn(), oneOrNone: jest.fn() } }));
 jest.mock('./services/stock/store');
+jest.mock('./services/resource-limits', () => ({ consumeRate: jest.fn() }));
 jest.mock('./services/stock/ledger', () => ({ postDocument: jest.fn() }));
 jest.mock('./services/yclients', () => ({ ycSearchClientIdByPhone: jest.fn() }));
 jest.mock('./services/finance-ops', () => ({ recordStockSalePayment: jest.fn(), cancelByStockDocument: jest.fn() }));
@@ -372,6 +373,20 @@ describe('sale API', () => {
     expect((await request('/documents/10/cancel', role, { reason: 'Test cancellation' })).status).toBe(403);
     expect(store.insertDocument).not.toHaveBeenCalled();
     expect(store.documentById).not.toHaveBeenCalled();
+  });
+  test('cart certificate grants come from the salon, and linked goods cannot skip issuance', async () => {
+    const { consumeRate } = require('./services/resource-limits');
+    const cart = body({lines:[],requestId:REQUEST_ID,certificates:[{typeId:1,code:'TEST01',expectedPrice:1}],
+      salonId:9,sellCertificate:true,allowReveal:true});
+    consumeRate.mockResolvedValueOnce(false).mockResolvedValue(true);
+    expect((await request('/sales','admin',cart)).status).toBe(429);
+    expect((await request('/sales','admin_cashier',cart)).status).toBe(403);
+    expect(q).toHaveBeenCalledWith(expect.stringContaining('staff_permission_assignments'),[1,4]);
+    expect(consumeRate).toHaveBeenCalledWith('certificate_code','1:4',60,60);
+    store.listGoods.mockResolvedValue([{id:3,stock_active:true,unit_equals:1,loyalty_certificate_type_id:12}]);
+    expect((await request('/sales','owner',body())).status).toBe(400);
+    expect(store.insertDocument).not.toHaveBeenCalled();
+    expect(fin.recordStockSalePayment).not.toHaveBeenCalled();
   });
   test('cashier can open narrow sale options without gaining warehouse access', async () => {
     getAbonementAccess.mockResolvedValue({ sellAbonement: true });

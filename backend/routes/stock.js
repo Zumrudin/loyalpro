@@ -25,7 +25,8 @@ const wrap = (label, fn) => async (req, res) => {
   try { await fn(req, res); } catch (e) {
     if (e instanceof StockError) return res.status(e.status).json({ error: e.message, code: e.code, ...(e.errors ? { errors: e.errors } : {}) });
     if (e && e.code === '23505') return res.status(409).json({ error: 'Такая запись уже есть.' });
-    logger.warn(`${label}: ${e && e.message}`);
+    if (label === 'sale-create' && req.body?.certificates !== undefined) logger.warn('sale-create: certificate checkout failed');
+    else logger.warn(`${label}: ${e && e.message}`);
     res.status(502).json({ error: 'unavailable' });
   }
 };
@@ -69,9 +70,18 @@ router.get('/sales/abonement-clients/:clientId', auth, saleStaff, passSaleLookup
 }));
 router.post('/sales', auth, saleStaff, wrap('sale-create', async (req, res) => {
   res.set('Cache-Control', 'no-store');
+  if (bodyOf(req).certificates !== undefined) {
+    const { consumeRate } = require('../services/resource-limits');
+    if (!await consumeRate('certificate_code', `${req.user.salonId}:${req.user.userId}`, 60, 60))
+      return res.status(429).json({ error: 'Слишком много попыток. Повторите через минуту.' });
+  }
   res.status(201).json({ document: await sales.create(req.user.salonId, req.user.userId, bodyOf(req), {
     authorizeAbonement: q => assertAbonementAccess(req, 'sellAbonement', q),
     paidAbonementsOnly: req.user.role === 'admin_cashier',
+    authorizeCertificate: async q => ({
+      ...await require('../services/certificate-access').getCertificateAccess(req.user, {query:q}),
+      canBackdate: req.user.role !== 'admin_cashier',
+    }),
   }) });
 }));
 
