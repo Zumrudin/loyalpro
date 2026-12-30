@@ -46,6 +46,10 @@ async function run(){
       request_hash text,status text,steps jsonb,overlay jsonb,create_outbox_id bigint,yclients_record_id bigint,
       released_at timestamptz,UNIQUE(salon_id,session_id));
     CREATE TABLE journal_financial_transactions(salon_id int,yclients_record_id bigint);
+    CREATE TABLE notification_settings(salon_id int,source_version int,event_source text,mode text);
+    CREATE TABLE gift_certificate_visit_uses(salon_id int,record_id bigint,event_id bigint,certificate_id bigint,undo_event_id bigint);
+    CREATE TABLE gift_certificate_events(salon_id int,certificate_id bigint,id bigint,amount numeric);
+    CREATE TABLE gift_certificates(salon_id int,id bigint,type_snapshot jsonb);
     CREATE TABLE finance_operations(id bigint,salon_id int,client_id int,method text,status text,kind text,amount numeric,
       yclients_record_id bigint,outbox_id bigint,step_op_id uuid,occurred_at timestamptz);
     INSERT INTO salons VALUES(1,51),(2,52);

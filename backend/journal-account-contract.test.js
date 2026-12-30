@@ -79,6 +79,10 @@ describe('current journal payment contract', () => {
         return { rows: [{ locked: true }] };
       }
       if (sql.includes('FROM journal_outbox') && sql.includes('session_id=$2')) return { rows: [] };
+      if (sql.includes('SELECT source_version FROM notification_settings')) {
+        expect(args).toEqual([salon.id]);
+        return { rows: [] };
+      }
       if (sql.includes('INSERT INTO journal_outbox')) {
         expect(args.slice(0, 3)).toEqual([salon.id, operationId, 4]);
         const [, , user_id, request_hash, recordId, , steps, overlay, status] = args;
