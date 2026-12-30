@@ -242,3 +242,30 @@ test('visit links the server-resolved salon client only on commit and rejects a 
   await certificate.commit(client, 3, 7, 10, 4, plan, steps, user);
   expect(client.query).toHaveBeenCalledWith(expect.stringContaining('outbox_id, client_id)'), [3, 10, 21, '90', 4, 42]);
 });
+
+test('all nonempty combinations of certificate, bonuses, cash and card share one visit balance', async () => {
+  const visit = { ...ctx, accounts: [{ id: 1, type_slug: 'cash' }, { id: 2, type_slug: 'cashless' }],
+    card: { id: 3, balance: 500 }, bonusPercent: 10, ledger: [], queued: [] };
+  const item = await selected(visit, 400);
+  const load = jest.spyOn(local, 'loadContext').mockResolvedValue(visit);
+  db.oneOrNone.mockImplementation(async sql => sql.includes('gift_certificates') ? certificateRow : { id: 3 });
+  const validate = (payments, withCertificate) => sessions.validate(3, sessions.parseSession({
+    recordId: 10, sessionId: '11111111-2222-4333-8444-555555555555', payments,
+    ...(withCertificate ? { certificates: [item] } : {}),
+  }), { ...rights, certificateActor: 7 });
+  const parts = [{ method: 'account', methodId: 1, amount: 120.01 },
+    { method: 'account', methodId: 2, amount: 199.99 },
+    { method: 'loyalty_card', methodId: 3, amount: 80 }];
+  try {
+    for (let mask = 1; mask < 16; mask++) {
+      const payments = parts.filter((_, i) => mask & (1 << i));
+      const result = await validate(payments, mask & 8);
+      const paid = payments.reduce((sum, p) => sum + Math.round(p.amount * 100), mask & 8 ? 40000 : 0);
+      expect(result.options.due).toBe((80000 - paid) / 100);
+      expect(result.steps.filter(s => s.kind === 'pay')).toHaveLength(payments.length);
+      expect(result.steps.filter(s => s.kind === 'certificate')).toHaveLength(mask & 8 ? 1 : 0);
+    }
+    await expect(validate([...parts, { ...parts[0], amount: 0.01 }], true)).rejects.toMatchObject({ status: 409 });
+    await expect(validate([{ ...parts[2], amount: 80.01 }], true)).rejects.toMatchObject({ status: 409 });
+  } finally { load.mockRestore(); }
+});

@@ -2861,3 +2861,93 @@ test('services expose certificate entry only for eligible saved visits and staff
     expect(render(patch)).not.toContain('jrServiceCertificateCode');
   }
 });
+
+function splitVisit(extra = {}) {
+ const h = harness();
+ h.run('journal.session=jrNewSession({recordId:8,payments:[]})');
+ const options = createOptions({due:20000,certificateAccess:{lookup:true},...extra});
+ options.methods[2].limit=2000;
+ options.methods[2].balance=3000;
+ h.context.jrPaymentShow(options);
+ h.get('jrPayTabDetailed').onclick();
+ const input=i=>h.get('jrPayAmount'+i);
+ const type=(i,value)=>{input(i).value=value;input(i).oninput();};
+ const cert=amount=>{
+  h.run('journal.payment.certificateChoices=[{id:7,title:"Подарок",available:20000}]');
+  h.get('jrCertificateAmount0').value=String(amount);
+  h.context.jrApplyCertificate(0);
+ };
+ return {...h,input,type,cert};
+}
+test.each([0,1])('split auto remainder follows manual account %i, certificate, bonus and undo', i=>{
+ const h=splitVisit(), other=1-i;
+ h.type(i,'10000');
+ expect(h.input(other).value).toBe('10000');
+ h.cert(3000);expect(h.input(other).value).toBe('7000');
+ h.type(2,'999,99');expect(h.input(other).value).toBe('6000,01');
+ h.context.jrPayMethod(2);expect(h.input(other).value).toBe('6000,01');
+ h.context.jrDropCertificate(0);expect(h.input(other).value).toBe('9000,01');
+ h.context.jrDropPayment(0);expect(h.input(other).value).toBe('10000');
+ h.cert(12500);expect(h.input(i).value).toBe('7500');expect(h.input(other).value).toBe('');
+ h.context.jrDropCertificate(0);expect(h.input(i).value).toBe('10000');
+ h.type(other,'9000');expect(h.input(i).value).toBe('11000');
+ h.type(other,'');expect(h.input(i).value).toBe('');
+});
+test('cash, bonus, certificate and card remain balanced after adding cash to the bill',()=>{
+ const h=splitVisit();h.type(1,'10000');h.context.jrPayMethod(1);
+ expect(h.input(0).value).toBe('10000');
+ h.cert(3000);h.type(2,'2000');h.context.jrPayMethod(2);
+ expect(h.input(0).value).toBe('5000');h.context.jrPayMethod(0);
+ expect(h.run('journal.payment.data.due')).toBe(0);
+ expect(h.run('jrSessionBody().payments.map(p=>p.amount)')).toEqual([10000,2000,5000]);
+ expect(h.run('journal.session.certificates[0].amount')).toBe(3000);
+});
+test('no automatic selection between ambiguous or disabled accounts',()=>{
+ const methods=createOptions().methods;
+ methods.push({...methods[0],id:15});
+ const h=splitVisit({methods});h.type(1,'10000');
+ expect(h.input(0).value).toBe('');expect(h.input(3).value).toBe('');
+ methods[3].configurationDisabled=true;
+ const single=splitVisit({methods});single.type(1,'10000');
+ expect(single.input(0).value).toBe('10000');expect(single.input(3).value).toBe('');
+});
+test('a pending arrival becomes stale when the other payment field changes',()=>{
+ const methods=createOptions().methods;
+ methods[0].requiresArrivalConfirmation=methods[1].requiresArrivalConfirmation=true;
+ const h=splitVisit({methods});
+ h.type(1,'10000');h.context.jrPayMethod(0);
+ const old=h.get('jrPayArrivalConfirm').onclick;
+ h.type(1,'12000');old();
+ expect(h.run('journal.session.payments.length')).toBe(0);
+ h.context.jrPayMethod(0);h.get('jrPayArrivalConfirm').onclick();
+ h.context.jrPayMethod(1);
+ expect(h.run('journal.session.payments.map(p=>p.amount)')).toEqual([8000,12000]);
+ h.context.jrDropPayment(0);
+ expect(h.run('journal.session.payments[0].confirmArrival')).toBe(true);
+ h.context.jrDropPayment(0);
+ expect(h.run('journal.payment.data.methods[0].requiresArrivalConfirmation')).toBe(true);
+});
+test('unfinished split is never silently saved, and accepting partial payment sends only applied rows',()=>{
+ const h=splitVisit();
+ h.context.jrSave=jest.fn();
+ h.type(1,'10000');h.context.jrPayDone();
+ expect(h.context.jrSave).not.toHaveBeenCalled();
+ h.context.jrPayMethod(1);h.context.jrPayDone();
+ expect(h.context.jrSave).not.toHaveBeenCalled();
+ h.context.confirm.mockReturnValue(true);h.context.jrPayDone();
+ expect(h.context.jrSave.mock.calls[0][0].payments).toEqual([{method:'account',methodId:5,amount:10000}]);
+});
+test('overlapping draft amounts are rejected without rewriting typed digits',()=>{
+ const h=splitVisit();h.type(2,'2000');h.type(0,'19000');
+ expect(h.input(0).value).toBe('19000');
+ expect(h.get('jrPaySubmit0').disabled).toBe(true);
+ expect(h.input(1).value).toBe('');
+ h.type(0,'15000');expect(h.input(1).value).toBe('3000');
+ h.type(1,'');expect(h.input(0).value).toBe('15000');
+});
+test('a certificate cannot be combined with a pending payment reversal',()=>{
+ const h=splitVisit({paid:[{id:7,method:'account',methodId:5,amount:100}]});
+ h.context.jrRemovePayment(0);h.cert(100);
+ expect(h.run('journal.session.certificates')).toBeUndefined();
+ expect(h.get('jrModalBody').innerHTML).not.toContain('jrCertificateLookup');
+});
