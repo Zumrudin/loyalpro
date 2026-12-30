@@ -323,6 +323,9 @@ test('certificate lookup checks independent permissions and rate limit before lo
   expect(resourceLimits.consumeRate).not.toHaveBeenCalled();
   certificateAccess.getCertificateAccess.mockResolvedValue({ viewCertificates: true, redeemCertificate: true });
   expect((await call('POST', path, { user, body: {} })).status).toBe(403);
+  certificateAccess.getCertificateAccess.mockResolvedValue({ viewCertificates: true, redeemCertificate: true, redeemCertificateWithoutCode: true });
+  expect((await call('POST', path, { user, body: { id: 21 } })).status).toBe(403);
+  expect(resourceLimits.consumeRate).not.toHaveBeenCalled();
   resourceLimits.consumeRate.mockResolvedValue(false);
   expect((await call('POST', path, { user, body: { code: 'TEST01' } })).status).toBe(429);
   expect(resourceLimits.consumeRate).toHaveBeenCalledWith('certificate_code', '3:4', 60, 60);

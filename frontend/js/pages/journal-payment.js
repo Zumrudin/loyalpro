@@ -374,8 +374,7 @@ function jrCertificateForfeitText(value) {
 
 function jrPaymentCertificates(p, session) {
   const lookup = jrCertificateCan(p, 'lookup');
-  const lookupOwner = jrCertificateCan(p, 'lookupByOwner');
-  if ((!lookup && !lookupOwner) || session.removeCertificates?.length || p.data.due < 1) return '';
+  if (!lookup || session.removeCertificates?.length || p.data.due < 1) return '';
   const choices = p.certificateChoices?.map((choice, index) => {
     const limit = jrCertificateLimit(choice, p.data.due);
     const used = session.certificates?.some(c => c.id === choice.id);
@@ -388,8 +387,7 @@ function jrPaymentCertificates(p, session) {
   }).join('');
   return `<section class="jr-pay-certificates" aria-labelledby="jrPayCertificates" id="jrCertificatePanel" tabindex="-1">
     <h4 id="jrPayCertificates">Сертификаты</h4>
-    ${lookup ? '<form id="jrCertificateLookup" autocomplete="off"><label>Код сертификата <input id="jrCertificateCode" type="password" minlength="6" maxlength="32" required spellcheck="false"></label><button type="submit" class="btn btn-sec">Найти по коду</button></form>' : ''}
-    ${lookupOwner ? '<button type="button" class="btn btn-sec" id="jrCertificateOwner">Найти сертификаты клиента</button>' : ''}
+    <form id="jrCertificateLookup" autocomplete="off"><label>Код сертификата <input id="jrCertificateCode" type="password" minlength="6" maxlength="32" required spellcheck="false"></label><button type="submit" class="btn btn-sec">Найти по коду</button></form>
     ${choices ? `<ul>${choices}</ul>` : p.certificateChoices ? '<p class="jr-hint" role="status">Подходящих сертификатов нет.</p>' : ''}
   </section>`;
 }
@@ -413,9 +411,7 @@ function jrCertificatePaymentRows(data, session, readOnly) {
 
 function jrBindCertificatePayments(body) {
   const search = jrEl('jrCertificateLookup');
-  if (search) search.onsubmit = event => { event.preventDefault(); void jrLookupCertificates(false); };
-  const owner = jrEl('jrCertificateOwner');
-  if (owner) owner.onclick = () => jrLookupCertificates(true);
+  if (search) search.onsubmit = event => { event.preventDefault(); void jrLookupCertificates(); };
   journal.payment?.certificateChoices?.forEach((choice, index) => {
     const field = jrEl('jrCertificateAmount' + index);
     if (!field || !choice.requiresForfeitConfirmation) return;
@@ -432,17 +428,17 @@ function jrBindCertificatePayments(body) {
   body.querySelectorAll('[data-review-certificate]').forEach(b => b.onclick = () => jrReviewCertificateUndo(Number(b.dataset.reviewCertificate)));
 }
 
-async function jrLookupCertificates(byOwner) {
+async function jrLookupCertificates() {
   const p = journal.payment, request = journal.modalRequest;
-  if (journal.busy || !jrCertificateCan(p, byOwner ? 'lookupByOwner' : 'lookup')) return;
-  const field = byOwner ? null : jrEl('jrCertificateCode');
+  if (journal.busy || !jrCertificateCan(p, 'lookup')) return;
+  const field = jrEl('jrCertificateCode');
   const code = field?.value.trim();
-  if (!byOwner && !/^[a-z0-9]{6,32}$/i.test(code || '')) { jrMessage('Код сертификата должен содержать от 6 до 32 латинских букв или цифр.'); return; }
+  if (!/^[a-z0-9]{6,32}$/i.test(code || '')) { jrMessage('Код сертификата должен содержать от 6 до 32 латинских букв или цифр.'); return; }
   if (field) field.value = '';
   const current = () => p === journal.payment && request === journal.modalRequest;
   await jrWithBusy('Ищем сертификаты…', async () => {
     try {
-      const result = await jrApi(`payments/${p.recordId}/certificates`, byOwner ? {} : { code });
+      const result = await jrApi(`payments/${p.recordId}/certificates`, { code });
       if (!current()) return;
       p.certificateChoices = result.certificates || [];
       jrMessage('');
@@ -460,7 +456,7 @@ async function jrLookupCertificates(byOwner) {
 function jrApplyCertificate(index) {
   const p = journal.payment, session = journal.session, choice = p?.certificateChoices?.[index];
   if (journal.busy || !session || !choice || session.removeCertificates?.length
-    || (!jrCertificateCan(p, 'lookup') && !jrCertificateCan(p, 'lookupByOwner'))
+    || !jrCertificateCan(p, 'lookup')
     || session.certificates?.some(c => c.id === choice.id)) return;
   const amount = Number(jrEl('jrCertificateAmount' + index)?.value);
   if (!Number.isSafeInteger(amount) || amount < 1 || amount > jrCertificateLimit(choice, p.data.due)) {

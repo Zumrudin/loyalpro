@@ -49,17 +49,16 @@ test('look up by code, return only display fields and keep the selection token a
   expect(access.present(result, 'admin_cashier', { viewPhone: false }).certificates).toEqual(result.certificates);
 });
 
-test('named certificate requires both grants and an unambiguous owner from the same salon', async () => {
-  const named = { ...certificateRow, owner_client_id: 55 };
-  const namedContext = { ...ctx, record: { ...ctx.record, client: { id: 99 } } };
-  await expect(certificate.lookup(3, 7, { ...rights, redeemCertificate: false }, namedContext, 800, {}))
+test('visit lookup requires a code even with the legacy permission', async () => {
+  await expect(certificate.lookup(3, 7, { ...rights, redeemCertificate: false }, ctx, 800, {code:'TEST01'}))
     .rejects.toMatchObject({ status: 403 });
-  db.any.mockResolvedValueOnce([{ id: 55 }, { id: 56 }]);
-  await expect(certificate.lookup(3, 7, rights, namedContext, 800, {})).resolves.toEqual({ certificates: [] });
-  db.any.mockResolvedValueOnce([{ id: 55 }]).mockResolvedValueOnce([named]);
-  await expect(certificate.lookup(3, 7, rights, namedContext, 800, { id: 21 }))
-    .resolves.toMatchObject({ certificates: [{ id: 21, available: 600 }] });
-  expect(db.any).toHaveBeenLastCalledWith(expect.stringContaining('owner_client_id=$2'), [3, 55, 21, '2029-01-05']);
+  for (const input of [{}, { id: 21 }, { id: 21, code: 'TEST01' }]) {
+    await expect(certificate.lookup(3, 7, rights, ctx, 800, input)).rejects.toMatchObject({ status: 400 });
+  }
+  expect(db.any).not.toHaveBeenCalled();
+  expect(certificate.accessOf(rights, 10).lookupByOwner).toBe(false);
+  db.any.mockResolvedValueOnce([{...certificateRow,owner_client_id:55}]);
+  await expect(certificate.lookup(3, 7, rights, ctx, 800, { code: 'TEST01' })).resolves.toEqual({ certificates: [] });
 });
 
 test.each(['2029-02-01T22:00:00Z', '2029-01-02T23:59:59Z'])('date %s falls outside validity in Moscow', async datetime => {

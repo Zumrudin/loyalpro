@@ -93,7 +93,7 @@ router.post('/payments/:id/certificates', handle(async req => {
   const salonId = req.user.salonId, actor = req.user.userId || req.user.id;
   const rights = await getCertificateAccess(req.user);
   const granted = certificateVisit.accessOf(rights, id);
-  if (!(req.body?.code !== undefined ? granted.lookup : granted.lookupByOwner)) scope.deny();
+  if (!granted.lookup || req.body?.code === undefined) scope.deny();
   if (!await consumeRate('certificate_code', `${salonId}:${actor}`, 60, 60)) {
     m.fail('Слишком много попыток. Повторите через минуту.', 429, 'rate_limited');
   }

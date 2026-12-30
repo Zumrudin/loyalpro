@@ -46,7 +46,7 @@ const certificatesPage = (() => {
     ? money(type.minNominal) + ' – ' + money(type.maxNominal) : money(type.nominal);
   const usage = type => type.singleUse ? 'Одно погашение. Неиспользованный остаток сгорает.' : 'Можно погашать частями.';
   const mask = pass => {
-    if (personal(pass)) return 'Именной';
+    if (personal(pass)) return 'Без кода';
     const value = String(pass.maskedCode ?? pass.codeMasked ?? pass.code ?? '');
     return value === '••••' || !value ? '••••' : '•••• ' + value.slice(-4);
   };
@@ -136,7 +136,7 @@ const certificatesPage = (() => {
       (type.description ? '<p class="gc-gift-description">' + esc(type.description) + '</p>' : '') +
       '<div class="gc-gift-bottom">' + (personal(type) ? '' : '<div><p class="gc-gift-label">Код сертификата</p><strong class="gc-code">' +
       esc(code || 'Появится после продажи') + '</strong></div>') + '<span>' + esc(term) + '</span></div><p class="gc-gift-terms">' +
-      (personal(type) ? 'Именной. Применяется при оплате визита владельца. ' : 'На предъявителя. ') +
+      (personal(type) ? 'Выпуск старого образца. ' : '') +
       esc(usage(type)) + (restricted(type) ? ' Действует только на выбранные услуги. Перечень уточните в салоне.' : '') + '</p></article>';
   }
 
@@ -259,44 +259,6 @@ const certificatesPage = (() => {
   const clientLabel = client => client.name
     ? client.name + ' · №' + client.id : 'Клиент №' + client.id;
 
-  function clientPicker(role, label, selected) {
-    return '<div class="gc-client-picker" data-client-picker="' + role + '">' +
-      field(label, '<select name="' + role + 'ClientId">' + options({
-        '': 'Выберите клиента', ...(selected?.id ? { [selected.id]: clientLabel(selected) } : {})
-      }, selected?.id) + '</select>') +
-      '<div class="gc-code-field">' + field('Имя или ID клиента', '<input type="search" class="gc-client-query" autocomplete="off" maxlength="100">') +
-      button('find-client', 'Найти') + '</div><p class="gc-muted" role="status"></p></div>';
-  }
-
-  async function findClient(trigger) {
-    if (!canSell()) return;
-    const picker = trigger.closest('[data-client-picker]');
-    const query = picker.querySelector('.gc-client-query').value.trim();
-    const status = picker.querySelector('[role=status]');
-    if (!/^\d+$/.test(query) && query.length < 2) {
-      status.textContent = 'Введите ID или хотя бы два символа имени клиента.';
-      return;
-    }
-    const token = modalRevision;
-    const select = picker.querySelector('select');
-    trigger.disabled = true;
-    status.textContent = 'Поиск…';
-    try {
-      const result = await call('POST', '/clients', { query });
-      if (token !== modalRevision || !canSell()) return;
-      const selected = select.selectedOptions[0];
-      const choices = { '': 'Выберите клиента' };
-      if (selected?.value) choices[selected.value] = selected.textContent;
-      for (const client of result.clients) choices[client.id] = clientLabel(client);
-      select.innerHTML = options(choices, select.value);
-      status.textContent = result.clients.length ? 'Выберите клиента из списка.' : 'Клиенты не найдены.';
-    } catch (error) {
-      if (token === modalRevision && canSell()) status.textContent = error.message;
-    } finally {
-      trigger.disabled = false;
-    }
-  }
-
   async function sell(context = {}) {
     if (!page || !canSell() || busy || dialog?.open || stockEl('stockSaleModal').open || _stockSale.busy) return;
     if (!dialog) initialize();
@@ -316,16 +278,14 @@ const certificatesPage = (() => {
         return show('Продажа сертификата', '<p>Для продажи нужен действующий тип сертификата.</p>' + (can('manageCertificateTypes') ? button('new', 'Создать тип', true) : ''));
       }
       const saved = draft?.body;
-      const selected = role => {
-        if (!saved) return context.client;
-        const id = saved[role + 'ClientId'];
-        return id && { id, name: String(context.client?.id) === String(id) ? context.client.name : null };
+      const buyer = !saved ? context.client : saved.buyerClientId && {
+        id: saved.buyerClientId,
+        name: String(context.client?.id) === String(saved.buyerClientId) ? context.client.name : null
       };
       const dateMax = moscowInput();
       const saleSelect = (name, list, label, initial) => '<select name="' + name + '">' +
         options({ '': 'Не выбран', ...Object.fromEntries(list.map(row => [row.id, row[label]])) }, (saved ? saved[name] : initial) ?? '') + '</select>';
       dialog.close();
-      const buyer = selected('buyer');
       const editor = stockSaleOpenCertificate({
         date: stockSaleDateFields(saved?.soldAt || dateMax, !canBackdate()),
         fields: '<div class="stock-sale-meta">' + field('Сотрудник', saleSelect('staffId', saleOptions.staff, 'name', context.staffId)) +
@@ -335,12 +295,10 @@ const certificatesPage = (() => {
         field('Сертификат', '<select name="typeId" required>' + options(Object.fromEntries(saleTypes.map(type =>
           [type.id, type.title + ' · ' + (type.minNominal != null ? nominalRange(type) : money(type.price))])), saved?.typeId) + '</select>') +
         '<div data-sale-nominal hidden>' + field('Номинал и цена, ₽', '<input type="number" name="nominal" step="1" value="' + esc(saved?.nominal) + '" required disabled>') + '</div>' +
-        '<div data-sale-code class="stock-pass-codes"><label>Код сертификата<span><input name="code" maxlength="32" pattern="[A-Z0-9]{6,32}" value="' +
+        '<div class="stock-pass-codes"><label>Код сертификата<span><input name="code" maxlength="32" pattern="[A-Z0-9]{6,32}" value="' +
         esc(saved?.code) + '" placeholder="Автоматически при продаже" autocomplete="off" spellcheck="false" aria-describedby="gc-code-note">' +
         '<button type="button" data-gc="suggest" aria-label="Сгенерировать код" title="Сгенерировать код">⟳</button></span></label></div></div>' +
         '<p class="gc-muted" id="gc-code-note"></p>' +
-        '<label class="stock-check gc-sale-personal"><input name="personal" type="checkbox"' + (saved?.ownerClientId ? ' checked' : '') + '>Именной сертификат</label>' +
-        clientPicker('owner', 'Владелец', selected('owner')) +
         '<div class="stock-sale-add"><p id="stockSaleTotal" aria-live="polite"></p></div></section>' +
         '<details class="stock-sale-comment"><summary>Предпросмотр сертификата</summary><div class="gc-preview"></div></details>'
       }, {
@@ -349,7 +307,6 @@ const certificatesPage = (() => {
         submit: submitSale, close, locked: () => Boolean(draft)
       });
       editor.addEventListener('click', clickAction);
-      editor.addEventListener('keydown', searchOnEnter);
       editor.addEventListener('input', event => {
         if (event.target.name === 'code') event.target.value = event.target.value.toUpperCase();
         if (event.target.name === 'typeId') {
@@ -372,21 +329,12 @@ const certificatesPage = (() => {
 
   function preview() {
     const form = stockEl('stockSaleEditor').form;
-    const { typeId, personal, ownerClientId, code, nominal } = form.elements;
+    const { typeId, code, nominal } = form.elements;
     const type = saleTypes.find(item => String(item.id) === typeId.value);
     if (!type) return;
     const preprinted = type.preprinted === true;
-    const named = !preprinted && personal.checked;
-    personal.disabled = preprinted;
-    form.querySelector('.gc-sale-personal').hidden = preprinted;
-    form.querySelector('[data-client-picker=owner]').hidden = !named;
-    ownerClientId.disabled = !named;
-    ownerClientId.required = named;
-    form.querySelector('[data-sale-code]').hidden = named;
-    code.disabled = named;
     code.required = preprinted;
     form.querySelector('[data-gc=suggest]').hidden = preprinted;
-    form.querySelector('#gc-code-note').hidden = named;
     form.querySelector('#gc-code-note').textContent = preprinted
       ? 'Введите номер из тиража этого типа, от 6 до 32 латинских букв и цифр. Доступно: ' + (type.availableCount ?? '—') + '.'
       : 'От 6 до 32 латинских букв и цифр. Пустое поле — автоматический код при продаже.';
@@ -398,7 +346,7 @@ const certificatesPage = (() => {
       nominal.max = type.maxNominal;
     }
     const value = variable ? Number(nominal.value || type.minNominal) : type.nominal;
-    form.querySelector('.gc-preview').innerHTML = gift({ ...type, nominal: value, ownerClientId: named ? true : null }, code.value, true);
+    form.querySelector('.gc-preview').innerHTML = gift({ ...type, nominal: value }, code.value, true);
     stockEl('stockSaleTotal').textContent = variable && !nominal.value ? 'Введите сумму от ' + nominalRange(type) + '.'
       : 'К оплате ' + money(variable ? value : type.price);
   }
@@ -434,8 +382,7 @@ const certificatesPage = (() => {
       }
       const body = { typeId: Number(fields.typeId), method: checkout.parts[0].method, requestId: crypto.randomUUID() };
       if (canBackdate()) body.soldAt = dateTime + ':00+03:00';
-      if (fields.personal && !type.preprinted) body.ownerClientId = Number(fields.ownerClientId);
-      else body.code = fields.code;
+      body.code = fields.code;
       if (_stockSale.clientId) body.buyerClientId = Number(_stockSale.clientId);
       for (const key of ['staffId', 'storageId', 'nominal']) {
         if (fields[key]) body[key] = Number(fields[key]);
@@ -842,7 +789,6 @@ const certificatesPage = (() => {
       case 'detail': detail(trigger.dataset.id); break;
       case 'close': close(); break;
       case 'suggest': if (!reading) suggest(); break;
-      case 'find-client': findClient(trigger); break;
       case 'load-services': loadServices(trigger.closest('form')); break;
       case 'batch': {
         const type = types.find(item => String(item.id) === trigger.dataset.id);
@@ -864,16 +810,12 @@ const certificatesPage = (() => {
   page?.addEventListener('submit', submitForm);
   page?.addEventListener('click', clickAction);
 
-  function searchOnEnter(event) {
-    if (event.key !== 'Enter' || !event.target.matches('.gc-client-query, .gc-service-query')) return;
-    event.preventDefault();
-    event.target.closest('[data-client-picker]')?.querySelector('[data-gc=find-client]').click();
-  }
-
   function bindDialog() {
     dialog.addEventListener('submit', submitForm);
     dialog.addEventListener('click', clickAction);
-    dialog.addEventListener('keydown', searchOnEnter);
+    dialog.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target.matches('.gc-service-query')) event.preventDefault();
+    });
     dialog.addEventListener('input', event => {
       const form = event.target.form;
       if (form?.dataset.form === 'new') {
@@ -954,7 +896,7 @@ const certificatesPage = (() => {
         const items = data.items.filter(item => !activeOnly || item.status === 'active');
         list.innerHTML = items.length ? '<ul>' + items.map(item =>
           '<li><strong>' + esc(item.title) + '</strong> · ' + esc(mask(item)) +
-          (personal(item) && String(item.ownerClientId) !== String(client.id) ? ' · Приобретён в подарок' : '') + ' · ' + money(item.balance) +
+          ' · ' + money(item.balance) +
           ' · ' + esc(date(item.expiresOn)) + ' ' + badge(item.status) + '</li>').join('') + '</ul>'
           : '<p class="gc-muted">' + (activeOnly ? 'Активных сертификатов нет.' : 'Сертификатов нет.') + '</p>';
       } catch {

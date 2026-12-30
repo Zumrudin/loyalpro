@@ -219,18 +219,20 @@ if (socket && !/^\/tmp\/lpgift\.[a-zA-Z0-9]+$/.test(socket)) throw Error('Dispos
     await pool.query("INSERT INTO staff_permission_assignments VALUES(1,3,ARRAY['viewCertificates','redeemCertificate','redeemCertificateWithoutCode'],NULL) ON CONFLICT(salon_id,user_id) DO UPDATE SET certificate_actions=EXCLUDED.certificate_actions");
     expect((await call('POST','/passes/'+id+'/redeem','admin_cashier',{amount:100,requestId:randomUUID()})).status).toBe(200);
   });
-  test('variable amount, named gift, one warehouse document, refund and cross-tenant guards', async () => {
+  test('variable amount, bearer gift, one warehouse document, refund and cross-tenant guards', async () => {
     const typeId = await type({category:'Gifts',validMonths:3,minNominal:500,maxNominal:5000,price:500,nominal:500});
-    const body = {...sale(typeId),staffId:91,storageId:7,buyerClientId:101,ownerClientId:102,nominal:1200};
+    const body = {...sale(typeId),staffId:91,storageId:7,buyerClientId:101,nominal:1200};
     expect(await run(store.saleOptions,{})).toEqual({staff:[{id:91,name:'Staff'}],storages:[{id:7,title:'Desk'}]});
-    for (const patch of [{nominal:5001},{staffId:92},{storageId:8},{buyerClientId:103},{ownerClientId:103},{code:'ABCDEF'}])
+    for (const patch of [{ownerClientId:103},{ownerClientId:102},{ownerClientId:102,code:'ABCDEF'}])
+      expect((await call('POST','/passes','owner',{...body,...patch})).status).toBe(400);
+    for (const patch of [{nominal:5001},{staffId:92},{storageId:8},{buyerClientId:103}])
       await expect(run(store.sell,{...body,...patch})).rejects.toMatchObject({status:expect.any(Number)});
     const {item} = await run(store.sell,body);
-    expect(item).toMatchObject({nominal:1200,price:1200,balance:1200,code:null,category:'Gifts',ownerClientId:102});
+    expect(item).toMatchObject({nominal:1200,price:1200,balance:1200,code:expect.any(String),category:'Gifts',ownerClientId:null});
     expect(await run(store.sell,body)).toEqual({item});
-    await expect(run(store.reveal,item)).rejects.toMatchObject({status:404});
-    await expect(run(store.redeem,{...change(item.id),allowWithoutCode:true,amount:10})).rejects.toMatchObject({status:403});
-    for (const id of [101,102]) expect((await run(store.forClient,{id})).items).toContainEqual(item);
+    expect((await run(store.reveal,item)).code).toBe(item.code);
+    expect((await run(store.forClient,{id:101})).items).toContainEqual({...item,code:expect.any(String)});
+    expect((await run(store.forClient,{id:102})).items.some(row=>row.id===item.id)).toBe(false);
     await expect(run(store.forClient,{id:103})).rejects.toMatchObject({status:404});
     const operations = require('./services/stock/operations');
     const {sql,params} = operations.buildOperationsSql({salonId:1,storage:7});
@@ -247,16 +249,16 @@ if (socket && !/^\/tmp\/lpgift\.[a-zA-Z0-9]+$/.test(socket)) throw Error('Dispos
     expect((await run(store.sell,{...body,canBackdate:true})).item).toMatchObject({soldAt,expiresOn:'2099-12-31'});
     await expect(run(store.sell,sale(await type({expiresOn:'2000-01-01'})))).rejects.toMatchObject({status:409});
   });
-  test('named certificate only in matching visit, mixed due, atomic undo, no direct reversal', async () => {
+  test('code certificate in visit, mixed due, atomic undo, no direct reversal', async () => {
     const visit = require('./services/certificate-visit');
     const {localOptions} = require('./services/journal/payments-local');
     const user = {userId:3,salonId:1,role:'owner'};
     const rights = await require('./services/certificate-access').getCertificateAccess(user);
-    const {item} = await run(store.sell,{...sale(await type({validDays:2})),ownerClientId:102});
+    const {item} = await run(store.sell,sale(await type({validDays:2})));
     const record = {id:201,datetime:new Date().toISOString(),client:{id:12},attendance:1,services:[{id:1,cost:800,amount:1}]};
     const ctx = {recordId:201,record,certificateUses:[],ledger:[],accounts:[]};
-    const lookup = r => visit.lookup(1,3,rights,{...ctx,record:r},800,{id:item.id});
-    expect((await lookup({...record,client:{id:11}})).certificates).toHaveLength(0);
+    const lookup = r => visit.lookup(1,3,rights,{...ctx,record:r},800,{code:item.code});
+    expect((await lookup({...record,client:{id:11}})).certificates).toHaveLength(1);
     expect((await lookup({...record,datetime:new Date(Date.now()+4*86400000).toISOString()})).certificates).toHaveLength(0);
     const {certificates:[choice]} = await lookup(record);
     const selected = visit.parse({amount:300,selectionToken:choice.selectionToken});

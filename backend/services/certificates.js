@@ -395,16 +395,15 @@ function saleFields(body) {
 }
 
 async function checkSale(c, salon, fields, snapshot) {
-  const { buyerClientId, ownerClientId, staffId, storageId, nominal, soldAt } = fields;
+  const { buyerClientId, staffId, storageId, nominal, soldAt } = fields;
   if (snapshot.minNominal != null) {
     if (nominal == null || nominal < snapshot.minNominal || nominal > snapshot.maxNominal)
       fail(400, 'Укажите сумму в разрешённом диапазоне');
     snapshot.nominal = snapshot.price = nominal;
   } else if (nominal != null) fail(400, 'Для этого типа задан фиксированный номинал');
-  const ids = [...new Set([buyerClientId, ownerClientId].filter(Boolean))];
-  if (ids.length) {
-    const { rows } = await c.query('SELECT id FROM clients WHERE salon_id=$1 AND id=ANY($2::int[]) FOR KEY SHARE', [salon, ids]);
-    if (rows.length !== ids.length) fail(404, 'Клиент не найден');
+  if (buyerClientId) {
+    const { rows } = await c.query('SELECT id FROM clients WHERE salon_id=$1 AND id=$2 FOR KEY SHARE', [salon, buyerClientId]);
+    if (!rows.length) fail(404, 'Клиент не найден');
   }
   if (staffId && !(await staffChoices(c, salon)).some(s => s.id === staffId)) fail(409, 'Сотрудник недоступен');
   if (storageId) {
@@ -433,17 +432,18 @@ async function sell(c, salon, user, body) {
   if (!['cash', 'card'].includes(method)) fail(400, 'Некорректный способ оплаты');
   const request = requestId(body.requestId);
   const fields = saleFields(body);
-  if (fields.ownerClientId && code) fail(400, 'Именной сертификат выпускается без кода');
   const payload = { typeId, code, method, actorId: user, ...fields };
   await lockNumbers(c, salon);
   const existing = await replay(c, salon, request, 'sale', payload);
   if (existing) {
-    if (fields.ownerClientId) return { item: existing };
+    // A retry of a historical sale must never disclose its internal code.
+    if (existing.ownerClientId != null) return { item: existing };
     const fullCode = await readCode(c, salon, existing.id);
     if (body.allowReveal === true) await auditCodeAccess(c, salon, user, existing.id, 'sale');
     return { item: { ...existing, code: body.allowReveal === true ? fullCode : maskedCode(fullCode) } };
   }
 
+  if (fields.ownerClientId != null) fail(400, 'Сертификаты выпускаются только по коду. Обновите форму продажи.');
   const { rows: [row] } = await c.query(`
     SELECT ${TYPE_COLUMNS} FROM gift_certificate_types WHERE salon_id = $1 AND id = $2 FOR SHARE
   `, [salon, typeId]);
@@ -451,7 +451,7 @@ async function sell(c, salon, user, body) {
   if (row.archived) fail(409, 'Тип сертификата в архиве');
   const { id: _id, archived: _archived, ...snapshot } = typeView(row);
   const terms = await checkSale(c, salon, fields, snapshot);
-  const showCode = !fields.ownerClientId && body.allowReveal === true;
+  const showCode = body.allowReveal === true;
 
   for (let attempt = 0; attempt < 5; attempt++) {
     if (row.preprinted && !code) fail(400, 'Укажите номер из тиража');
@@ -465,12 +465,12 @@ async function sell(c, salon, user, body) {
     }
     const { rows: [certificate] } = await c.query(`
       INSERT INTO gift_certificates
-        (salon_id, type_id, type_snapshot, code, balance, method, sold_at, buyer_client_id, owner_client_id, staff_yc_id, storage_id, expires_on)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        (salon_id, type_id, type_snapshot, code, balance, method, sold_at, buyer_client_id, staff_yc_id, storage_id, expires_on)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       ON CONFLICT (salon_id, code) DO NOTHING
       RETURNING ${ITEM_COLUMNS}
     `, [salon, typeId, snapshot, candidate, snapshot.nominal, method, terms.sold,
-      fields.buyerClientId, fields.ownerClientId, fields.staffId, fields.storageId, terms.expiry]);
+      fields.buyerClientId, fields.staffId, fields.storageId, terms.expiry]);
     if (certificate) {
       if (certificate.status === 'expired') fail(409, 'Срок действия уже истёк');
       if (reserved) await c.query(`UPDATE gift_certificate_numbers SET certificate_id=$4
@@ -502,7 +502,7 @@ async function redeem(c, salon, user, body) {
   const existing = await replay(c, salon, request, 'redeem', payload);
   const row = await lockCertificate(c, salon, certificateId);
   if (row.type_snapshot.serviceIds?.length && body.visit !== true) fail(403, 'Сертификат действует только в визите с подходящими услугами');
-  if (row.owner_client_id && body.visit !== true) fail(403, 'Именной сертификат доступен только в визите владельца');
+  if (row.owner_client_id != null) fail(403, 'Списание для этого сертификата недоступно');
   if (requiredCode && row.code !== requiredCode) fail(403, 'Неверный код сертификата');
   if (existing) return { item: existing };
   if (row.status !== 'active') fail(409, 'Сертификат больше не действует');

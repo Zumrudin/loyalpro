@@ -7,7 +7,7 @@ const { getCertificateAccess } = require('./certificate-access');
 const store = require('./certificates');
 const m = require('./journal/model');
 
-const TOKEN = /^([1-9]\d{0,9})\.([co])\.([1-9]\d{9})\.([a-f0-9]{64})$/;
+const TOKEN = /^([1-9]\d{0,9})\.(c)\.([1-9]\d{9})\.([a-f0-9]{64})$/;
 const LIMIT = 10_000_000;
 const CERTIFICATE_COLUMNS = `id, owner_client_id, balance, type_snapshot, refunded, sold_at,
   to_char(expires_on, 'YYYY-MM-DD') AS expires_on`;
@@ -35,7 +35,7 @@ function parseUndo(item) {
 function accessOf(rights, recordId) {
   const enabled = recordId > 0 && rights?.viewCertificates === true;
   return { lookup: enabled && rights.redeemCertificate === true,
-    lookupByOwner: enabled && rights.redeemCertificate === true && rights.redeemCertificateWithoutCode === true,
+    lookupByOwner: false,
     undo: enabled && rights.undoCertificate === true };
 }
 
@@ -91,13 +91,13 @@ function serviceAllowed(row, record, mapping) {
   return paid.length > 0 && paid.every(line => allowed.has(Number(line.id)));
 }
 
-function availability(row, ctx, owner, due, now, mapping) {
+function availability(row, ctx, due, now, mapping) {
   const visit = m.moscowParts(ctx.record.datetime);
   const date = visit?.date;
   if (ctx.recordId <= 0 || !date || ctx.record.deleted || Number(ctx.record.attendance) === -1 ||
       !row || row.refunded || visit.ms < new Date(row.sold_at).getTime() ||
       (row.expires_on && row.expires_on < (date > now ? date : now)) ||
-      (row.owner_client_id != null && row.owner_client_id !== owner) || !serviceAllowed(row, ctx.record, mapping)) return 0;
+      row.owner_client_id != null || !serviceAllowed(row, ctx.record, mapping)) return 0;
   return Math.max(0, Math.min(row.balance, Math.floor(due)));
 }
 
@@ -110,32 +110,20 @@ function signature(row, info, source, expires) {
 
 async function lookup(salonId, actor, rights, ctx, due, input = {}) {
   const access = accessOf(rights, ctx.recordId);
+  if (!access.lookup) m.fail('Нет права искать сертификат.', 403);
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
-      Object.keys(input).some(key => key !== 'id' && key !== 'code') ||
-      (input.code !== undefined && input.id !== undefined)) m.fail('Выберите поиск по коду или владельцу.');
-  const byCode = input.code !== undefined;
-  if (!(byCode ? access.lookup : access.lookupByOwner)) m.fail('Нет права искать сертификат.', 403);
+      Object.keys(input).some(key => key !== 'code') || typeof input.code !== 'string' ||
+      !/^[A-Za-z0-9]{6,32}$/.test(input.code.trim())) m.fail('Введите полный код сертификата.');
   const owner = await ownerId(salonId, ctx.record, db.any);
   const info = { salonId, actor, ctx, due, owner };
   const now = todayMsk();
   const expires = Math.floor(Date.now() / 1000) + 600;
-  let rows;
-  if (byCode) {
-    if (typeof input.code !== 'string' || !/^[A-Za-z0-9]{6,32}$/.test(input.code.trim())) m.fail('Введите полный код сертификата.');
-    rows = await db.any(`SELECT ${CERTIFICATE_COLUMNS} FROM gift_certificates
-      WHERE salon_id=$1 AND code=$2 AND owner_client_id IS NULL`, [salonId, input.code.trim().toUpperCase()]);
-  } else if (owner !== null) {
-    const id = input.id === undefined ? null : m.positiveId(input.id);
-    if (id > 2_147_483_647) m.fail('Некорректный идентификатор.');
-    rows = await db.any(`SELECT ${CERTIFICATE_COLUMNS} FROM gift_certificates
-      WHERE salon_id=$1 AND owner_client_id=$2 AND ($3::int IS NULL OR id=$3)
-        AND refunded=false AND balance>0 AND (expires_on IS NULL OR expires_on >= $4)
-      ORDER BY id DESC LIMIT 50`, [salonId, owner, id, now]);
-  } else rows = [];
-  const source = byCode ? 'c' : 'o';
+  const rows = await db.any(`SELECT ${CERTIFICATE_COLUMNS} FROM gift_certificates
+    WHERE salon_id=$1 AND code=$2 AND owner_client_id IS NULL`, [salonId, input.code.trim().toUpperCase()]);
+  const source = 'c';
   const mapping = await serviceMapping(salonId, rows, db.any);
   return { certificates: rows.flatMap(row => {
-    const available = availability(row, ctx, owner, due, now, mapping);
+    const available = availability(row, ctx, due, now, mapping);
     if (!available) return [];
     return [{ id: row.id, title: row.type_snapshot.title, available, balance: row.balance,
       requiresForfeitConfirmation: row.type_snapshot.singleUse === true, restricted: restricted(row),
@@ -154,13 +142,13 @@ async function preview(salonId, actor, rights, ctx, due, selections = [], remova
   const ids = new Set();
   for (const item of selections) {
     const [, rawId, source, rawExpires, mac] = TOKEN.exec(item.selectionToken);
-    if (!(source === 'c' ? access.lookup : access.lookupByOwner)) m.fail('Нет права применять сертификат.', 403);
+    if (!access.lookup) m.fail('Нет права применять сертификат.', 403);
     const id = Number(rawId), expires = Number(rawExpires);
     if (id > 2_147_483_647 || expires <= Math.floor(Date.now() / 1000) || ids.has(id)) changed();
     const row = await db.oneOrNone(`SELECT ${CERTIFICATE_COLUMNS} FROM gift_certificates WHERE salon_id=$1 AND id=$2`, [salonId, id]);
     const mapping = await serviceMapping(salonId, row ? [row] : [], db.any);
-    const allowed = availability(row, ctx, owner, availableDue, now, mapping);
-    if (!allowed || (source === 'c') !== (row.owner_client_id == null) ||
+    const allowed = availability(row, ctx, availableDue, now, mapping);
+    if (!allowed ||
         !timingSafeEqual(Buffer.from(mac, 'hex'), Buffer.from(signature(row, info, source, expires), 'hex')) ||
         item.amount > allowed) changed();
     if (row.type_snapshot.singleUse && item.amount < row.balance && !item.confirmForfeit) {
@@ -212,9 +200,9 @@ async function commit(client, salonId, actor, recordId, outboxId, plan, steps, u
     if (updated.rowCount !== 1) changed();
   }
   for (const [index, item] of plan.applied.entries()) {
-    if (!(item.source === 'c' ? rights.lookup : rights.lookupByOwner)) m.fail('Нет права применять сертификат.', 403);
+    if (!rights.lookup || item.source !== 'c') m.fail('Нет права применять сертификат.', 403);
     const row = rows.find(row => row.id === item.id);
-    if (item.expires <= Math.floor(Date.now() / 1000) || availability(row, plan.info.ctx, owner, plan.info.due, todayMsk(), mapping) < item.amount ||
+    if (item.expires <= Math.floor(Date.now() / 1000) || availability(row, plan.info.ctx, plan.info.due, todayMsk(), mapping) < item.amount ||
         signature(row, plan.info, item.source, item.expires) !== item.mac) changed();
     const requestId = steps.filter(s => s.kind === 'certificate')[index].opId;
     const eventId = await runStore('redeem', client, salonId, actor,

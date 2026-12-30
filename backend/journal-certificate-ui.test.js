@@ -47,12 +47,15 @@ test('certificate requires explicit confirmation, leaves a mixed payment remaind
   expect(run('jrSessionPending()')).toBe(false);
 });
 
-test('owner lookup and saved cancellation require their own permissions', () => {
+test('only code lookup is shown even with legacy grants and cancellation still checks permission', () => {
   const { run, ctx, element } = paymentUi();
   ctx.jrApi = jest.fn();
   run("journal.payment.base.savedCertificates = [{ id: 1, eventId: 9, title: 'Сертификат', amount: 20 }]");
+  run('journal.payment.base.certificateAccess.lookupByOwner = true');
   expect(run('jrPaymentCertificates(journal.payment, journal.session)')).not.toContain('jrCertificateOwner');
-  run("jrLookupCertificates(true)");
+  run('journal.payment.base.certificateAccess.lookup = false');
+  expect(run('jrPaymentCertificates(journal.payment, journal.session)')).toBe('');
+  run('jrLookupCertificates()');
   expect(ctx.jrApi).not.toHaveBeenCalled();
   run('journal.payment.base.certificateAccess.undo = false');
   run('jrUndoCertificate(0)');
@@ -75,7 +78,7 @@ test('lookup sends the supplied code in POST body and clears the field before wa
     expect(body).toEqual({ code: 'CODETEST' });
     return { certificates: [] };
   });
-  await run('jrLookupCertificates(false)');
+  await run('jrLookupCertificates()');
   expect(ctx.jrApi).toHaveBeenCalledWith('payments/7/certificates', { code: 'CODETEST' });
   expect(run('jrPaymentCertificates(journal.payment, journal.session)')).toContain('Подходящих сертификатов нет');
 });
