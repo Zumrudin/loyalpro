@@ -125,7 +125,7 @@ async function lookup(salonId, actor, rights, ctx, due, input = {}) {
   return { certificates: rows.flatMap(row => {
     const available = availability(row, ctx, due, now, mapping);
     if (!available) return [];
-    return [{ id: row.id, title: row.type_snapshot.title, available, balance: row.balance,
+    return [{ id: row.id, title: row.type_snapshot.title, available, balance: row.balance, linksClient: owner != null,
       requiresForfeitConfirmation: row.type_snapshot.singleUse === true, restricted: restricted(row),
       selectionToken: [row.id, source, expires, signature(row, info, source, expires)].join('.') }];
   }) };
@@ -207,8 +207,8 @@ async function commit(client, salonId, actor, recordId, outboxId, plan, steps, u
     const requestId = steps.filter(s => s.kind === 'certificate')[index].opId;
     const eventId = await runStore('redeem', client, salonId, actor,
       { id: item.id, amount: item.amount, requestId, allowWithoutCode: true, confirmForfeit: item.confirmForfeit });
-    await client.query(`INSERT INTO gift_certificate_visit_uses (salon_id, record_id, certificate_id, event_id, outbox_id)
-      VALUES ($1,$2,$3,$4,$5)`, [salonId, recordId, item.id, eventId, outboxId]);
+    await client.query(`INSERT INTO gift_certificate_visit_uses (salon_id, record_id, certificate_id, event_id, outbox_id, client_id)
+      VALUES ($1,$2,$3,$4,$5,$6)`, [salonId, recordId, item.id, eventId, outboxId, owner]);
   }
 }
 

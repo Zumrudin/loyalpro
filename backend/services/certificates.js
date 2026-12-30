@@ -373,8 +373,13 @@ async function forClient(c, salon, user, body) {
   const clientId = id(body.id);
   const { rows: [client] } = await c.query('SELECT id,name FROM clients WHERE salon_id=$1 AND id=$2', [salon, clientId]);
   if (!client) fail(404, 'Клиент не найден');
-  const { rows } = await c.query(`SELECT ${ITEM_COLUMNS} FROM gift_certificates
-    WHERE salon_id=$1 AND (owner_client_id=$2 OR buyer_client_id=$2)
+  const { rows } = await c.query(`SELECT ${ITEM_COLUMNS} FROM gift_certificates gc
+    WHERE gc.salon_id=$1 AND COALESCE(gc.owner_client_id, (
+      SELECT u.client_id FROM gift_certificate_visit_uses u
+      WHERE u.salon_id=gc.salon_id AND u.certificate_id=gc.id
+        AND u.undo_event_id IS NULL AND u.client_id IS NOT NULL
+      ORDER BY u.event_id DESC LIMIT 1
+    ), gc.buyer_client_id)=$2
     ORDER BY sold_at DESC,id DESC`, [salon, clientId]);
   return { client, items: rows.map(row => itemView(row)) };
 }

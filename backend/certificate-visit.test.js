@@ -95,7 +95,7 @@ test('apply and undo use immutable linked events and the supplied transaction', 
   await certificate.commit(client, 3, 7, 10, 4, plan, steps, user);
   expect(store.redeem).toHaveBeenCalledWith(client, 3, 7, { id: 21, amount: 400, requestId: steps[0].opId,
     allowWithoutCode: true, confirmForfeit: true, visit: true });
-  expect(client.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO gift_certificate_visit_uses'), [3, 10, 21, '90', 4]);
+  expect(client.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO gift_certificate_visit_uses'), [3, 10, 21, '90', 4, null]);
   const paid = { ...ctx, certificateUses: [{ id: 21, eventId: '90', amount: 400, title: 'Подарок' }] };
   expect(local.localOptions(paid)).toMatchObject({ due: 400, summary: { total: 800, paidConfirmed: 400 }, methods: [{ limit: 400 }] });
   expect(local.localOptions({ ...paid, queued: [{ kind: 'pay', method: 'account', amount: 400 }] }).due).toBe(0);
@@ -219,4 +219,26 @@ test('an externally cancelled visit permits a standalone certificate reversal', 
   expect(steps).toMatchObject([{ kind: 'undo_certificate', params: { id: 21, eventId: '90' } }]);
   const mixed = sessions.parseSession({ ...common, payments: [{ method: 'account', methodId: 1, amount: 400 }] });
   await expect(sessions.validate(3, mixed, rights)).rejects.toMatchObject({ status: 409 });
+});
+
+test('visit links the server-resolved salon client only on commit and rejects a changed client', async () => {
+  const visit = { ...ctx, record: { ...ctx.record, client: { id: 17 } } };
+  db.any.mockResolvedValueOnce([{ id: 42 }]);
+  const item = await selected(visit);
+  expect(db.any).toHaveBeenCalledWith(expect.stringContaining('clients WHERE salon_id=$1'), [3, null, 17]);
+  db.any.mockResolvedValueOnce([{ id: 42 }]);
+  const plan = await certificate.preview(3, 7, rights, visit, 800, [item]);
+  const steps = [{ kind: 'certificate', opId: '11111111-2222-4333-8444-555555555555' }];
+  let resolved = 43;
+  const client = { query: jest.fn(async sql => {
+    if (sql.includes('FROM clients')) return { rows: [{ id: resolved }] };
+    if (sql.includes('FOR UPDATE')) return { rows: [certificateRow] };
+    if (sql.includes('FROM gift_certificate_events')) return { rows: [{ id: '90' }] };
+    return { rows: [] };
+  }) };
+  await expect(certificate.commit(client, 3, 7, 10, 4, plan, steps, user)).rejects.toMatchObject({ status: 409 });
+  expect(store.redeem).not.toHaveBeenCalled();
+  resolved = 42;
+  await certificate.commit(client, 3, 7, 10, 4, plan, steps, user);
+  expect(client.query).toHaveBeenCalledWith(expect.stringContaining('outbox_id, client_id)'), [3, 10, 21, '90', 4, 42]);
 });

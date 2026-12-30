@@ -2813,3 +2813,14 @@ test('card shows the selected local notification label and can remove it', async
   await h.get('jrSaveChanges').onclick();
   expect(h.context.jrApi).toHaveBeenCalledWith('sessions', expect.objectContaining({ edit: { labelIds: [] } }));
 });
+
+test('services expose certificate entry only for eligible saved visits and staff with redemption access', () => {
+  const h = harness();
+  const render = patch => h.context.jrAppointmentCard({id:8,attendance:0,services:[{title:'Test',cost:500}],...patch});
+  expect(render()).not.toContain('jrServiceCertificateCode');
+  h.context.ME.certificateAccess = {viewCertificates:true,redeemCertificate:true};
+  expect(render()).toContain('jrServiceCertificateCode');
+  for (const patch of [{id:-8},{attendance:-1},{paidFull:true},{deleted:true}]) {
+    expect(render(patch)).not.toContain('jrServiceCertificateCode');
+  }
+});

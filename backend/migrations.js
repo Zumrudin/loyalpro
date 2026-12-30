@@ -4630,7 +4630,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS finance_operations_gift_certificate_unique
 `;
 module.exports.CERTIFICATES_DDL = CERTIFICATES_DDL;
 
-const CERTIFICATE_VISIT_DDL = require('./services/certificate-visit-ddl');
+const CERTIFICATE_VISIT_DDL = require('./services/certificate-visit-ddl') + `
+ALTER TABLE gift_certificate_visit_uses ADD COLUMN IF NOT EXISTS client_id INTEGER;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='gift_certificate_visit_uses'::regclass
+                 AND conname='gift_certificate_visit_client_fk') THEN
+    ALTER TABLE gift_certificate_visit_uses ADD CONSTRAINT gift_certificate_visit_client_fk
+      FOREIGN KEY (salon_id, client_id) REFERENCES clients(salon_id, id);
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS gift_certificate_visit_holder
+  ON gift_certificate_visit_uses (salon_id, certificate_id, event_id DESC)
+  WHERE undo_event_id IS NULL AND client_id IS NOT NULL;
+`;
 module.exports.CERTIFICATE_VISIT_DDL = CERTIFICATE_VISIT_DDL;
 
 const NOTIFICATION_SOURCE_DDL = `

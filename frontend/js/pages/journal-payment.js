@@ -379,7 +379,7 @@ function jrPaymentCertificates(p, session) {
     const limit = jrCertificateLimit(choice, p.data.due);
     const used = session.certificates?.some(c => c.id === choice.id);
     const forfeit = jrCertificateForfeit(choice, limit);
-    return `<li><strong>${jrEscape(choice.title)}</strong>${choice.balance == null ? '' : `<small>Остаток на сертификате: ${jrRub(choice.balance)}</small>`}<small>Доступно к оплате визита: ${jrRub(limit)}</small>
+    return `<li><strong>${jrEscape(choice.title)}</strong>${choice.linksClient ? '<small>После оплаты сертификат появится в карточке клиента визита.</small>' : '<small>Клиент не определён. Списание пройдёт без привязки.</small>'}${choice.balance == null ? '' : `<small>Остаток на сертификате: ${jrRub(choice.balance)}</small>`}<small>Доступно к оплате визита: ${jrRub(limit)}</small>
       ${used ? '<small>Сертификат уже выбран</small>' : limit < 1 ? '<small>Списание для визита недоступно</small>' : `
         <label>Сумма списания, ₽ <input id="jrCertificateAmount${index}" type="number" min="1" max="${limit}" step="1" value="${limit}"></label>
         ${choice.requiresForfeitConfirmation ? `<label class="jr-certificate-confirm" id="jrCertificateForfeitLabel${index}"${forfeit === 0 ? ' hidden' : ''}><input id="jrCertificateForfeit${index}" type="checkbox"> <span id="jrCertificateForfeitText${index}">${jrCertificateForfeitText(forfeit)}</span></label>` : ''}
@@ -428,11 +428,34 @@ function jrBindCertificatePayments(body) {
   body.querySelectorAll('[data-review-certificate]').forEach(b => b.onclick = () => jrReviewCertificateUndo(Number(b.dataset.reviewCertificate)));
 }
 
-async function jrLookupCertificates() {
+async function jrServiceCertificatePayment(recordId) {
+  if (journal.busy || !jrCanEditJournal() || recordId <= 0) return;
+  const field = jrEl('jrServiceCertificateCode');
+  const code = field.value.trim();
+  if (!/^[a-z0-9]{6,32}$/i.test(code)) {
+    jrMessage('Введите от 6 до 32 латинских букв или цифр.');
+    return;
+  }
+  if (typeof jrStockHasDirtyGoods === 'function' && jrStockHasDirtyGoods()) {
+    jrMessage('Перед оплатой сохраните изменения товаров.');
+    return;
+  }
+  if (journal.session?.edit && !confirm('Сохранить изменения записи и перейти к поиску сертификата?')) return;
+  field.value = '';
+  if (!await jrPayFromCard(recordId) || journal.payment?.recordId !== recordId) return;
+  if (!jrCertificateCan(journal.payment, 'lookup') || !jrEl('jrCertificatePanel')) {
+    jrMessage('Оплата сертификатом для этой записи недоступна.');
+    return;
+  }
+  await jrLookupCertificates(code);
+  jrEl('jrCertificatePanel')?.scrollIntoView?.({ block: 'nearest' });
+}
+
+async function jrLookupCertificates(serviceCode) {
   const p = journal.payment, request = journal.modalRequest;
   if (journal.busy || !jrCertificateCan(p, 'lookup')) return;
   const field = jrEl('jrCertificateCode');
-  const code = field?.value.trim();
+  const code = serviceCode ?? field?.value.trim();
   if (!/^[a-z0-9]{6,32}$/i.test(code || '')) { jrMessage('Код сертификата должен содержать от 6 до 32 латинских букв или цифр.'); return; }
   if (field) field.value = '';
   const current = () => p === journal.payment && request === journal.modalRequest;

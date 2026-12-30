@@ -524,6 +524,12 @@ function jrAppointmentCard(record) {
       <div class="jr-card-mobile jr-card-section-heading"><h3>Услуги <span id="jrMobileServiceCount" class="jr-card-count">${count}</span></h3></div>
       ${canCompose ? `<button type="button" class="jr-card-mobile jr-card-link" id="jrMobileAddService" aria-expanded="false" aria-controls="jrServicesPane">${jrIcon('plus')} Добавить услугу</button>` : ''}
       ${jrServicesPanel(record,canEditLine)}
+      ${canPay && !record.paidFull && record.id > 0 && typeof ME !== 'undefined' &&
+        ME?.certificateAccess?.viewCertificates && ME.certificateAccess.redeemCertificate
+        ? `<div class="jr-pay-certificates"><form id="jrServiceCertificate" autocomplete="off">
+          <label>Номер сертификата LoyalPro<input type="password" id="jrServiceCertificateCode" required minlength="6" maxlength="32" spellcheck="false"></label>
+          <button type="submit" class="btn btn-sec">Найти и перейти к оплате</button>
+        </form></div>` : ''}
     </section>
     <section class="jr-card-goods${jrCanUseStock() ? '' : ' jr-card-no-stock'}">
       ${jrCanUseStock() ? `<div class="jr-card-mobile jr-card-section-heading"><h3>Товары</h3></div>${canChange ? `<button type="button" class="jr-card-mobile jr-card-link" id="jrMobileAddGoods" aria-expanded="false" aria-controls="jrGoodsPane">${jrIcon('plus')} Добавить товар</button>` : ''}` : ''}
@@ -662,6 +668,11 @@ function jrRenderRecord(r) {
     }
     jrBindMobileRecord(r);
     if (!r.deleted && r.attendance !== -1) {
+      const certificateForm = jrEl('jrServiceCertificate');
+      if (certificateForm) certificateForm.onsubmit = event => {
+        event.preventDefault();
+        void jrServiceCertificatePayment(r.id);
+      };
       jrEl('jrPaymentOpen').onclick = () => jrPayFromCard(r.id);
       // Quick payment preselects the method in the payment form.
       jrEl('jrModalBody').querySelectorAll('.jr-quick-pay.is-quick').forEach(b => { b.onclick = () => jrPayFromCard(r.id, b.dataset.quickPay); });

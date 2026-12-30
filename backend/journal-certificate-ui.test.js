@@ -109,3 +109,21 @@ test('confirmed certificate is visible without undo permission and appears once 
   expect(visible().match(/Сертификат · Синтетический/g)).toHaveLength(1);
   expect(visible()).toContain('data-review-certificate');
 });
+
+test('services lookup opens payment, clears the number and waits for explicit application', async () => {
+  const { run, ctx, element } = paymentUi();
+  const field = element('jrServiceCertificateCode');
+  field.value = 'TEST01';
+  ctx.jrPayFromCard = jest.fn(async () => true);
+  ctx.jrWithBusy = (_, callback) => callback();
+  ctx.jrApi = jest.fn(async () => ({ certificates: [{ id: 2, available: 70, balance: 70, linksClient: true, title: 'Подарок' }] }));
+  await run('jrServiceCertificatePayment(7)');
+  expect(field.value).toBe('');
+  expect(ctx.jrPayFromCard).toHaveBeenCalledWith(7);
+  expect(ctx.jrApi).toHaveBeenCalledWith('payments/7/certificates', { code: 'TEST01' });
+  expect(run('jrPaymentCertificates(journal.payment, journal.session)')).toContain('в карточке клиента');
+  expect(run('jrSessionPending()')).toBe(false);
+  field.value = 'x';
+  await run('jrServiceCertificatePayment(7)');
+  expect(ctx.jrApi).toHaveBeenCalledTimes(1);
+});

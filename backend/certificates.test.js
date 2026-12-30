@@ -254,7 +254,8 @@ if (socket && !/^\/tmp\/lpgift\.[a-zA-Z0-9]+$/.test(socket)) throw Error('Dispos
     const {localOptions} = require('./services/journal/payments-local');
     const user = {userId:3,salonId:1,role:'owner'};
     const rights = await require('./services/certificate-access').getCertificateAccess(user);
-    const {item} = await run(store.sell,sale(await type({validDays:2})));
+    const {item} = await run(store.sell,{...sale(await type({validDays:2})),buyerClientId:101});
+    const linked = async id => (await run(store.forClient,{id})).items.some(row => row.id === item.id);
     const record = {id:201,datetime:new Date().toISOString(),client:{id:12},attendance:1,services:[{id:1,cost:800,amount:1}]};
     const ctx = {recordId:201,record,certificateUses:[],ledger:[],accounts:[]};
     const lookup = r => visit.lookup(1,3,rights,{...ctx,record:r},800,{code:item.code});
@@ -265,7 +266,12 @@ if (socket && !/^\/tmp\/lpgift\.[a-zA-Z0-9]+$/.test(socket)) throw Error('Dispos
     await expect(visit.preview(1,4,rights,ctx,800,[selected])).rejects.toMatchObject({status:409});
     const plan = await visit.preview(1,3,rights,ctx,800,[selected]);
     const commit = (p,kind) => withTransaction(c => visit.commit(c,1,3,201,71,p,[{kind,opId:randomUUID()}],user));
+    expect(await linked(101)).toBe(true);
+    expect(await linked(102)).toBe(false);
     await commit(plan,'certificate');
+    expect(await linked(101)).toBe(false);
+    expect(await linked(102)).toBe(true);
+    expect((await lookup({...record,client:{id:11}})).certificates).toHaveLength(1);
     await expect(commit(plan,'certificate')).rejects.toMatchObject({status:409});
     ctx.certificateUses = await visit.active(1,201);
     expect(localOptions(ctx).due).toBe(500);
@@ -274,6 +280,8 @@ if (socket && !/^\/tmp\/lpgift\.[a-zA-Z0-9]+$/.test(socket)) throw Error('Dispos
     await expect(run(store.undo,{...change(item.id),...remove})).rejects.toMatchObject({status:409});
     const undo = await visit.preview(1,3,rights,ctx,0,[],[remove]);
     await commit(undo,'undo_certificate');
+    expect(await linked(101)).toBe(true);
+    expect(await linked(102)).toBe(false);
     expect(await visit.active(1,201)).toEqual([]);
     expect((await run(store.detail,item)).item.balance).toBe(1000);
   });
