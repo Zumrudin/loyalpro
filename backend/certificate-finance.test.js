@@ -13,7 +13,7 @@ const source = { id: '77', kind: 'certificate_sale', origin: 'loyalpro', status:
 const cash = { account_id: '-9', title: 'Cash', method: 'cash', is_active: true };
 const card = { account_id: '-10', title: 'Card', method: 'card', is_active: true };
 
-function client({ actor = { role: 'owner' }, settings = {}, accounts = [cash, card], certificate = { sold_at: soldAt },
+function client({ actor = { role: 'owner' }, settings = {}, reference = [], accounts = [cash, card], certificate = { sold_at: soldAt },
   startsAt = null, writeError, original = source, alreadyRefunded = false, refundWriteError } = {}) {
   const operation = { id: 77, salon_id: 3, gift_certificate_id: 8, kind: 'certificate_sale', origin: 'loyalpro', status: 'confirmed', amount: sale.price };
   const query = jest.fn(async (sql, params) => {
@@ -22,7 +22,7 @@ function client({ actor = { role: 'owner' }, settings = {}, accounts = [cash, ca
     if (sql.includes('FROM gift_certificates')) return { rows: certificate ? [certificate] : [] };
     if (sql.includes('FROM finance_payment_defaults')) return { rows: [{ settings }] };
     if (sql.includes('FROM finance_cashboxes b')) return { rows: accounts };
-    if (sql.includes('FROM journal_reference_cache')) return { rows: [] };
+    if (sql.includes('FROM journal_reference_cache')) return { rows: [{ payload: reference }] };
     if (sql.includes('SELECT GREATEST')) return { rows: [{ starts_at: startsAt }] };
     if (sql.startsWith('SELECT * FROM finance_operations')) return { rows: original ? [original] : [] };
     if (sql.startsWith('SELECT id FROM finance_refunds')) return { rows: alreadyRefunded ? [{ id: '33' }] : [] };
@@ -53,6 +53,20 @@ test('posts certificate price and Moscow ledger date to the unique active cash a
   expect(sql).toContain("'certificate_sale',$4,$5,'confirmed','loyalpro'");
   expect(sql).not.toMatch(/manual_document_id|transfer_id/);
   expect(params).toEqual([3,8,soldAt,'cash',2500,-9,'Cash',5,'Продажа сертификата #8',null,null]);
+});
+
+const bank = { id: 21, title: 'Bank', type_slug: 'cashless', is_acquiring: false };
+const acquiring = { ...bank, id: 22, title: 'Acquiring', is_acquiring: true };
+
+test('auto-selects the only card account excluding the YClients acquiring account', async () => {
+  const c = client({ accounts: [cash], reference: [acquiring, bank] });
+  await expect(recordSale(c, 3, 5, { ...sale, method: 'card' })).resolves.toMatchObject({ account_id: 21 });
+});
+
+test.each([[acquiring], [bank, { ...bank, id: 23 }, acquiring]])('rejects missing or ambiguous card accounts %#', async (...reference) => {
+  const c = client({ accounts: [cash], reference });
+  await expect(recordSale(c, 3, 5, { ...sale, method: 'card' })).rejects.toMatchObject({ code: 'payment_account_unavailable' });
+  expect(c.query.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
 });
 
 test('posts card acquiring through the same transaction on the configured account', async () => {

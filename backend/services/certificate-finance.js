@@ -42,7 +42,15 @@ async function recordSale(c, salonId, userId, { id, price, method }) {
 
   let account = await saleAccount(salonId, method, q);
   if (!account) {
-    const matches = (await cashboxes.available(salonId, q)).filter(row => row.method === method);
+    let matches = (await cashboxes.available(salonId, q)).filter(row => row.method === method);
+    // As in journal payments, YClients acquiring accounts are not payment destinations.
+    if (matches.some(row => row.id > 0)) {
+      const { rows: [reference] } = await q(
+        'SELECT payload FROM journal_reference_cache WHERE salon_id=$1 AND kind=$2', [salonId, 'accounts']);
+      const accounts = Array.isArray(reference?.payload) ? reference.payload : [];
+      const acquiring = new Set(accounts.filter(row => row?.is_acquiring).map(row => Number(row.id)));
+      matches = matches.filter(row => !acquiring.has(row.id));
+    }
     if (matches.length !== 1)
       throw new FinanceInputError('Настройте кассу по умолчанию для способа оплаты сертификата.', 409, 'payment_account_unavailable');
     account = matches[0];
