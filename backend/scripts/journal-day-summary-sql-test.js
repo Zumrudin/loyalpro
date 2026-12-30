@@ -49,6 +49,7 @@ async function main() {
       UPDATE finance_operations SET stock_document_id=13 WHERE salon_id=7 AND kind='goods_sale';
       UPDATE finance_operations SET stock_document_id=14 WHERE salon_id=7 AND kind='payment_reversal';
       INSERT INTO finance_operations(salon_id,op_date,amount,method,status,kind,stock_document_id) VALUES
+        (7,'2030-04-02',-1636212,'card','confirmed','other_expense',NULL),
         (7,'2030-04-02',-1266001,'card','confirmed','manual_expense',11),
         (7,'2030-04-02',-200,'cash','confirmed','manual_expense',12)`);
     const raw = {id:101,datetime:'2030-03-01T10:00:00+03:00',attendance:1,client:{id:11},services:[{cost:123.45}]};
