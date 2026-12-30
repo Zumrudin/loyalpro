@@ -14,6 +14,8 @@ const SUMMARY_SQL = `WITH open_outbox AS (
 ), daily AS (
   SELECT f.*, (${PASS_REVERSAL}) AS pass_refund
   FROM (SELECT * FROM finance_operations WHERE salon_id=$1 AND op_date=$2::date) f
+  WHERE NOT EXISTS (SELECT 1 FROM stock_documents d
+    WHERE d.salon_id=f.salon_id AND d.id=f.stock_document_id AND d.kind NOT IN ('sale','return'))
 ), finance AS (
   SELECT
     COALESCE(SUM(amount) FILTER (WHERE NOT pass_refund AND status='confirmed' AND method IN ('cash','card','other')), 0) AS total,
