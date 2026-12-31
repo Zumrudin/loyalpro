@@ -89,4 +89,4 @@ async function change(salonId, userId, id, action, b = {}, access) {
     return { id, revision: op.revision + 1 };
   });
 }
-module.exports = { change, checkOpening: cashboxes.assertCanPostAt };
+module.exports = { audit, change, checkOpening: cashboxes.assertCanPostAt };

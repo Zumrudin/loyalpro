@@ -53,7 +53,7 @@ async function detail(salonId, id, inventory = false, q) {
   if (d.gift_certificate_id != null) lines.push({ title: d.comment, qty: 1, qty_base: 1,
     service_unit: 'шт.', cost: d.total_cost, cost_per_unit: d.total_cost });
   return { ...d, ...sale, supplier_title: supplier?.title || null,
-    lines: d.kind === 'receipt' ? lines.filter(l => !l.deleted_at || (d.status === 'cancelled' && d.cancelled_at && new Date(l.deleted_at).getTime() === new Date(d.cancelled_at).getTime())) : lines };
+    lines: d.kind === 'receipt' || (d.kind === 'sale' && d.origin === 'loyalpro') ? lines.filter(l => !l.deleted_at || (d.status === 'cancelled' && d.cancelled_at && new Date(l.deleted_at).getTime() === new Date(d.cancelled_at).getTime())) : lines };
 }
 async function activeStorage(salonId, id) {
   const s = await store.storageById(salonId, checkId(id));

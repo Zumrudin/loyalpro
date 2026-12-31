@@ -95,3 +95,11 @@ describe('права в редакторе финансов', () => {
       .toEqual({ actions: [], accounts: submitted, historyDays: 8, cashboxView: true, version: 8 });
   });
 });
+
+test.each(['goods_sale','certificate_sale','abonement_sale'])('%s opens the sale from date and number, retaining the operation card', kind => {
+  const { context,element } = setup();
+  context.finRenderRows([{id:23,date:'2026-12-30',kind,method:'cash',amount:10,status:'confirmed',origin:'loyalpro',documentNumber:'ST-5'}]);
+  const html = element('finBody').innerHTML;
+  expect(html.match(/data-fin-sale="23"/g)).toHaveLength(2);
+  expect(html).toContain('data-fin-op="23"');
+});

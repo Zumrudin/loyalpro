@@ -34,7 +34,7 @@ const PAYMENT_STATUS_SQL = `CASE
   WHEN pay.confirmed_amount > 0 THEN 'partial'
   WHEN pay.pending_count > 0 THEN 'pending'
   WHEN pay.failed_count > 0 THEN 'failed'
-  WHEN pay.cancelled_count > 0 THEN 'cancelled'
+  WHEN pay.cancelled_count > 0 AND NOT (d.kind='sale' AND d.origin='loyalpro' AND d.status='posted') THEN 'cancelled'
   ELSE 'unpaid'
 END`;
 
@@ -106,7 +106,9 @@ function buildOperationsSql(f = {}, { count = false } = {}) {
     LEFT JOIN records r ON r.salon_id = d.salon_id
       AND r.yclients_record_id = COALESCE(m.record_id, d.record_id)
     LEFT JOIN payments pay ON pay.document_id = d.id
-    WHERE m.salon_id = $1 AND (d.gift_certificate_id IS NOT NULL OR m.abonement_type_id IS NOT NULL OR (g.id IS NOT NULL AND st.id IS NOT NULL))${baseWhere}
+    WHERE m.salon_id = $1
+      AND (d.kind<>'sale' OR d.origin<>'loyalpro' OR m.deleted_at IS NULL OR (d.status='cancelled' AND m.deleted_at=d.cancelled_at))
+      AND (d.gift_certificate_id IS NOT NULL OR m.abonement_type_id IS NOT NULL OR (g.id IS NOT NULL AND st.id IS NOT NULL))${baseWhere}
   )`;
   if (count) return { sql: `${ctes} SELECT COUNT(*)::int AS total FROM operation_rows ${paymentWhere}`, params };
   const limit = Math.min(Math.max(Number(f.limit) || 25, 1), 100);

@@ -578,7 +578,7 @@ async function recordStockSalePayment(q, p) {
     step_op_id: p.opId, kind, method: p.method, amount,
     status: 'confirmed', origin: 'loyalpro', client_id: p.clientId, yclients_client_id: p.ycClientId,
     occurred_at: p.occurredAt, op_date: mskDate(p.occurredAt), user_id: p.userId,
-    title: `${label} #${p.stockDocumentId}`, account_id: p.account?.id, account_title: p.account?.title }, { q });
+    title: `${label} #${p.stockDocumentId}`, comment: p.comment, account_id: p.account?.id, account_title: p.account?.title }, { q });
   await require('./finance-acquiring').sync(q, result.row);
   return result.row;
 }
@@ -740,3 +740,15 @@ async function recordCertificateSale(q, { salonId, userId, id, soldAt, method, p
   return operation;
 }
 module.exports.recordCertificateSale = recordCertificateSale;
+
+async function reviseSalePayment(q, salonId, op, payment) {
+  const { rows: [row] } = await q(`UPDATE finance_operations SET occurred_at=$3,
+    op_date=($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date, method=$4,amount=$5,
+    account_id=$6,account_title=$7,client_id=$8,yclients_client_id=$9,comment=$10,
+    revision=revision+1,updated_at=NOW()
+    WHERE salon_id=$1 AND id=$2 AND status='confirmed' AND origin='loyalpro' RETURNING *`,
+  [salonId, op.id, payment.occurredAt, payment.method, payment.amount, payment.account?.id,
+    payment.account?.title, payment.clientId, payment.ycClientId, payment.comment]);
+  await require('./finance-acquiring').sync(q, row, { changed:true });
+}
+module.exports.reviseSalePayment = reviseSalePayment;

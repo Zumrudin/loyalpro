@@ -592,7 +592,7 @@ async function finAccessSettings(host) {
   }
   if (!panel.isConnected || ME?.role !== 'owner') return;
   const {rows,actions} = data;
-  const labels = {view:'Просмотр',export:'Выгрузка','branch-opening':'Входящий остаток',manual:'Создание платежей',edit:'Изменение',cancel:'Отмена',transfer:'Переводы',accounts:'Управление кассами',directory:'Справочники',reports:'Отчёты',receipts:'Нефискальные чеки',refund:'Возвраты',import:'Импорт',kkm:'Операции ККМ'};
+  const labels = {view:'Просмотр',export:'Выгрузка','branch-opening':'Входящий остаток',manual:'Создание платежей',edit:'Изменение','edit-sale':'Редактирование продаж и оплаты',cancel:'Отмена',transfer:'Переводы',accounts:'Управление кассами',directory:'Справочники',reports:'Отчёты',receipts:'Нефискальные чеки',refund:'Возвраты',import:'Импорт',kkm:'Операции ККМ'};
   panel.replaceChildren();
   for (const row of rows) {
     const form = document.createElement('form');

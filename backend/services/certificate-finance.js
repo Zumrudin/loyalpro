@@ -29,17 +29,7 @@ async function lockAndAuthorize(q, salonId, userId, action) {
   return access;
 }
 
-async function recordSale(c, salonId, userId, { id, price, method }) {
-  validatePayment(salonId, userId, id, price, method);
-  const q = c.query.bind(c);
-  const access = await lockAndAuthorize(q, salonId, userId, 'manual');
-
-  const { rows: [certificate] } = await q(
-    'SELECT sold_at, buyer_client_id, storage_id, staff_yc_id, type_snapshot FROM gift_certificates WHERE salon_id=$1 AND id=$2 AND method=$3',
-    [salonId, id, method]);
-  if (!certificate)
-    throw new FinanceInputError('Продажа сертификата не найдена.', 409, 'certificate_sale_unavailable');
-
+async function certificateAccount(q, salonId, method) {
   let account = await saleAccount(salonId, method, q);
   if (!account) {
     let matches = (await cashboxes.available(salonId, q)).filter(row => row.method === method);
@@ -52,9 +42,24 @@ async function recordSale(c, salonId, userId, { id, price, method }) {
       matches = matches.filter(row => !acquiring.has(row.id));
     }
     if (matches.length !== 1)
-      throw new FinanceInputError('Настройте кассу по умолчанию для способа оплаты сертификата.', 409, 'payment_account_unavailable');
+      throw new FinanceInputError('Настройте кассу по умолчанию для выбранного способа оплаты.', 409, 'payment_account_unavailable');
     account = matches[0];
   }
+  return account;
+}
+
+async function recordSale(c, salonId, userId, { id, price, method }) {
+  validatePayment(salonId, userId, id, price, method);
+  const q = c.query.bind(c);
+  const access = await lockAndAuthorize(q, salonId, userId, 'manual');
+
+  const { rows: [certificate] } = await q(
+    'SELECT sold_at, buyer_client_id, storage_id, staff_yc_id, type_snapshot FROM gift_certificates WHERE salon_id=$1 AND id=$2 AND method=$3',
+    [salonId, id, method]);
+  if (!certificate)
+    throw new FinanceInputError('Продажа сертификата не найдена.', 409, 'certificate_sale_unavailable');
+
+  const account = await certificateAccount(q, salonId, method);
   cashboxes.assertScope(access, account.id, certificate.sold_at);
   await cashboxes.assertCanPostAt(q, salonId, account.id, certificate.sold_at);
 
@@ -111,4 +116,4 @@ async function recordRefund(c, salonId, userId, { id, price, method, requestId, 
   }
 }
 
-module.exports = { recordSale, recordRefund };
+module.exports = { certificateAccount, recordSale, recordRefund };

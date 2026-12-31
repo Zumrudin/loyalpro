@@ -70,6 +70,9 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
     await mockPool.query(`ALTER TABLE finance_operations ADD UNIQUE(salon_id,id),
       ADD stock_document_id BIGINT, ADD acquiring_source_id BIGINT`);
     await mockPool.query(FINANCE_REFUND_DDL);
+    await mockPool.query(`ALTER TABLE finance_operations ADD revision integer DEFAULT 0;
+      CREATE TABLE finance_operation_changes(salon_id int,operation_id bigint,user_id int,action text,previous jsonb);
+      CREATE TABLE finance_fiscal_commands(salon_id int,document_id bigint);`);
     await mockPool.query(APPOINTMENT_GOODS_DDL.join(';\n'));
     await mockPool.query('INSERT INTO stock_storages(id,salon_id,title,for_sale) VALUES(2,1,$1,true)', ['Test storage']);
     await mockPool.query('INSERT INTO abonement_types(salon_id,id,definition) VALUES(1,9,$1),(2,9,$1)', [type]);
@@ -371,6 +374,72 @@ isolated('stock abonement sales on disposable PostgreSQL', () => {
     await expect(post(single)).resolves.toMatchObject({paymentStatus:'paid',certificates:[{code:'TEST03'}]});
     await expect(post({...single,requestId:randomUUID(),certificates:[{typeId:6,code:'TEST04',expectedPrice:1}],payments:[{method:'cash',amount:1}]})).rejects.toMatchObject({status:409});
     expect((await totals()).paid).toBe(after.paid+100);
+    const edits = require('./services/stock/sale-edit');
+    const user = {salonId:1,userId:4,role:'owner'};
+    const {rows:[op]} = await mockPool.query('SELECT id,stock_document_id FROM finance_operations WHERE salon_id=1 AND gift_certificate_id=$1',[a.certificates[0].id]);
+    const id = Number(op.id);
+    const original = await edits.editor(user,null,id);
+    expect(original.fixed).toEqual([{title:'Synthetic',qty:1,costPerUnit:100,certificateId:a.certificates[0].id}]);
+    const body = {...original,docDate:original.docDate+':00+03:00',masterStaffYcId:14,comment:'Test'};
+    await expect(edits.save(user,null,id,{...body,unpaid:true,payments:[]})).rejects.toMatchObject({status:400});
+    const restricted = {granted:true,actions:['view','edit-sale'],accounts:[-99]};
+    expect(await edits.editor(user,restricted,id)).toBeNull();
+    await expect(edits.save(user,restricted,id,body)).rejects.toMatchObject({status:403});
+    await expect(edits.save(user,null,id,{...body,payments:[{method:'card',amount:100}]})).rejects.toMatchObject({status:409});
+    expect(await edits.editor(user,null,id)).toEqual(original);
+    expect(await edits.save(user,null,id,body)).toMatchObject({id:op.stock_document_id,paidAmount:100});
+    expect((await mockPool.query('SELECT staff_yc_id FROM gift_certificates WHERE salon_id=1 AND id=$1',[a.certificates[0].id])).rows).toEqual([{staff_yc_id:'14'}]);
+    const plain = await post({...single,requestId:randomUUID(),storageId:null,certificates:[{typeId:6,code:'TEST05',expectedPrice:100}]});
+    const {rows:[payment]} = await mockPool.query('SELECT id FROM finance_operations WHERE salon_id=1 AND gift_certificate_id=$1',[plain.certificates[0].id]);
+    const noStock = await edits.editor(user,null,Number(payment.id));
+    expect(noStock.withoutWarehouse).toBe(true);
+    await expect(edits.save(user,null,Number(payment.id),{...noStock,masterStaffYcId:14,
+      docDate:noStock.docDate+':00+03:00',comment:'Synthetic'})).resolves.toMatchObject({paidAmount:100});
+
   });
 
+  test('finance changes the original sale once, preserving issued passes and replacing movements and tenders', async () => {
+    const edits = require('./services/stock/sale-edit');
+    const user = {salonId:1,userId:4,role:'owner'};
+    await mockPool.query("UPDATE finance_branch_openings SET starts_at='2026-01-01' WHERE salon_id=1");
+    const sale = await sales.create(1,4,draft({storageId:2,lines:[{goodRowId:3,qty:1,unitType:1,costPerUnit:15}],
+      payments:[{method:'cash',amount:265}]}));
+    const id = Number(sale.payments[0].id);
+    const original = await edits.editor(user,null,id);
+    expect(original).toMatchObject({docDate:'2026-12-27T00:00',fixed:[{costPerUnit:250}],lines:[{qty:1}]});
+    expect(await edits.editor({...user,salonId:2},null,id)).toBeNull();
+    const denied = {granted:true,actions:['view','edit'],accounts:null};
+    await expect(edits.save({...user,role:'admin'},denied,id,{})).rejects.toMatchObject({status:403});
+    const body = {...original,docDate:'2026-12-27T10:30:00+03:00',masterStaffYcId:14,
+      lines:[{...original.lines[0],qty:2,discount:10}],payments:[{method:'cash',amount:200},{method:'card',amount:77}]};
+    await expect(edits.save(user,null,id,{...body,payments:original.payments})).rejects.toMatchObject({status:400});
+    const attempts = await Promise.allSettled([edits.save(user,null,id,body),edits.save(user,null,id,body)]);
+    expect(attempts.find(a=>a.status==='rejected').reason.status).toBe(409);
+    expect(attempts.find(a=>a.status==='fulfilled').value).toMatchObject({id:sale.id,paidAmount:277,outstandingAmount:0});
+    const saved = await edits.editor(user,null,id);
+    expect(saved).toMatchObject({payments:body.payments,lines:[{qty:2,discount:10}]});
+    expect((await docs.detail(1,sale.id)).lines).toHaveLength(1);
+    const journal = await listOperations(1,{documentNumber:sale.id});
+    expect(journal.operations.filter(o=>o.document_id===sale.id)).toHaveLength(2);
+    expect((await require('./services/stock/sale-abonements').read(1,sale.id))[0].pass_id).toBe(sale.abonements[0].passId);
+    expect((await mockPool.query('SELECT count(*)::int n FROM finance_operation_changes WHERE salon_id=1 AND operation_id=$1',[id])).rows[0].n).toBe(1);
+    await mockPool.query('INSERT INTO finance_fiscal_commands VALUES(1,$1)',[sale.id]);
+    expect(await edits.editor(user,null,id)).toBeNull();
+  });
+
+  test('goods sale can become unpaid without cancelling the document or retaining the old movement', async () => {
+    const edits = require('./services/stock/sale-edit');
+    const user = {salonId:1,userId:4,role:'owner'};
+    const sale = await sales.create(1,4,{clientId:7,storageId:2,lines:[{goodRowId:3,qty:1,unitType:1,costPerUnit:15}],
+      payments:[{method:'cash',amount:15}]});
+    const id = Number(sale.payments[0].id);
+    const draft = await edits.editor(user,null,id);
+    const change = {...draft,docDate:draft.docDate+':00+03:00',unpaid:true,payments:[],lines:[{...draft.lines[0],qty:3}]};
+    await expect(edits.save(user,null,id,change)).resolves.toMatchObject({id:sale.id,paymentStatus:'unpaid',outstandingAmount:45});
+    const saved = await docs.detail(1,sale.id);
+    expect(saved).toMatchObject({status:'posted',paymentStatus:'unpaid',paidAmount:0});
+    expect(saved.lines).toHaveLength(1);
+    expect(Number(saved.lines[0].qty_base)).toBe(-3);
+    await expect(edits.save(user,null,id,change)).rejects.toMatchObject({status:409});
+  });
 });

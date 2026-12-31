@@ -503,7 +503,7 @@ async function salePaymentSummary(q, salonId, docId, totalCost, documentStatus =
   else if (paidKop > 0) paymentStatus = 'partial';
   else if (Number(r.pending_count) > 0) paymentStatus = 'pending';
   else if (Number(r.failed_count) > 0) paymentStatus = 'failed';
-  else if (Number(r.cancelled_count) > 0) paymentStatus = 'cancelled';
+  else if (documentStatus !== 'posted' && Number(r.cancelled_count) > 0) paymentStatus = 'cancelled';
   return { paymentStatus, paidAmount: paidKop / 100,
     outstandingAmount: documentStatus === 'cancelled' ? 0 : Math.max(0, totalKop - paidKop) / 100 };
 }

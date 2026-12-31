@@ -36,6 +36,7 @@ const { FINANCE_SETTINGS_DDL } = require('./migrations');
         "CREATE TABLE salons(id INTEGER PRIMARY KEY); CREATE TABLE users(salon_id INTEGER,id INTEGER,name TEXT,is_active BOOLEAN,UNIQUE(salon_id,id)); INSERT INTO salons VALUES(1); INSERT INTO users VALUES(1,2,'Synthetic',TRUE)",
       );
       await mockPool.query(FINANCE_SETTINGS_DDL);
+      await mockPool.query("CREATE TABLE stock_documents(salon_id int,id bigint,status text,updated_at timestamptz)");
       server = http.createServer(async (req, res) => {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -83,6 +84,19 @@ const { FINANCE_SETTINGS_DDL } = require('./migrations');
       await expect(svc.submit(user, { action: 'open', key: randomUUID() })).resolves.toMatchObject({
         state: 'completed',
       });
+    });
+    test('a sale edited after receipt preparation cannot reach the device', async () => {
+      await mockPool.query("INSERT INTO stock_documents VALUES(1,5,'posted','2026-12-30T09:00:00Z')");
+      const receipt = jest.spyOn(require('./services/finance-fiscal-receipt'),'fiscalReceipt');
+      const before = sent.length;
+      try {
+        receipt.mockResolvedValue({documentId:5,updatedAt:new Date('2026-12-30T08:00:00Z'),payload:{}});
+        await expect(svc.submit({salonId:1,userId:2},{action:'sale',key:randomUUID()})).rejects.toMatchObject({status:409});
+        expect(sent).toHaveLength(before);
+        receipt.mockResolvedValue({documentId:5,updatedAt:new Date('2026-12-30T09:00:00Z'),payload:{}});
+        await expect(svc.submit({salonId:1,userId:2},{action:'sale',key:randomUUID()})).resolves.toMatchObject({state:'completed'});
+        expect(sent).toHaveLength(before+1);
+      } finally { receipt.mockRestore(); }
     });
   },
 );

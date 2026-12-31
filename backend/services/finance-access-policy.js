@@ -9,7 +9,7 @@
 const DEFAULT_ROLES = Object.freeze(['owner', 'admin']);
 const EMPLOYEE_ROLES = Object.freeze(['admin_cashier','specialist']);
 const GRANTABLE_ROLES = Object.freeze(['admin',...EMPLOYEE_ROLES]);
-const ALL_ACTIONS = Object.freeze(['view', 'export', 'branch-opening', 'manual', 'edit', 'cancel', 'transfer', 'accounts', 'directory', 'reports', 'receipts', 'refund', 'import', 'kkm']);
+const ALL_ACTIONS = Object.freeze(['view', 'export', 'branch-opening', 'manual', 'edit', 'edit-sale', 'cancel', 'transfer', 'accounts', 'directory', 'reports', 'receipts', 'refund', 'import', 'kkm']);
 
 class PolicyError extends Error {
   constructor(message) { super(message); this.name = 'PolicyError'; }

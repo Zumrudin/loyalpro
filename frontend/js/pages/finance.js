@@ -318,7 +318,7 @@ function finRenderRows(rows) {
     const balance = r.balanceComplete && r.balance != null ? `${Number(r.balance) < 0 ? '−' : ''}${finNum(r.balance)} ₽` : '<span class="fin-sub" title="Недостаточно данных для расчёта остатка кассы">Нет данных</span>';
     return `<tr class="fin-row fin-s-${finEsc(r.status)}">
       <td class="fin-card-title" style="white-space:nowrap"><button type="button" class="btn btn-sec btn-sm" ${sale ? 'data-fin-sale' : 'data-fin-op'}="${finEsc(r.id)}">${finEsc(finRu(r.date))}<span class="fin-sub"> · ${finEsc(finTime(r.occurredAt))}</span></button></td>
-      <td data-label="№ док-та">${sale ? `<button type="button" class="btn btn-sec btn-sm" data-fin-op="${finEsc(r.id)}">${finEsc(r.documentNumber || r.id)}</button>` : finEsc(r.documentNumber || '—')}</td>
+      <td data-label="№ док-та">${sale ? `<button type="button" class="btn btn-sec btn-sm" data-fin-sale="${finEsc(r.id)}">${finEsc(r.documentNumber || r.id)}</button> <button type="button" class="btn btn-sec btn-sm" aria-label="Карточка операции" title="Карточка операции" data-fin-op="${finEsc(r.id)}">⋯</button>` : finEsc(r.documentNumber || '—')}</td>
       <td data-label="Получатель/Плательщик">${recipient}</td>
       <td data-label="Назначение">${finEsc(r.articleTitle || r.title || FIN_KIND[r.kind] || r.kind)}${detail}</td>
       <td data-label="Касса">${finEsc(r.accountTitle || '—')}</td>

@@ -110,6 +110,6 @@ async function fiscalReceipt(user, action, body, cfg) {
       CorrectionBaseName: body.reason,
     });
   }
-  return { payload, documentId: id };
+  return { payload, documentId: id, updatedAt: doc.updated_at };
 }
 module.exports = { fiscalReceipt };

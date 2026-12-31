@@ -121,7 +121,7 @@ async function submit(user, body) {
       ? await require('./finance-fiscal-receipt').fiscalReceipt(user, action, body, cfg)
       : null;
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([action, amount, check]))
+    .update(JSON.stringify([action, amount, check && {payload:check.payload,documentId:check.documentId}]))
     .digest('hex');
   const cashier = await db.oneOrNone('SELECT name FROM users WHERE salon_id=$1 AND id=$2 AND is_active', [
     user.salonId,
@@ -133,8 +133,12 @@ async function submit(user, body) {
     .digest('hex');
   const saved = await db.oneOrNone(
     `INSERT INTO finance_fiscal_commands(salon_id,user_id,command_id,action,request_hash,device_hash,state,document_id)
-    VALUES($1,$2,$3,$4,$5,$6,'submitting',$7) ON CONFLICT DO NOTHING RETURNING command_id`,
-    [user.salonId, user.userId, key, action, fingerprint, identity, check?.documentId || null],
+    SELECT $1,$2,$3,$4,$5,$6,'submitting',$7
+    WHERE $7::bigint IS NULL OR EXISTS (SELECT 1 FROM stock_documents WHERE salon_id=$1 AND id=$7
+      AND status='posted' AND date_trunc('milliseconds',updated_at)=date_trunc('milliseconds',$8::timestamptz)
+      FOR UPDATE)
+    ON CONFLICT DO NOTHING RETURNING command_id`,
+    [user.salonId, user.userId, key, action, fingerprint, identity, check?.documentId || null, check?.updatedAt || null],
   );
   if (!saved) {
     const prior = await db.oneOrNone(

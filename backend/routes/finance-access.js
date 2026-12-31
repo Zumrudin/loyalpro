@@ -17,6 +17,7 @@ function actionFor(method, path) {
   if (/^\/transfers/.test(path)) return 'transfer';
   if (/^\/(articles|counterparties)(\/|$)/.test(path)) return 'directory';
   if (method === 'POST' && path.endsWith('/cancel')) return 'cancel';
+  if (method === 'PATCH' && path.endsWith('/sale')) return 'edit-sale';
   if (method === 'PATCH') return 'edit';
   if (method === 'POST') return 'manual';
   return 'view';
@@ -28,7 +29,7 @@ function restrictedRead(path) {
     /^\/exchange\/(?:operations\/)?export\.xlsx$/.test(path);
 }
 function restrictedWrite(method, path, access, body) {
-  if (method === 'PATCH' && /^\/operations\/\d+$/.test(path)) return true;
+  if (method === 'PATCH' && /^\/operations\/\d+(?:\/sale)?$/.test(path)) return true;
   if (method === 'POST' && /^\/operations\/\d+\/cancel$/.test(path)) return true;
   const cashboxEdit = /^\/cashboxes\/(-?\d+)(?:\/status)?$/.exec(path);
   if (cashboxEdit && ['PATCH','DELETE'].includes(method)) return policy.canAccessAccount(access,cashboxEdit[1]);

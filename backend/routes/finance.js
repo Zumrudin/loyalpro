@@ -283,7 +283,7 @@ const handle = fn => async (req, res) => {
   try { await fn(req, res); }
   catch (e) {
     if (e instanceof FinanceQueryError) return res.status(400).json({ error: e.message });
-    if (e instanceof FinanceInputError) return res.status(e.status).json({ error: e.message, code: e.code });
+    if (e instanceof FinanceInputError || e instanceof require('../services/stock/model').StockError) return res.status(e.status).json({ error: e.message, code: e.code });
     if (e && ['42P01','42703'].includes(e.code)) return res.status(503).json({ error: 'Таблица финансовых операций ещё не создана: нужна миграция базы.' });
     logger.error('finance api failed', { code: /^[A-Z0-9_]{1,40}$/.test(e?.code || '') ? e.code : 'UNKNOWN' });
     res.status(500).json({ error: 'Не удалось загрузить финансовые операции.' });
@@ -323,11 +323,20 @@ router.get('/operations/export.csv', handle(async (req, res) => {
   res.send(toCsv(rows));
 }));
 
+router.patch('/operations/:id/sale', handle(async (req,res) => {
+  const document = await require('../services/stock/sale-edit').save(req.user,req.financeAccess,positiveId(req.params.id),req.body || {});
+  res.json({document});
+}));
+
 router.get(['/operations/:id', '/operations/:id/sale'], handle(async (req,res) => {
   const salonId = req.user.salonId, id = positiveId(req.params.id);
   const scope = req.financeAccess ? require('../services/finance-access-policy').sqlScope(req.financeAccess,{startIndex:3}) : {where:'TRUE',params:[]};
   if (req.query.sale === '1' || /\/sale\/?$/i.test(req.path)) {
     const lines = await db.any(read.saleLinesSql(scope.where), [salonId, id, ...scope.params]);
+    if (req.query.editor === '1') {
+      const editor = await require('../services/stock/sale-edit').editor(req.user,req.financeAccess,id);
+      return res.json({lines,editor});
+    }
     return res.json({ lines });
   }
   const row = await db.oneOrNone(`${ROW_SQL} WHERE f.salon_id=$1 AND f.id=$2 AND ${scope.where}`, [salonId,id,...scope.params]);

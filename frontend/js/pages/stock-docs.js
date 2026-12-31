@@ -512,7 +512,7 @@ function stockRenderLines(prefix) {
 function stockUpdateTotal(prefix) {
   if (prefix === 'stockSale') {
     const hasCertificates = !!stockEl(prefix + 'Lines').querySelector('[data-certificate-type]');
-    stockEl('stockSaleSaveUnpaid').hidden = _stockSale.passOnly || hasCertificates;
+    stockEl('stockSaleSaveUnpaid').hidden = _stockSale.passOnly || !!_stockSale.edit?.fixed.length || hasCertificates;
     const gift = stockEl('stockSaleGift');
     if (gift) {
       gift.disabled = hasCertificates;
@@ -525,7 +525,7 @@ function stockUpdateTotal(prefix) {
     }
   }
   const el = stockEl(prefix + 'Total');
-  if (el) el.textContent = 'Итого: ' + stockMoney(stockLinesTotal(stockReadLines(prefix)) / 100);
+  if (el) el.textContent = 'Итого: ' + stockMoney((stockLinesTotal(stockReadLines(prefix)) + (prefix === 'stockSale' ? stockLinesTotal(_stockSale.edit?.fixed || []) : 0)) / 100);
 }
 function stockAddLine(prefix) {
   if (prefix === 'stockSale') {

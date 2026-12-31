@@ -117,3 +117,12 @@ describe('совместимость права просмотра касс', ()
     expect(res.status).toHaveBeenCalledWith(403);
   });
 });
+
+test('editing a sale has its own finance permission and retains account and date restrictions', async () => {
+  const path = '/operations/9/sale';
+  const denied = await run('PATCH',path,{}, {...access,actions:['view','edit']});
+  expect(denied.res.status).toHaveBeenCalledWith(403);
+  const granted = await run('PATCH',path,{}, {...access,actions:['view','edit-sale']});
+  expect(granted.next).toHaveBeenCalled();
+  expect(granted.req.financeAccess).toMatchObject({accounts:access.accounts,historyDays:access.historyDays});
+});
