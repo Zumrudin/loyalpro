@@ -28,11 +28,17 @@ function jrCanViewPhones(record) {
 function jrCanCreateAppointment() {
   return jrCanEditJournal() && jrAppointmentAllows('editComposition');
 }
+function jrSpecialistCommentSession(body) {
+  return jrRole() === 'specialist' && body?.recordId === journal.session?.recordId &&
+    !!(body?.edit?.appendComment || body?.edit?.removeComment) &&
+    Object.keys(body).every(k => ['recordId', 'sessionId', 'edit'].includes(k)) &&
+    Object.keys(body.edit).every(k => ['appendComment', 'removeComment', 'servicesVersion'].includes(k));
+}
 function jrSpecialistLineSession(body) {
   const session = journal.session;
   return jrRole() === 'specialist' && session?.specialistLines === true && body?.recordId === session.recordId &&
     body.sessionId === session.sessionId && Object.keys(body).every(key => ['sessionId', 'recordId', 'edit'].includes(key)) &&
-    Array.isArray(body.edit?.lines) && Object.keys(body.edit).every(key => ['lines', 'servicesVersion'].includes(key)) &&
+    Array.isArray(body.edit?.lines) && Object.keys(body.edit).every(key => ['lines', 'servicesVersion', 'appendComment'].includes(key)) &&
     body.edit.lines.every(line => line && Object.keys(line).every(key => ['serviceId','quantity','unitPrice','discount','total','mode'].includes(key)));
 }
 function jrLineEditable(field, record) {
@@ -108,13 +114,14 @@ const jrStatus = r => r.deleted ? 'Удалена' : ({ '-1': 'Не пришёл
 async function jrApi(path, body) {
   const readPath = String(path).split('?')[0];
   const readAllowed = /^(?:day|day-summary|week|month|records\/-?\d+(?:\/history)?)$/.test(readPath);
-  const lineWrite = ['sessions', 'sessions/validate'].includes(readPath) && jrSpecialistLineSession(body);
+  const lineWrite = ['sessions', 'sessions/validate'].includes(readPath) && (jrSpecialistLineSession(body) || jrSpecialistCommentSession(body));
+  const history = /^records\/-?\d+\/comments(?:\/\d+\/remove)?$/.test(readPath) && jrRole() === 'specialist';
   const moveWrite = readPath === 'sessions' && jrSpecialistMoveSession(body);
   const moveSlots = readPath === 'slots' && !body && jrCanMove() && new URLSearchParams(path.split('?')[1]).has('recordId');
   const scheduleWrite = readPath === 'staff-schedule' && body && jrCanManageSchedule();
   const waitlist = readPath === 'waitlist' && !body && jrCanViewWaitlist();
   const read = !body && readAllowed && ['owner', 'admin', 'admin_cashier', 'specialist'].includes(jrRole());
-  if (!jrCanEditJournal() && !read && !lineWrite && !moveWrite && !moveSlots && !scheduleWrite && !waitlist) {
+  if (!jrCanEditJournal() && !read && !history && !lineWrite && !moveWrite && !moveSlots && !scheduleWrite && !waitlist) {
     const error = new Error('Это действие недоступно вашей роли.');
     error.status = 403;
     throw error;
@@ -518,7 +525,7 @@ async function jrSubmitSession(path, body) {
 // journal package while stock is retried; never submit that mutation twice.
 async function jrSave(body) {
   if (body.move && !jrCanMove()) return false;
-  if (!jrCanEditJournal() && !jrSpecialistLineSession(body) && !jrSpecialistMoveSession(body)) return false;
+  if (!jrCanEditJournal() && !jrSpecialistLineSession(body) && !jrSpecialistCommentSession(body) && !jrSpecialistMoveSession(body)) return false;
   let ok = false, used = false, res = null;
   await jrWithBusy('Сохраняем…', async () => {
     let stage = 'journal';

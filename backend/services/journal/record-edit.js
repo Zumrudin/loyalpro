@@ -41,6 +41,15 @@ function parse(input) {
     try { out.lines = pricing.quote(input.lines, input.lines.map(l => Number(l.serviceId)), { allowLocal: true }).lines; }
     catch (_) { m.fail('Проверьте услуги, количество, цену и скидку.'); }
   }
+  if (['comment', 'appendComment', 'removeComment'].filter(k => input[k] !== undefined).length > 1) m.fail('Выберите одно действие с комментарием.');
+  if (input.appendComment !== undefined) {
+    if (typeof input.appendComment !== 'string' || !input.appendComment.trim() || input.appendComment.length > 1000) m.fail('Проверьте комментарий.');
+    out.appendComment = input.appendComment.trim();
+  }
+  if (input.removeComment !== undefined) {
+    if (typeof input.removeComment !== 'string' || !/^[1-9]\d{0,18}$/.test(input.removeComment)) m.fail('Проверьте комментарий.');
+    out.removeComment = input.removeComment;
+  }
   if (input.comment !== undefined) {
     if (typeof input.comment !== 'string') m.fail('Некорректный комментарий.');
     const comment = input.comment.trim();

@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const puppeteer = require('puppeteer');
+const { labels: appointmentLabels } = require('../services/appointment-access');
 const { labels, defaults } = require('../services/journal-access');
 
 async function main() {
@@ -22,7 +23,7 @@ async function main() {
         await page.addStyleTag({ path: asset('css/' + file + '.css') });
       for (const file of ['core/utils', 'pages/staff-permissions'])
         await page.addScriptTag({ path: asset('js/' + file + '.js') });
-      await page.evaluate(({ role, labels, journal }) => {
+      await page.evaluate(({ role, labels, journal, appointmentLabels }) => {
         window.ME = { role: 'owner' };
         window.ROLE_LABEL = {};
         window.notify = () => {};
@@ -34,12 +35,13 @@ async function main() {
           if (method === 'PUT') { window.saved = payload; return {}; }
           if (url.endsWith('/catalog')) return {
             users: [user], templates: [], accounts: [], journalStaff,
-            categories: [{ key: 'journal', title: 'Журнал записей', actions }],
+            categories: [{ key: 'journal', title: 'Журнал записей', actions },
+              { key: 'appointment', title: 'Окно записи', actions: Object.entries(appointmentLabels).map(([key, title]) => ({ key, title })) }],
           };
           return { user, version: 1, policy, baseline: policy };
         };
         openStaffPermissions(2);
-      }, { role, labels, journal: defaults(role) });
+      }, { role, labels, appointmentLabels, journal: defaults(role) });
       const group = '[data-group="journal"]';
       await page.waitForSelector(group);
       assert.equal(await page.$eval(group, el => el.checked), role === 'admin');
@@ -56,10 +58,15 @@ async function main() {
       await page.select('[data-journal="historyDays"]', '14');
       assert.equal(await page.$eval(group, el => el.indeterminate), true);
       assert.equal(await page.$eval('.sp-body', el => el.scrollWidth <= el.clientWidth), true);
+      for (const key of ['addRecordComment', 'deleteOwnRecordComment', 'addHistoryComment', 'deleteOwnHistoryComment']) {
+        assert.equal(await page.$eval(`[data-action="${key}"]`, el => el.checked), false);
+      }
+      await page.click('[data-action="addRecordComment"]');
+      await page.click('[data-action="deleteOwnHistoryComment"]');
       await page.click('[data-sp="save"]');
       await page.waitForFunction(() => window.saved);
       assert.deepEqual(await page.evaluate(() => saved.policy), {
-        actions: ['viewPhone'], accounts: null, historyDays: 30,
+        actions: ['viewPhone', 'addRecordComment', 'deleteOwnHistoryComment'], accounts: null, historyDays: 30,
         journal: { ...defaults('admin'), positions: ['Врач "А" <b>'], staffIds: [4], historyDays: 14, showStats: false },
       });
       assert.deepEqual(errors, []);

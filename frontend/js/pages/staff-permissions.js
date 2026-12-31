@@ -328,7 +328,9 @@ function openStaffPermissions(id) {
           if (journal) return journalHtml(a, journal, baseline?.journal);
           const checked = policy.actions.includes(a.key);
           const changed = baseline && checked !== baseline.actions.includes(a.key);
-          return `<div class="sp-action"><label class="sp-check"><input data-action="${spAttr(a.key)}" type="checkbox"${checked ? ' checked' : ''}> ${esc(a.title)}${a.key === 'editPrescription' ? ' <small>(требует просмотра)</small>' : ''}</label>
+          const heading = a.key === 'addRecordComment' ? 'Комментарии к записи'
+            : a.key === 'addHistoryComment' ? 'История комментариев' : '';
+          return `${heading ? '<strong>' + heading + '</strong>' : ''}<div class="sp-action"><label class="sp-check"><input data-action="${spAttr(a.key)}" type="checkbox"${checked ? ' checked' : ''}> ${esc(a.title)}${a.key === 'editPrescription' ? ' <small>(требует просмотра)</small>' : ''}</label>
             ${changed ? `<button type="button" data-reset="${spAttr(a.key)}" class="sp-reset" aria-label="Вернуть исходное значение права ${spAttr(a.title)}">Вернуть исходное</button>` : ''}</div>`;
         }).join('')}${cat.key === 'finance' ? scopeHtml() : ''}</div>` : ''}
       </div>`;

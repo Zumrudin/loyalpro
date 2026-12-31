@@ -865,3 +865,20 @@ describe('расчёт абонементом',()=>{
     expect(()=>parse({recordId:42,abonements:opts.abonements,status:'cancel'})).toThrow();
   });
 });
+
+test('record comment permissions apply to creation, mixed edits and appends before saving', async () => {
+  const denied = { commentUser: 4, addRecordComment: false };
+  await expect(s.validate(3, parse({ create: { ...CREATE, comment: 'A' } }), denied)).rejects.toMatchObject({ status: 403 });
+  const session = edit => parse({ recordId: 42, edit });
+  await expect(s.validate(3, session({ attendance: 2, comment: 'B' }), denied)).rejects.toMatchObject({ status: 403 });
+  setup({ record: { ...RECORD, comment: 'A' } });
+  const rights = { commentUser: 4, addRecordComment: true, deleteOwnRecordComment: true };
+  for (const edit of [{ comment: '' }, { comment: 'B' }, { removeComment: '1' }]) {
+    await expect(s.validate(3, session(edit), rights)).rejects.toMatchObject({ status: 403 });
+  }
+  expect(() => session({ appendComment: 'B', removeComment: '1' })).toThrow();
+  const out = await s.validate(3, session({ appendComment: 'B' }), rights);
+  expect(out.overlay.patch.comment).toBe('A\nB');
+  expect(out.steps[0].params).toEqual({ comment: 'A\nB' });
+  expect(out.overlay.commentParts[1]).toMatchObject({ length: 1, user: 4 });
+});

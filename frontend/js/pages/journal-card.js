@@ -37,7 +37,16 @@ function jrExtraValues(record) {
 }
 function jrExtraComment(id, record, canEdit) {
   const creating = id === 'jrComment';
-  return `<textarea id="${id}" rows="${creating ? 3 : 4}" maxlength="1000" placeholder="${creating ? 'Добавить комментарий' : 'Комментарий не указан'}"${canEdit ? '' : ' readonly'}>${jrEscape(record.comment || '')}</textarea>`;
+  canEdit = canEdit && jrAppointmentAllows('addRecordComment', record);
+  if (record.comment && (record.appointmentAccess || journal.data?.appointmentAccess)) {
+    const parts = record.recordComments || [{ text: record.comment }];
+    const canRemove = id !== 'jrComment' && record.id && jrAppointmentAllows('deleteOwnRecordComment', record)
+      && !record.deleted && !record.paid && !jrLocked(record);
+    const saved = parts.map(part => `<span style="display:block;white-space:pre-wrap;overflow-wrap:anywhere">${jrEscape(part.text)}${part.removeKey && canRemove
+      ? ` <button type="button" class="btn btn-sec" data-jr-remove-comment="${jrEscape(part.removeKey)}">Удалить свой комментарий</button>` : ''}</span>`).join('');
+    return saved + `<textarea id="${id}" rows="3" maxlength="1000" placeholder="Добавить комментарий"${canEdit ? '' : ' hidden readonly'}>${jrEscape(record.appendComment || '')}</textarea>`;
+  }
+  return `<textarea id="${id}" rows="${creating ? 3 : 4}" maxlength="1000" placeholder="${creating ? 'Добавить комментарий' : 'Комментарий не указан'}"${canEdit ? '' : ' readonly'}>${jrEscape(record.appendComment || record.comment || '')}</textarea>`;
 }
 function jrExtraResourceChoices(values, canEdit, pinned) {
   const resources = journal.data?.resources || [];
@@ -91,7 +100,7 @@ function jrPinnedFields(record, canEdit, commentId) {
   const pinned = jrExtraPins.has('comment');
   const card = commentId === 'jrCommentEdit';
   return `<div id="jrPinnedFields"${jrExtraPins.size ? '' : ' hidden'}><h4 class="jr-pinned">${jrIcon('pin')}Закрепленные поля</h4>
-    ${card && canEdit ? `<button type="button" class="jr-card-mobile jr-card-link" id="jrMobileComment" aria-controls="${commentId}"${!pinned || record.comment ? ' hidden' : ''}>${jrIcon('plus')} Добавить комментарий к записи</button>` : ''}
+    ${card && canEdit && jrAppointmentAllows('addRecordComment', record) ? `<button type="button" class="jr-card-mobile jr-card-link" id="jrMobileComment" aria-controls="${commentId}"${!pinned || record.comment ? ' hidden' : ''}>${jrIcon('plus')} Добавить комментарий к записи</button>` : ''}
     <label class="jr-side-label${card ? ' jr-card-comment' + (!record.comment ? ' is-empty' : '') : ''}"${pinned ? '' : ' hidden'}>${JR_EXTRA_FIELDS.comment}${jrExtraComment(commentId, record, canEdit)}</label>
     <div id="jrPinnedOptions">${jrPinnedOptions(jrExtraValues(record), canEdit)}</div></div>`;
 }
@@ -143,13 +152,18 @@ function jrBindExtraPanel(record, { canEdit, commentId, onEdit }) {
     source.oninput = () => {
       target.value = source.value;
       if (source === extraComment) {
-        commentLabel?.classList.toggle('is-empty', !source.value);
-        if (mobileComment) mobileComment.hidden = !jrExtraPins.has('comment') || !!source.value;
+        commentLabel?.classList.toggle('is-empty', !record.comment && !source.value);
+        if (mobileComment) mobileComment.hidden = !jrExtraPins.has('comment') || !!record.comment || !!source.value;
       }
-      onEdit('comment', source.value);
+      const key = record.id && (record.appointmentAccess || journal.data?.appointmentAccess) ? 'appendComment' : 'comment';
+      if (key === 'appendComment' && !source.value.trim()) {
+        jrClearCommentDraft();
+        return;
+      }
+      onEdit(key, source.value);
     };
   };
-  if (canEdit) {
+  if (canEdit && jrAppointmentAllows('addRecordComment', record)) {
     bindComment(sideComment, extraComment);
     bindComment(extraComment, sideComment);
   }
@@ -242,6 +256,15 @@ function jrBindExtraPanel(record, { canEdit, commentId, onEdit }) {
   return () => { if (!panel.hidden) setOpen(false, false); };
 }
 // One field of the card's session edit; enables «Сохранить изменения».
+function jrClearCommentDraft() {
+  const edit = journal.session?.edit;
+  if (!edit) return;
+  delete edit.appendComment;
+  if (Object.keys(edit).length) return;
+  delete journal.session.edit;
+  if (jrEl('jrSaveChanges') && !(typeof jrStockHasDirtyGoods === 'function' && jrStockHasDirtyGoods())) jrEl('jrSaveChanges').disabled = true;
+  if (jrEl('jrCancel')) jrEl('jrCancel').disabled = false;
+}
 function jrCardEdit(key, value) {
   if (!jrCanEditJournal()) return false;
   if (!journal.session) return;
@@ -452,20 +475,28 @@ function jrSpecialistCanEditLines(record) {
   return jrRole() === 'specialist' && !record.deleted && !record.paid && !jrLocked(record) &&
     ['editComposition', 'editPrice', 'editDiscount'].some(key => jrAppointmentAllows(key, record));
 }
+function jrSpecialistComments(record) {
+  return jrRole() === 'specialist' && !record.deleted && !record.paid && !jrLocked(record) &&
+    (jrAppointmentAllows('addRecordComment', record) || record.recordComments?.some(p => p.removeKey));
+}
 function jrReadonlyAppointmentCard(record) {
   const staff = journal.data?.staff?.find(item => item.id === record.staffId);
   const editLines = jrSpecialistCanEditLines(record);
+  const comments = jrSpecialistComments(record);
+  const history = jrAppointmentAllows('addHistoryComment', record) || jrAppointmentAllows('deleteOwnHistoryComment', record);
   const move = jrCanMove(record) && jrMovableStatus(record);
   const prescription = jrCanViewPrescription(record);
-  return `<section class="jr-booking-panel jr-readonly-card">${editLines || move ? '' : '<p class="jr-hint">Только просмотр записи</p>'}
+  return `<section class="jr-booking-panel jr-readonly-card">${editLines || move || comments || history ? '' : '<p class="jr-hint">Только просмотр записи</p>'}
     <div class="jr-booking-client"><h3>${jrEscape(record.clientName || 'Клиент')}</h3>${jrPhoneHtml(record)}
       ${prescription ? '<button type="button" class="btn btn-sec" id="jrPrescriptionsOpen">Лист назначения</button>' : ''}</div>
     <p>${jrEscape(record.date || '')} · ${jrEscape(jrTimeRange(record))} · ${jrEscape(staff?.name || record.staffName || 'Сотрудник')}</p>
     <p>${jrEscape(jrStatus(record))}</p>${jrServicesPanel(record, editLines)}
     ${editLines && jrAppointmentAllows('editComposition', record) ? jrServicePicker(record) : ''}
     ${move ? '<button type="button" class="btn btn-sec" id="jrMove">Перенести запись</button>' : ''}
-    ${editLines ? '<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>Сохранить услуги</button>' : ''}
-    ${record.comment ? '<h4>Комментарий к записи</h4><p>' + jrEscape(record.comment) + '</p>' : ''}
+    ${comments ? jrExtraComment('jrCommentEdit', record, true) : ''}
+    ${history ? '<button type="button" class="btn btn-sec" id="jrCommentsOpen">История комментариев</button>' : ''}
+    ${editLines || comments ? `<button type="button" class="btn btn-pri" id="jrSaveChanges" disabled>${comments ? 'Сохранить изменения' : 'Сохранить услуги'}</button>` : ''}
+    ${!comments && record.comment ? '<h4>Комментарий к записи</h4><p>' + jrEscape(record.comment) + '</p>' : ''}
     <button type="button" class="btn btn-sec" id="jrHistoryOpen" aria-controls="jrHistoryPanel" aria-expanded="false">История изменений</button>${jrHistoryPanel()}</section>`;
 }
 function jrAppointmentCard(record) {
@@ -652,17 +683,35 @@ function jrRenderRecord(r) {
     jrSetCardStatus(r.deleted ? null : r.attendance);
     if (jrEl('jrModal')?.dataset) { if (r.paidFull) jrEl('jrModal').dataset.paidFull = '1'; else delete jrEl('jrModal').dataset.paidFull; }
     jrBindCopyPhone();
+    jrEl('jrModalBody').querySelectorAll('[data-jr-remove-comment]').forEach(button => {
+      button.onclick = () => {
+        if (journal.session?.edit || (typeof jrStockHasDirtyGoods === 'function' && jrStockHasDirtyGoods())) {
+          return jrMessage('Сначала сохраните изменения записи.');
+        }
+        if (confirm('Удалить свой комментарий к записи?')) {
+          jrSave({ sessionId: journal.session.sessionId, recordId: r.id, edit: { removeComment: button.dataset.jrRemoveComment } });
+        }
+      };
+    });
     if (!jrCanEditJournal() || r.capabilities?.canEdit === false) {
       jrBindHistory(r.id, null, historyFocused);
       if (jrCanMove(r) && jrMovableStatus(r)) jrEl('jrMove').onclick = () => {
-        if (journal.session?.edit && !confirm('Несохранённые изменения услуг будут потеряны. Продолжить перенос?')) return;
+        if (journal.session?.edit && !confirm('Несохранённые изменения будут потеряны. Продолжить перенос?')) return;
         jrForm(r);
       };
       if (jrCanViewPrescription(r) && jrEl('jrPrescriptionsOpen')) jrEl('jrPrescriptionsOpen').onclick = () => jrOpenPrescriptions(r);
-      if (jrSpecialistCanEditLines(r)) {
+      if (jrEl('jrCommentsOpen')) jrEl('jrCommentsOpen').onclick = () => jrOpenCardComments(r);
+      if (jrSpecialistCanEditLines(r) || jrSpecialistComments(r)) {
         journal.session = jrNewSession({ recordId: r.id, servicesVersion: r.servicesVersion, specialistLines: true });
         jrEl('jrSaveChanges').onclick = () => jrSave(jrSessionBody());
-        jrBindServiceLines(r, () => { jrEl('jrSaveChanges').disabled = false; });
+        if (jrSpecialistCanEditLines(r)) jrBindServiceLines(r, () => { jrEl('jrSaveChanges').disabled = false; });
+        const field = jrEl('jrCommentEdit');
+        if (field && jrAppointmentAllows('addRecordComment', r)) field.oninput = () => {
+          journal.session.edit ||= {};
+          if (!field.value.trim()) return jrClearCommentDraft();
+          journal.session.edit.appendComment = field.value;
+          jrEl('jrSaveChanges').disabled = false;
+        };
       }
       return;
     }
@@ -1171,14 +1220,12 @@ async function jrOpenCardComments(record) {
   const active = () => journal.section === section && journal.sectionRequest === request;
   const page = section.page;
   try {
-    const query = record.ycClientId ? { ycClientId: record.ycClientId } : { phone: record.clientPhone || '' };
-    const { clientId } = await jrApi('clients/summary?' + new URLSearchParams(query));
+    const path = 'records/' + encodeURIComponent(record.id) + '/comments';
+    const { entries, clientId: expectedClientId } = await jrApi(path);
     if (!active()) return;
-    if (!clientId) { page.textContent = 'Карточка клиента не найдена.'; return; }
-    const path = 'clients/' + encodeURIComponent(clientId) + '/comments';
-    const { entries } = await jrApi(path);
-    if (!active()) return;
-    page.innerHTML = '<div class="jr-card-comments"></div><form><label>Новый комментарий<textarea required maxlength="10000" rows="4"></textarea></label><button class="btn btn-primary" type="submit">Добавить комментарий</button><p role="status"></p></form>';
+    page.innerHTML = '<div class="jr-card-comments"></div><p role="status"></p>' +
+      (jrAppointmentAllows('addHistoryComment', record) ? '<form><label>Новый комментарий<textarea required maxlength="10000" rows="4"></textarea></label><button class="btn btn-primary" type="submit">Добавить комментарий</button></form>' : '');
+    const status = page.querySelector('[role=status]');
     const list = page.querySelector('.jr-card-comments');
     const render = items => {
       list.innerHTML = items.map(item => {
@@ -1186,11 +1233,25 @@ async function jrOpenCardComments(record) {
         return `<article class="jr-comment-card">
           <header><strong>${jrEscape(item.author)}</strong><time datetime="${jrEscape(item.createdAt)}">${jrEscape(date)}</time></header>
           <p>${jrEscape(item.body)}</p>
+          ${item.removeKey && jrAppointmentAllows('deleteOwnHistoryComment', record)
+            ? `<button type="button" class="btn btn-sec" data-remove="${jrEscape(item.removeKey)}">Удалить свой комментарий</button>` : ''}
         </article>`;
       }).join('') || '<p>Комментариев пока нет.</p>';
     };
+    list.onclick = async event => {
+      const button = event.target.closest('[data-remove]');
+      if (!button || button.disabled || !confirm('Удалить свой комментарий из истории?')) return;
+      button.disabled = true;
+      try {
+        await jrApi(path + '/' + encodeURIComponent(button.dataset.remove) + '/remove', { expectedClientId });
+        const fresh = await jrApi(path);
+        if (active()) { render(fresh.entries); status.textContent = 'Комментарий удалён.'; }
+      } catch (e) { if (active()) { status.textContent = e.message; button.disabled = false; } }
+    };
     render(entries);
-    const form = page.querySelector('form'), field = form.querySelector('textarea'), button = form.querySelector('button');
+    const form = page.querySelector('form');
+    if (!form) return;
+    const field = form.querySelector('textarea'), button = form.querySelector('button');
     let key = crypto.randomUUID();
     field.oninput = () => { key = crypto.randomUUID(); };
     form.onsubmit = async event => {
@@ -1198,9 +1259,8 @@ async function jrOpenCardComments(record) {
       if (button.disabled || !field.value.trim()) return;
       button.disabled = true;
       field.readOnly = true;
-      const status = form.querySelector('[role=status]');
       try {
-        await jrApi(path, { body:field.value, requestId:key });
+        await jrApi(path, { body: field.value, requestId: key, expectedClientId });
         if (!active()) return;
         field.value = '';
         key = crypto.randomUUID();

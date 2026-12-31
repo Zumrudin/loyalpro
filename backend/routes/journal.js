@@ -70,7 +70,8 @@ async function sessionRights(req, rights, session) {
   const certificateRights = session.certificates || session.removeCertificates
     ? { ...await getCertificateAccess(req.user), certificateUser: req.user, certificateActor: req.user.userId || req.user.id }
     : {};
-  return { ...req.appointmentAccess, ...rights, ...certificateRights, ...(req.scope.limited ? { journalScope: req.scope } : {}) };
+  return { ...req.appointmentAccess, ...rights, ...certificateRights, ...(session.edit && ['comment','appendComment','removeComment'].some(k => k in session.edit)
+    ? { commentUser: req.user.userId || req.user.id } : {}), ...(req.scope.limited ? { journalScope: req.scope } : {}) };
 }
 async function paymentSession(req, rights) {
   if (req.body?.abonements?.length && !rights.redeemAbonement) m.fail('Нет права применять абонементы.',403);
@@ -108,6 +109,7 @@ router.post('/payments/review', requireRole('owner'), handle(req => payments.rev
 router.post('/sessions/validate', withPassAccess(async (req, rights) => {
   const session = await paymentSession(req, rights);
   const { options, overlay } = await sessions.validate(req.user.salonId, session, await sessionRights(req, rights, session), rights.redeemAbonement);
+  if (overlay) delete overlay.commentParts;
   return req.user.role === 'specialist' ? { ok: true } : { ok: true, options, overlay };
 }));
 // Appointment sessions are excluded from dispatch.
@@ -169,6 +171,9 @@ router.get('/month', handle(req => req.scope.limited || !req.journalAccess.showS
 router.get('/records/:id', handle(async req => {
   const data = await service.detail(req.user.salonId, m.nonZeroId(req.params.id));
   req.scope.check(data);
+  if (data.comment && req.appointmentAccess.deleteOwnRecordComment) {
+    data.recordComments = await require('../services/journal/record-comments').view(req.user.salonId, data, req.user.userId || req.user.id);
+  }
   return data;
 }));
 router.get('/records/:id/history', handle(async req => {
@@ -185,9 +190,34 @@ router.get('/clients/search', handle(req => clientSummary.search(req.user.salonI
 const passAccess = rights => ({ localPasses: Object.values(rights).some(Boolean) });
 router.get('/clients/summary', withPassAccess((req, rights) => clientSummary.summary(req.user.salonId, req.query, { ...passAccess(rights), ...(req.scope.limited ? { scope: req.scope } : {}) })));
 const cardComments = require('../services/journal/card-comments');
-router.get('/clients/:id/comments', handle(req => cardComments.list(req.user.salonId, m.positiveId(req.params.id))));
-router.post('/clients/:id/comments', handle(req => cardComments.add(req.user.salonId, m.positiveId(req.params.id),
-  req.user.userId || req.user.id, req.body)));
+async function commentClient(req) {
+  if (req.params.recordId === undefined) return m.positiveId(req.params.id);
+  const record = await service.detail(req.user.salonId, m.nonZeroId(req.params.recordId));
+  req.scope.check(record);
+  const query = record.ycClientId ? { ycClientId: record.ycClientId } : { phone: record.clientPhone };
+  const { client } = await clientSummary.resolveClient(req.user.salonId, query);
+  if (!client) m.fail('Карточка клиента не найдена.', 404);
+  if (req.method === 'POST' && req.body?.expectedClientId !== client.id) {
+    m.fail('Клиент записи изменился. Откройте историю заново.', 409);
+  }
+  return client.id;
+}
+for (const path of ['/clients/:id/comments', '/records/:recordId/comments']) {
+  router.get(path, handle(async req => {
+    const clientId = await commentClient(req);
+    const result = await cardComments.list(req.user.salonId, clientId,
+      req.appointmentAccess.deleteOwnHistoryComment ? req.user.userId || req.user.id : null);
+    return { ...result, clientId };
+  }));
+  router.post(path, handle(async req => {
+    if (!req.appointmentAccess.addHistoryComment) scope.deny();
+    return cardComments.add(req.user.salonId, await commentClient(req), req.user.userId || req.user.id, req.body);
+  }));
+  router.post(path + '/:key/remove', handle(async req => {
+    if (!req.appointmentAccess.deleteOwnHistoryComment) scope.deny();
+    return cardComments.remove(req.user.salonId, await commentClient(req), req.user.userId || req.user.id, req.params.key);
+  }));
+}
 router.get('/clients/visits', handle(async req => {
   const data = await visitHistory.load(req.user.salonId, req.query);
   return req.scope.limited ? { ...data, entries: data.entries.filter(req.scope.visible) } : data;

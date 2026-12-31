@@ -11,6 +11,10 @@ const labels = {
   editComposition: 'Изменение состава записи',
   editPrice: 'Изменение стоимости услуги',
   editDiscount: 'Изменение скидки',
+  addRecordComment: 'Добавление комментариев к записи',
+  deleteOwnRecordComment: 'Удаление своих комментариев к записи',
+  addHistoryComment: 'Добавление комментариев в «Истории комментариев»',
+  deleteOwnHistoryComment: 'Удаление своих комментариев в «Истории комментариев»',
 };
 const keys = Object.keys(labels);
 

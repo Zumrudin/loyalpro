@@ -5,10 +5,12 @@ const { ycHeaders } = require('../yclients');
 const { YC } = require('../../config');
 const axios = require('axios');
 
-async function list(salon, client) {
+async function list(salon, client, deleteUser = null) {
   if (!await db.oneOrNone('SELECT id FROM clients WHERE salon_id=$1 AND id=$2', [salon, client])) m.fail('Клиент не найден.', 404);
-  const entries = await db.any(`SELECT author, created_at AS "createdAt", body FROM patient_card_comments
-    WHERE salon_id=$1 AND client_id=$2 ORDER BY created_at,id`, [salon, client]);
+  const entries = await db.any(`SELECT author, created_at AS "createdAt", body,
+    CASE WHEN source_key LIKE ('local:' || $3::text || ':%') THEN id::text END AS "removeKey"
+    FROM patient_card_comments
+    WHERE salon_id=$1 AND client_id=$2 AND body<>'' ORDER BY created_at,id`, [salon, client, deleteUser]);
   return { entries };
 }
 
@@ -23,6 +25,16 @@ async function add(salon, client, user, input) {
     WHERE patient_card_comments.body=EXCLUDED.body RETURNING id`, [salon,client,user,'local:'+user+':'+input.requestId,body]);
   if (!result) m.fail('Комментарий не сохранён.', 409);
   return { id: result.id };
+}
+
+// Retain the request key so a delayed POST cannot recreate a deleted entry.
+async function remove(salon, client, user, key) {
+  if (!/^[1-9]\d{0,18}$/.test(key)) m.fail('Некорректный комментарий.');
+  const result = await db.oneOrNone(`UPDATE patient_card_comments SET body=''
+    WHERE salon_id=$1 AND client_id=$2 AND id=$3 AND source_key LIKE ('local:' || $4::text || ':%')
+    RETURNING id`, [salon, client, key, user]);
+  if (!result) m.fail('Комментарий не найден.', 404);
+  return { ok: true };
 }
 
 async function readPage(salon, url, page) {
@@ -62,4 +74,4 @@ async function importClient(salon, client) {
     if (!data.data.length) throw new Error('Incomplete history');
   }
 }
-module.exports = { list, add, importClient };
+module.exports = { list, add, remove, importClient };

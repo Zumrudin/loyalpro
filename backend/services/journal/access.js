@@ -12,7 +12,7 @@ function capabilities(role, appointment) {
     canUseClientTools: EDITORS.has(role), canManageSchedule: ['owner','admin'].includes(role) };
 }
 const sessionFields = ['sessionId', 'recordId', 'edit'];
-const editFields = ['lines', 'servicesVersion'];
+const editFields = ['lines', 'servicesVersion', 'appendComment'];
 const lineFields = ['serviceId', 'quantity', 'unitPrice', 'discount', 'mode', 'total'];
 const hasOnly = (value, fields) => !!value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).every(key => fields.includes(key));
@@ -20,6 +20,7 @@ const hasOnly = (value, fields) => !!value && typeof value === 'object' && !Arra
 function specialistLineEdit(body, appointment) {
   return !!(appointment?.editComposition || appointment?.editPrice || appointment?.editDiscount)
     && hasOnly(body, sessionFields) && body.recordId != null
+    && (body.edit?.appendComment === undefined || appointment.addRecordComment === true)
     && hasOnly(body.edit, editFields) && typeof body.edit.servicesVersion === 'string'
     && /^[a-f0-9]{64}$/.test(body.edit.servicesVersion) && Array.isArray(body.edit.lines)
     && body.edit.lines.length > 0 && body.edit.lines.length <= 10
@@ -34,6 +35,15 @@ function allowed(role, method, path, appointment, body) {
     return method === 'GET' && canEdit(role) && appointment?.viewPhone === true && appointment.editComposition === true;
   }
   if (canEdit(role)) return true;
+  if (/^\/records\/-?[1-9]\d*\/comments(?:\/[1-9]\d*\/remove)?$/.test(p)) {
+    return !!(appointment?.addHistoryComment || appointment?.deleteOwnHistoryComment);
+  }
+  if (method === 'POST' && (p === '/sessions' || p === '/sessions/validate') &&
+      hasOnly(body, sessionFields) && body.recordId != null &&
+      hasOnly(body.edit, ['appendComment', 'removeComment', 'servicesVersion'])) {
+    return !!((body.edit.appendComment && appointment?.addRecordComment) ||
+      (body.edit.removeComment && appointment?.deleteOwnRecordComment));
+  }
   if (method === 'POST' && (p === '/sessions' || p === '/sessions/validate')) return specialistLineEdit(body, appointment);
   if (method !== 'GET') return false;
   return VIEW_PATHS.has(p) || /^\/records\/-?[1-9]\d*(?:\/history)?$/.test(p);

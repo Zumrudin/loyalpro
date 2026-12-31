@@ -331,3 +331,40 @@ test('certificate lookup checks independent permissions and rate limit before lo
   expect(resourceLimits.consumeRate).toHaveBeenCalledWith('certificate_code', '3:4', 60, 60);
   expect(local.loadContext).not.toHaveBeenCalled();
 });
+
+describe('comment permissions', () => {
+  const user = { role: 'specialist', salonId: 3, userId: 4 };
+  afterEach(() => jest.restoreAllMocks());
+  test('specialist comment grant cannot change status, remove comments or access arbitrary clients', async () => {
+    const sessions = require('./services/journal/sessions');
+    const enqueue = jest.spyOn(sessions, 'enqueue').mockResolvedValue({ recordId: 8 });
+    appointment.getAppointmentAccess.mockResolvedValue({ addRecordComment: true });
+    const post = edit => call('POST', '/sessions', { user, body: {
+      sessionId: '01234567-abcd-4123-a012-345678912345', recordId: 8, edit,
+    } });
+    expect((await post({ appendComment: 'A' })).status).toBe(200);
+    expect(enqueue).toHaveBeenCalledWith(3, 4, expect.anything(), expect.objectContaining({ commentUser: 4 }));
+    expect((await post({ appendComment: 'A', attendance: 1 })).status).toBe(403);
+    expect((await post({ removeComment: '1' })).status).toBe(403);
+    expect((await call('GET', '/records/8/comments', { user })).status).toBe(403);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+  test('history grants are independent and the client comes from the accessible record', async () => {
+    const card = require('./services/journal/card-comments');
+    const summary = require('./services/journal/client-summary');
+    summary.resolveClient = jest.fn().mockResolvedValue({ client: { id: 5 } });
+    service.detail.mockResolvedValue({ id: 8, ycClientId: 6 });
+    const remove = jest.spyOn(card, 'remove').mockResolvedValue({ ok: true });
+    appointment.getAppointmentAccess.mockResolvedValue({ deleteOwnHistoryComment: true });
+    const body = { salonId: 99, clientId: 99, userId: 99, expectedClientId: 5 };
+    expect((await call('POST', '/records/8/comments/1/remove', { user, body: { expectedClientId: 7 } })).status).toBe(409);
+    expect((await call('POST', '/records/8/comments', { user, body })).status).toBe(403);
+    expect((await call('POST', '/clients/5/comments/1/remove', { user, body })).status).toBe(403);
+    expect((await call('POST', '/records/8/comments/1/remove', { user, body })).status).toBe(200);
+    expect(remove).toHaveBeenCalledWith(3, 5, 4, '1');
+    expect(summary.resolveClient).toHaveBeenCalledWith(3, { ycClientId: 6 });
+    appointment.getAppointmentAccess.mockResolvedValue({ addHistoryComment: true });
+    expect((await call('POST', '/records/8/comments/1/remove', { user, body })).status).toBe(403);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+});

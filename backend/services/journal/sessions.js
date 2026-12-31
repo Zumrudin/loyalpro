@@ -223,9 +223,11 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
   // Local when local-first is on and the cache is warm, else live (rollback).
   const src = await sources.forSalon(salon);
   let overlay, ctx, attendance, droppedPayments = [];
+  let commentParts;
   let compositionChanged = false;
   if (session.create) {
     const d = session.create;
+    if (d.comment && appointmentAccess && !appointmentAccess.addRecordComment) m.fail('Нет права добавлять комментарии к записи.', 403);
     if (d.selectedClientId && appointmentAccess && (!appointmentAccess.viewPhone || !appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
     const selectedClient = await require('./booking-client').verify(salonId, d);
     const available = await index.availability(salon, d, null, src, appointmentAccess);
@@ -316,6 +318,15 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
       const localPayment = paymentsLocal.localOptions(ctx);
       const paid = ctx.certificateUses?.length > 0 || localPayment.paid.length > 0 || (ctx.queued || []).some(q => q.kind === 'pay');
       Object.assign(patch, await require('./record-edit').patch(salon, moved, session.edit, src, index.availability, paid, appointmentAccess));
+      const edit = session.edit;
+      if (appointmentAccess && (edit.comment !== undefined || edit.appendComment || edit.removeComment)) {
+        const result = await require('./record-comments').change(salonId, session.recordId, record.comment || '', edit, appointmentAccess);
+        patch.comment = result.comment;
+        commentParts = result.parts;
+        session = { ...session, edit: { ...edit, comment: result.comment } };
+        delete session.edit.appendComment;
+        delete session.edit.removeComment;
+      }
       if (patch.services) {
         compositionChanged = JSON.stringify(compositionOf(patch.services)) !== JSON.stringify(compositionOf(record.services));
       }
@@ -333,6 +344,7 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     overlay = { kind: 'patch', patch };
     attendance = patch.attendance ?? (session.status === 'confirm' ? 2 : Number(record.attendance) || 0);
   }
+  if (commentParts) overlay.commentParts = commentParts;
   const beforeRecord = session.create ? null : ctx.record;
   const beforeCertificates = ctx;
   const certificateDue = session.certificates ? paymentsLocal.localOptions(ctx).due : 0;

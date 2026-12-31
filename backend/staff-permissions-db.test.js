@@ -112,6 +112,41 @@ isolated('staff permission editor against PostgreSQL', () => {
     if (pool) { try { await pool.query('DROP SCHEMA ' + schema + ' CASCADE'); } finally { await pool.end(); } }
   });
 
+  test('comment authorship survives appends and removal is scoped by salon, client and user', async () => {
+    const history = require('./services/journal/card-comments');
+    const comments = require('./services/journal/record-comments');
+    await pool.query(`CREATE TABLE patient_card_comments(id BIGSERIAL PRIMARY KEY, salon_id int, client_id int,
+        source_key text, author text, body text, created_at timestamptz DEFAULT now(), UNIQUE(salon_id,client_id,source_key));
+      CREATE TABLE journal_outbox(id BIGSERIAL PRIMARY KEY, salon_id int, user_id int, status text DEFAULT 'queued',
+        yclients_record_id bigint, create_outbox_id bigint, overlay jsonb)`);
+    const input = { body: 'A', requestId: require('crypto').randomUUID() };
+    const { id } = await history.add(1, 1, 11, input);
+    expect((await history.list(1, 1, 12)).entries[0].removeKey).toBeNull();
+    expect((await history.list(1, 1, 11)).entries[0].removeKey).toBe(id);
+    for (const args of [[1,1,12], [2,1,11], [1,2,11]]) {
+      await expect(history.remove(...args, id)).rejects.toMatchObject({ status: 404 });
+    }
+    await history.remove(1, 1, 11, id);
+    await expect(history.add(1, 1, 11, input)).rejects.toMatchObject({ status: 409 });
+    expect((await history.list(1, 1, 11)).entries).toEqual([]);
+
+    const save = (user, overlay) => pool.query('INSERT INTO journal_outbox(salon_id,user_id,overlay) VALUES(1,$1,$2)',
+      [user, { localVisit: true, ...overlay }]);
+    await save(11, { kind: 'create', comment: 'A' });
+    const add = { commentUser: 12, addRecordComment: true };
+    const next = await comments.change(1, -1, 'A', { appendComment: 'B' }, add);
+    expect(next.comment).toBe('A\nB');
+    await save(12, { kind: 'patch', patch: { comment: next.comment }, commentParts: next.parts });
+    await pool.query('UPDATE journal_outbox SET create_outbox_id=1 WHERE salon_id=1 AND id=2');
+    const record = { id: -1, comment: next.comment };
+    expect(await comments.view(1, record, 11)).toEqual([{ text: 'A', removeKey: '1' }, { text: 'B' }]);
+    expect(await comments.view(2, record, 11)).toEqual([{ text: next.comment }]);
+    const remove = { commentUser: 11, deleteOwnRecordComment: true };
+    await expect(comments.change(1, -1, next.comment, { removeComment: '2' }, remove)).rejects.toMatchObject({status:403});
+    await expect(comments.change(1, -1, next.comment, { comment: 'C' }, add)).rejects.toMatchObject({status:403});
+    expect((await comments.change(1, -1, next.comment, { removeComment: '1' }, remove)).comment).toBe('B');
+  });
+
   test('catalog preserves category order and limits account choices to the current salon', async () => {
     const catalog = await ok('GET', staff + '/catalog');
     expect(catalog.categories.map(c => c.title)).toEqual([
@@ -124,7 +159,8 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect(catalog.templates.find(t => t.id === 'role-admin').policy.journal).toEqual(journalFull);
     expect(catalog.templates.find(t => t.id === 'role-admin_cashier').policy.journal).toEqual(journalOff);
     expect(catalog.categories.find(c => c.key === 'appointment').actions.map(a => a.key)).toEqual([
-      'viewPrescription', 'editPrescription', 'editClientName', 'editClientPhone', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount'
+      'viewPrescription', 'editPrescription', 'editClientName', 'editClientPhone', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount',
+      'addRecordComment', 'deleteOwnRecordComment', 'addHistoryComment', 'deleteOwnHistoryComment'
     ]);
     expect(catalog.categories.find(c => c.key === 'abonements').actions.map(a => a.key)).toEqual(abonementActions);
     expect(catalog.accounts.map(a => Number(a.id))).toContain(-2);
@@ -217,7 +253,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect((await getAppointmentAccess(session)).viewPhone).toBe(true);
     await pool.query(`INSERT INTO staff_permission_audit(salon_id,actor_id,subject_type,subject_id,event,version,changed_keys)
       VALUES(2,20,'user',21,'save',1,'{}')`);
-    expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(8).fill(false));
+    expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(12).fill(false));
     expect(await require('./services/journal-access').getJournalAccess(session)).toEqual(journalFull);
   });
   test('abonement defaults are granted only within the role and legacy finance saves keep them', async () => {
@@ -314,6 +350,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     await ok('PUT', '/api/finance/permissions/11', employeePolicy);
     expect(await getAppointmentAccess(session)).toEqual({
       viewPhone: true, editDiscount: true, viewPrescription: false,
+      addRecordComment: false, deleteOwnRecordComment: false, addHistoryComment: false, deleteOwnHistoryComment: false,
       editClientName:false, editClientPhone:false, editPrescription: false, editComposition: false, editPrice: false
     });
     expect((await ok('GET', target)).policy.actions).toEqual(['view', ...policy.actions]);
@@ -342,7 +379,7 @@ isolated('staff permission editor against PostgreSQL', () => {
       const assigned = await ok('PUT', target, { version, ...grant });
       expect(await getAppointmentAccess(session)).toEqual(Object.fromEntries(Object.keys(labels).map(key => [key, all.actions.includes(key)])));
       const revoked = await ok('PUT', target, { version: assigned.version, policy: none });
-      expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(8).fill(false));
+      expect(Object.values(await getAppointmentAccess(session))).toEqual(Array(12).fill(false));
       version = revoked.version;
     }
   });

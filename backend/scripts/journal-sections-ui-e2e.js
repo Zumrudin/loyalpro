@@ -154,6 +154,7 @@ async function main() {
       };
       jrApi = async request => {
         window.__jrCalls.push(String(request));
+        if (request === 'records/' + record.id + '/comments') return { entries: [{ body: 'A', author: 'A', createdAt: record.date, removeKey: '1' }, { body: 'B', author: 'B', createdAt: record.date }] };
         if (String(request).startsWith('records/')) return structuredClone(record);
         if (String(request).startsWith('clients/summary')) return structuredClone(summary);
         if (String(request).startsWith('clients/loyalty')) {
@@ -197,6 +198,11 @@ async function main() {
       const open = await assertOpenMotion(page, initial.x);
       assert(await page.$eval('#jrCommentEdit', el => el.isConnected), `${title}: record form disappeared while opening`);
       assert.equal(await page.evaluate(() => journal.session?.sessionId), initialSession, `${title}: session changed while opening`);
+      if (id === 'jrCommentsOpen') {
+        assert.equal(await page.$$eval('.jr-comment-card', els => els.length), 2);
+        assert.equal(await page.$$eval('.jr-comment-card [data-remove]', els => els.length), 1);
+        assert(await page.$('.jr-comment-history form textarea'));
+      }
       if (id === 'jrLoyaltyOpen') assert.match(await page.$eval('.jr-section-content-body', el => el.textContent), /Кэшбэк|samotsale/);
       if (id === 'jrPrescriptionsOpen') {
         await page.waitForSelector('.jr-prescription-current', {timeout: 3000}).catch(async error => { throw new Error(await page.$eval('.jr-prescriptions', el => el.textContent)); });
@@ -348,6 +354,18 @@ async function main() {
     assert(mobile.width <= mobile.viewport + 1, `mobile section overflows horizontally: ${JSON.stringify(mobile)}`);
     assert.equal(mobile.duration, '0s', 'prefers-reduced-motion did not disable section transition');
 
+    await closeSection(page);
+    await page.evaluate(record => {
+      ME.role = 'specialist';
+      jrRenderRecord({ ...record, appointmentAccess: { deleteOwnRecordComment: true, deleteOwnHistoryComment: true },
+        recordComments: [{ text: 'A', removeKey: '1' }, { text: 'B' }] });
+    }, RECORD);
+    assert.equal(await page.$$eval('[data-jr-remove-comment]', els => els.length), 1);
+    assert(await page.$eval('#jrCommentEdit', el => el.readOnly));
+    await page.click('#jrCommentsOpen');
+    await waitForSection(page, 'История комментариев');
+    assert.equal(await page.$('.jr-comment-history form'), null);
+    assert.equal(await page.$$eval('.jr-comment-card [data-remove]', els => els.length), 1);
     const calls = await page.evaluate(() => window.__jrCalls.slice());
     assert(calls.some(call => call.startsWith('clients/loyalty')) && calls.some(call => call.startsWith('clients/visits')));
     assert.deepEqual(unexpectedRequests, [], `unexpected browser requests: ${unexpectedRequests.join('; ')}`);
