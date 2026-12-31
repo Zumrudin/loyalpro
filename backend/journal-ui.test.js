@@ -2559,6 +2559,25 @@ test('removing a confirmed payment reopens payment controls without making a req
  expect(h.context.jrApi).not.toHaveBeenCalled();
 });
 
+test('editing services updates both time ranges and saves staff duration with quantities', () => {
+  const h = cardHarness();
+  h.run(`journal.data.services[0].duration = 60;
+    journal.data.services.push({recordServiceId:-7, title:'Дополнение', staffIds:[1], duration:30, staffDetails:[{id:1,duration:15}]})`);
+  const add = { dataset: { addService: '-7' } }, remove = { dataset: { remove: '0' } };
+  const ranges = [{}, {}];
+  h.get('jrModalBody').querySelectorAll = q => q === '[data-add-service]' ? [add] : q === '[data-visit-time]' ? ranges : [];
+  h.get('jrLinesBox').querySelectorAll = q => q === '[data-remove]' ? [remove] : [];
+  h.context.jrBindRecordEdit(CARD);
+  add.onclick();
+  expect(h.get('jrDurationEdit').value).toBe('75');
+  expect(ranges.map(el => el.textContent)).toEqual(Array(2).fill('09:15 — 10:30 · 1 ч 15 мин'));
+  add.onclick();
+  expect(h.context.jrSessionBody().edit.seanceLength).toBe(90);
+  remove.onclick();
+  expect(h.context.jrSessionBody().edit.seanceLength).toBe(30);
+  expect(ranges[0].textContent).toBe('09:15 — 09:45 · 30 мин');
+});
+
 test('card add-service picker excludes unassigned and other-specialist services', () => {
  const h = cardHarness();
  h.run(`journal.data.services.push({id:71,yclientsId:901,title:'Other specialist',staffIds:[2]}, {id:72,yclientsId:902,title:'No assignment',staffIds:[]}); journal.session={recordId:8};`);

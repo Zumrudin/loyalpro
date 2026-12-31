@@ -541,7 +541,7 @@ function jrAppointmentCard(record) {
   const count = (record.services || []).length;
   return `${jrSyncAlert(record)}<div class="jr-booking-layout"><aside class="jr-booking-side jr-card-details">
     <div class="jr-card-mobile jr-card-section-heading"><h3>Детали записи</h3><button type="button" id="jrMobileEditDetails" class="jr-card-link" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon('pencil')} Редактировать</button></div>
-    <div class="jr-visit-summary"><div class="jr-staff-identity">${avatar}<div><strong>${jrEscape(staffName)}</strong><small>${jrEscape(staff?.specialization||"Специалист")}</small></div></div><div class="jr-visit-date"><span class="jr-date-icon">${jrIcon("calendar")}</span><div><strong>${jrEscape(day)}</strong><small>${jrEscape(jrTimeRange(record))}</small></div></div>
+    <div class="jr-visit-summary"><div class="jr-staff-identity">${avatar}<div><strong>${jrEscape(staffName)}</strong><small>${jrEscape(staff?.specialization||"Специалист")}</small></div></div><div class="jr-visit-date"><span class="jr-date-icon">${jrIcon("calendar")}</span><div><strong>${jrEscape(day)}</strong><small data-visit-time>${jrEscape(jrTimeRange(record))}</small></div></div>
       <div class="jr-move-row">${!jrCanMove(record) ? '' : canEdit?`<button type="button" class="btn btn-sec jr-move-btn" id="jrMove">${jrIcon("move")}Перенести запись</button>`:`<button type="button" class="btn btn-sec jr-move-btn" disabled title="${jrEscape(editNote)}">${jrIcon("move")}Перенести запись</button>`}<button type="button" class="btn btn-sec jr-pencil" id="jrExtraToggle" title="Длительность, перерыв, уведомления" aria-label="Длительность, перерыв, уведомления" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon("pencil")}</button></div></div>
     <div id="jrExtraBox" class="jr-extra-box" hidden>${jrExtraFields(record)}</div>
     ${jrPinnedFields(record, canChange, 'jrCommentEdit')}
@@ -549,7 +549,7 @@ function jrAppointmentCard(record) {
     <div id="jrRecordTools" class="jr-card-record-tools">${jrTools(record,true)}${canEdit ? '<button type="button" class="jr-card-mobile jr-card-link" id="jrMobileCancel">Отменить запись</button>' : ''}</div></aside>
     <section class="jr-booking-main jr-booking-panel"><div id="jrExtraMain" class="jr-extra-main">
     <div class="jr-card-masthead">
-      <div class="jr-card-mobile jr-card-title"><button type="button" id="jrMobileClose" class="jr-card-icon" aria-label="Закрыть карточку">×</button><div><strong>${jrEscape(heading)}</strong><small>${jrEscape(jrTimeRange(record))}</small></div><div class="jr-card-header-actions"><button type="button" id="jrMobileMove" class="jr-card-icon" aria-label="Перенести запись"${!jrCanMove(record) ? ' hidden disabled' : canEdit ? '' : ' disabled'}>${jrIcon('calendar')}</button><button type="button" id="jrMobileDelete" class="jr-card-icon" aria-label="Удалить запись"${canDelete ? '' : ' disabled'}>${jrIcon('trash')}</button></div></div>
+      <div class="jr-card-mobile jr-card-title"><button type="button" id="jrMobileClose" class="jr-card-icon" aria-label="Закрыть карточку">×</button><div><strong>${jrEscape(heading)}</strong><small data-visit-time>${jrEscape(jrTimeRange(record))}</small></div><div class="jr-card-header-actions"><button type="button" id="jrMobileMove" class="jr-card-icon" aria-label="Перенести запись"${!jrCanMove(record) ? ' hidden disabled' : canEdit ? '' : ' disabled'}>${jrIcon('calendar')}</button><button type="button" id="jrMobileDelete" class="jr-card-icon" aria-label="Удалить запись"${canDelete ? '' : ' disabled'}>${jrIcon('trash')}</button></div></div>
       ${jrStatusBar(record,canChange)}
     </div>${!canEdit?`<p class="jr-hint jr-card-edit-note">${jrEscape(editNote)}</p>`:""}<section class="jr-card-services">
       <div class="jr-card-mobile jr-card-section-heading"><h3>Услуги <span id="jrMobileServiceCount" class="jr-card-count">${count}</span></h3></div>
@@ -866,6 +866,34 @@ function jrBindRecordEdit(record) {
     // first (the server keeps edits and payments in separate packages).
     if (jrEl('jrCancel')) jrEl('jrCancel').disabled = true;
   };
+  const validDuration = n => Number.isInteger(n) && n >= 5 && n <= 720 && n % 5 === 0;
+  let automatic = false;
+  const showDuration = minutes => {
+    jrEl('jrDurationEdit').value = String(minutes);
+    const range = jrTimeRange({ ...record, duration: minutes });
+    jrEl('jrModalBody').querySelectorAll('[data-visit-time]').forEach(el => { el.textContent = range; });
+  };
+  const updateDuration = lines => {
+    if (!jrCanReshape(record)) return;
+    automatic = true;
+    const edit = journal.session.edit;
+    let minutes = 0;
+    for (const line of lines) {
+      const service = journal.data?.services?.find(s => jrRecordServiceKey(s) === Number(line.serviceId));
+      const staff = service?.staffDetails?.find(s => s.id === record.staffId);
+      const saved = record.services.find(s => Number(s.id) === Number(line.serviceId));
+      const unit = staff?.duration || service?.duration ||
+        (saved && jrServiceDuration(record, saved) / (saved.quantity || 1));
+      if (!(unit > 0)) { minutes = 0; break; }
+      minutes += unit * Number(line.quantity);
+    }
+    delete edit.seanceLength;
+    if (edit.attendance !== 1 && lines.length) {
+      if (!validDuration(minutes)) notify('Не удалось рассчитать длительность. Проверьте время визита вручную.');
+      else if (minutes !== Number(record.duration)) edit.seanceLength = minutes;
+    }
+    showDuration(edit.seanceLength ?? record.duration);
+  };
   jrEl('jrModalBody').querySelectorAll('[data-attendance]').forEach(button => {
     button.onclick = () => {
       journal.session.edit ||= {};
@@ -874,6 +902,7 @@ function jrBindRecordEdit(record) {
         el.classList.remove('is-current'); el.removeAttribute('aria-current');
       });
       button.classList.add('is-current'); button.setAttribute('aria-current', 'true');
+      if (automatic) updateDuration(journal.session.edit.lines);
       jrSetCardStatus(journal.session.edit.attendance);
       changed();
     };
@@ -883,8 +912,10 @@ function jrBindRecordEdit(record) {
   const duration = jrEl('jrDurationEdit');
   if (duration && !duration.disabled) duration.onchange = () => {
     const n = Number(duration.value);
-    if (!Number.isInteger(n) || n < 5 || n > 720 || n % 5 !== 0) { jrMessage('Длительность — от 5 до 720 минут, кратно 5.'); return; }
+    if (!validDuration(n)) { jrMessage('Длительность — от 5 до 720 минут, кратно 5.'); return; }
     jrMessage('');
+    automatic = false;
+    showDuration(n);
     jrCardEdit('seanceLength', n);
   };
   const pause = jrEl('jrBreakEdit');
@@ -909,16 +940,17 @@ function jrBindRecordEdit(record) {
     jrEl('jrClientSearch').oninput = () => jrLoadClients(jrEl('jrClientSearch').value.trim(), pickClient);
     jrLoadClients('', pickClient);
   };
-  jrBindServiceLines(record, changed);
+  jrBindServiceLines(record, changed, updateDuration);
 }
-function jrBindServiceLines(record, changed) {
+function jrBindServiceLines(record, changed, updateDuration) {
   // Services editor: the lines box turns into editors of quantity and cost;
   // the picker below adds services (an existing one gets +1 to its quantity).
   const choices = (journal.data?.services || []).filter(s => jrRecordServiceKey(s) !== 0 && (s.staffIds || []).includes(record.staffId));
   let lines = null;
-  const mark = () => {
+  const mark = compositionChanged => {
     journal.session.edit ||= {};
     journal.session.edit.lines = lines.map(({ title, ...line }) => line);
+    if (compositionChanged) updateDuration?.(lines);
     changed();
   };
   const renderLines = () => {
@@ -926,7 +958,7 @@ function jrBindServiceLines(record, changed) {
     box.innerHTML = lines.map((l, i) => {
       const calc = jrLineCalculation(l);
       return `<section class="jr-line-editor"><div class="jr-line-heading"><strong>${jrEscape(l.title)}</strong><button type="button" data-remove="${i}"${jrAppointmentAllows('editComposition', record) ? '' : ' disabled'} aria-label="Удалить услугу">×</button></div><div class="jr-line-fields">${[['quantity','Кол-во'],['unitPrice','Цена, ₽'],['discount','Скидка, %'],['total','Итого, ₽']].map(([key,label]) => `<label>${label}<input type="number" min="${key === 'quantity' ? 1 : 0}" step="${key === 'quantity' ? 1 : '0.01'}" data-edit-line="${i}" data-field="${key}"${jrLineEditable(key, record) ? '' : ' disabled'} value="${jrEscape(key === 'total' ? calc?.total ?? l.total : key === 'discount' && l.mode === 'total' ? calc?.discount ?? 0 : l[key])}"></label>`).join('')}</div></section>`;
-    }).join('') + '<p class="jr-hint">Длительность визита сохраняется. Добавить услугу — в блоке «Услуги» ниже.</p>';
+    }).join('') + '<p class="jr-hint">Добавить услугу — в блоке «Услуги» ниже.</p>';
     // «К оплате» follows the draft (until saved it is the draft total).
     const totals = lines.map(jrLineCalculation);
     const due = totals.every(Boolean) ? jrRub(totals.reduce((sum, t) => sum + Math.round(t.total * 100), 0) / 100) : 'Проверьте стоимость';
@@ -938,9 +970,9 @@ function jrBindServiceLines(record, changed) {
       l[key] = input.value;
       l.mode = key === 'total' ? 'total' : 'discount';
       if (key !== 'discount') l.discount = discount;
-      mark(); renderLines();
+      mark(key === 'quantity'); renderLines();
     }; });
-    box.querySelectorAll('[data-remove]').forEach(b => { b.onclick = () => { lines.splice(Number(b.dataset.remove), 1); mark(); renderLines(); }; });
+    box.querySelectorAll('[data-remove]').forEach(b => { b.onclick = () => { lines.splice(Number(b.dataset.remove), 1); mark(true); renderLines(); }; });
   };
   const startEdit = () => {
     if (!lines) lines = record.services.map(s => ({ serviceId: s.id, title: s.title, quantity: s.quantity || 1,
@@ -959,7 +991,7 @@ function jrBindServiceLines(record, changed) {
       const price = s.staffDetails?.find(x => x.id === record.staffId)?.priceMin ?? s.priceMin ?? 0;
       lines.push({ serviceId: jrRecordServiceKey(s), title: s.title, quantity: 1, unitPrice: price, total: price, discount: 0, mode: 'discount' });
     }
-    mark(); renderLines();
+    mark(true); renderLines();
     notify(`Добавлено: ${s.title}. Сохраните запись.`);
   };
   if (jrEl('jrEditServices')) jrEl('jrEditServices').onclick = startEdit;
