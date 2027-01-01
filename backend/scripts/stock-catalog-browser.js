@@ -168,15 +168,20 @@ async function main() {
     await page.waitForSelector('#stockGoodModal[open]');
     assert.equal(await page.$eval('#stockGoodArticle', el => el.value), 'ART-26');
     assert.equal(await page.$eval('#stockGoodDesired', el => el.valueAsNumber), 2.5);
-    for (const width of [390, 1280]) {
+    await page.setViewport({ width: 1776, height: 1408 });
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({path: '/tmp/stock-reference-card.png'});
+    for (const width of [320, 390, 768, 1280]) {
       await page.setViewport({ width, height: 1100 });
       assert.equal(await page.$eval('#stockGoodModal', el => el.scrollWidth <= el.clientWidth), true, 'card fits viewport');
-      await page.screenshot({ path: width === 390 ? '/tmp/stock-card-mobile.png' : '/tmp/stock-catalog-card.png' });
+      assert.equal(await page.$eval('#stockGoodScroll', el => el.scrollWidth <= el.clientWidth), true, 'card contents fit viewport');
+      if (width === 390 || width === 1280) await page.screenshot({ path: width === 390 ? '/tmp/stock-card-mobile.png' : '/tmp/stock-catalog-card.png' });
     }
     await page.click('[data-good-switch="29"]');
     await page.waitForFunction(() => document.getElementById('stockGoodError').textContent.includes('Ошибка загрузки'));
     assert.equal(await page.$eval('#stockGoodArticle', el => el.value), 'ART-26');
     assert.equal(await page.$eval('#stockGoodForm', el => el.inert), false);
+    await page.click('#stockGoodHistory summary');
     await page.click('[data-good-document="123"]');
     await page.waitForSelector('#stockDocModal[open]');
     assert.match(await page.$eval('#stockDocBody h3', el => el.textContent), /№123/);
@@ -220,7 +225,7 @@ async function main() {
     await page.waitForSelector('#stockQuickModal[open]', { hidden: true });
     assert.equal(goods[26].article, 'NEW-27');
     await page.waitForFunction(() => document.activeElement?.dataset.goodQuick === '27');
-    assert.match(await page.$eval('[data-good-switch="27"]', el => el.textContent), /NEW-27/);
+    assert.match(await page.$eval('[data-good-switch="27"] span', el => el.title), /NEW-27/);
     assert.equal(await page.$eval('#stockGoodModal[open] #stockGoodArticle', el => el.value), 'ART-26');
     assert.equal(await page.$eval('#stockGoodNote', el => el.value), 'Черновик', 'quick edit preserves the open draft');
 
@@ -253,6 +258,21 @@ async function main() {
     await page.waitForFunction(() => !_stock.busy);
     assert.match(await page.$eval('#stockCatalogContent', el => el.textContent), /Страница 2 из 3/);
 
+    await page.click('[data-stock-open-good="27"]');
+    await page.waitForSelector('#stockGoodModal[open]');
+    const archive = page.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith('/goods/27'));
+    await page.click('#stockGoodArchive');
+    assert.deepEqual(JSON.parse((await archive).postData()), { stockActive: false });
+    await page.waitForFunction(() => !_stock.busy && !document.getElementById('stockGoodModal').open);
+    await page.click('[data-stock-show-archive]');
+    await page.waitForSelector('[data-stock-open-good="27"]');
+    await page.click('[data-stock-open-good="27"]');
+    await page.waitForSelector('#stockGoodModal[open]');
+    assert.equal(await page.$eval('#stockGoodArchive', button => button.textContent), 'Восстановить');
+    await page.click('#stockGoodArchive');
+    await page.waitForFunction(() => !_stock.busy && !document.getElementById('stockGoodModal').open);
+    await page.click('[data-stock-show-active]');
+    await page.waitForFunction(() => !_stock.goodsLoading && _stock.goods.length === 52);
     await page.evaluate(() => { _stock.catalogPage = 1; _stock.selectedGoods = new Set([1, 2, 3]); stockRenderGoodsCatalog(); });
     await page.click('[data-stock-bulk-archive]');
     await page.waitForFunction(() => document.querySelector('#stockStatus').textContent.includes('Архивировано: 1 из 3'));

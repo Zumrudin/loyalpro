@@ -46,7 +46,7 @@
 <link rel="stylesheet" href="css/finance-directory.css">
 <link rel="stylesheet" href="css/finance-reports.css">
 <link rel="stylesheet" href="css/finance-payment.css?v=20261127-finance-sync">
-<link rel="stylesheet" href="css/stock.css?v=20270101-catalog3">
+<link rel="stylesheet" href="css/stock.css?v=20270101-product4">
 <link rel="stylesheet" href="css/stock-bulk.css?v=20270101-catalog3">
 <link rel="stylesheet" href="css/stock-replenishment.css?v=20270101-catalog3">
 <link rel="stylesheet" href="css/paper-folders.css?v=2026-11-25-primary">
@@ -2937,33 +2937,43 @@
 <script src="js/pages/reminders.js?v=2026-08-19a"></script>
 <dialog id="stockGoodModal" class="stock-modal" aria-labelledby="stockGoodTitleText">
 <header class="stock-good-header">
-  <button type="button" id="stockGoodBack" data-static-onclick="s355">← Назад</button>
-  <h2 id="stockGoodTitleText" tabindex="-1">Товар</h2>
-  <button type="button" id="stockGoodLabel">Печать ценника</button>
+  <div>
+    <button type="button" id="stockGoodBack" data-static-onclick="s355" aria-label="Закрыть карточку и вернуться назад">Склад <span>/</span> Товары</button>
+    <h2 id="stockGoodTitleText" tabindex="-1">Товары</h2>
+  </div>
+  <button type="button" id="stockGoodLabel" title="Откройте печать и выберите «Сохранить как PDF»">Ценник в PDF</button>
 </header>
-<div class="stock-good-workspace">
-  <aside id="stockGoodAside" aria-label="Товары на странице">
-    <div class="stock-good-list-head">Товары <span id="stockGoodPage"></span></div>
-    <div id="stockGoodList"></div>
-  </aside>
-  <form id="stockGoodForm" data-static-onsubmit="s354">
-    <div id="stockGoodScroll">
-      <div id="stockGoodFields"></div>
-      <div id="stockGoodDetails"></div>
+<div id="stockGoodScroll">
+  <div class="stock-good-workspace">
+    <aside id="stockGoodAside" aria-label="Товары на странице">
+      <div id="stockGoodList"></div>
+    </aside>
+    <div class="stock-good-main">
+      <form id="stockGoodForm" data-static-onsubmit="s354">
+        <div id="stockGoodFields"></div>
+        <div id="stockGoodNotice" role="status"></div>
+        <div id="stockGoodError" role="alert"></div>
+        <div class="stock-good-actions">
+          <button type="submit" id="stockGoodSave">Сохранить</button>
+          <button type="button" id="stockGoodArchive">Архивировать</button>
+          <span id="stockGoodDeleteHint" tabindex="0" title="Безвозвратное удаление недоступно. Товар можно архивировать.">
+            <button type="button" disabled><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path d="M6 1h4l1 1h4v2H1V2h4zm-4 4h12l-1 10H3zm3 1v7h1V6zm2.5 0v7h1V6zM10 6v7h1V6z" fill-rule="evenodd"/></svg>Удалить</button>
+          </span>
+        </div>
+      </form>
+      <details id="stockGoodHistory">
+        <summary>Остатки и движения товара</summary>
+        <div id="stockGoodDetails"></div>
+      </details>
     </div>
-    <div class="stock-good-actions">
-      <button type="submit" id="stockGoodSave" class="btn">Сохранить</button>
-      <span id="stockGoodNotice" role="status"></span>
-      <span id="stockGoodError" role="alert"></span>
-    </div>
-  </form>
+  </div>
 </div>
 </dialog>
 <dialog id="stockDocModal" class="stock-modal" aria-label="Операция склада"><form data-static-onsubmit="s356"><button type="button" data-static-onclick="s357">Закрыть</button><div id="stockDocBody"></div><p id="stockDocError" role="alert"></p><button id="stockDocSave" type="submit">Сохранить</button></form></dialog>
 <dialog id="stockSaleModal" class="stock-modal stock-sale-modal" aria-label="Продажа товара"><form class="stock-sale-form" data-static-onsubmit="s358"><button class="stock-sale-close" type="button" data-static-onclick="s359" aria-label="Закрыть">×</button><div id="stockSaleBody"></div><p id="stockSaleError" role="alert"></p><div id="stockSaleActions" class="stock-sale-actions"><button id="stockSaleSaveUnpaid" type="submit" data-sale-mode="unpaid">Сохранить без оплаты</button><button id="stockSaleSave" type="submit" data-sale-mode="paid">Сохранить и оплатить</button></div></form></dialog>
 <dialog id="stockRefModal" class="stock-modal" aria-label="Справочник"><form data-static-onsubmit="s360"><button type="button" data-static-onclick="s361">Закрыть</button><div id="stockRefBody"></div><p id="stockRefError" role="alert"></p><button type="submit" id="stockRefSave">Сохранить</button></form></dialog>
 <script src="js/pages/stock.js?v=20270101-catalog3"></script>
-<script src="js/pages/stock-balances.js?v=20270101-catalog3"></script>
+<script src="js/pages/stock-balances.js?v=20270101-product4"></script>
 <script src="js/pages/stock-bulk.js?v=20270101-catalog3"></script>
 <script src="js/pages/stock-categories.js?v=20270101-catalog3"></script>
 <script src="js/pages/stock-replenishment.js?v=20270101-catalog3"></script>

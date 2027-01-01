@@ -829,3 +829,14 @@ test('a late movement document cannot overlay a different card', async () => {
   expect(h.ctx.stockRenderDocument).not.toHaveBeenCalled();
   expect(h.get('stockDocModal').open).toBe(false);
 });
+test('the card keeps YCLIENTS fields read-only and shows the same labeled groups as a local product', () => {
+  const h = harness();
+  for (const source of ['loyalpro', 'yclients']) {
+    const html = h.ctx.stockGoodFields({ source, unit: 'шт.', title: 'Крем', article: 'A-1', actual_cost: 50 });
+    for (const label of ['Название в чеке', 'Единицы измерения', 'Массы', 'Система налогообложения', 'НДС', 'Желаемый остаток'])
+      expect(html).toContain(label);
+    expect(html).toContain('data-good-unit');
+    expect(html).toContain('value="A-1"');
+    if (source === 'yclients') expect(html).toMatch(/value="A-1"[^>]+readonly/);
+  }
+});

@@ -283,10 +283,10 @@ function stockCloseGood() {
   }
 }
 function stockRenderGoodList() {
-  const { rows, totalPages } = stockCatalogPageRows();
+  const { rows } = stockCatalogPageRows();
   const aside = stockEl('stockGoodAside');
   aside.hidden = !rows.length || !['goods', 'balances'].includes(_stock.tab);
-  stockEl('stockGoodPage').textContent = totalPages > 1 ? `Стр. ${_stock.catalogPage} из ${totalPages}` : '';
+  const box = '<svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor"><path fill-rule="evenodd" d="M8 1 15 4v8l-7 3-7-3V4zm0 2L3.5 5 8 7l4.5-2zm1 6v3.5l4-1.8V7.2z"/></svg>';
   stockEl('stockGoodList').innerHTML = aside.hidden ? '' : rows.map(g => {
     const id = Number(g.id);
     const active = Number(_stock.good?.id) === id;
@@ -294,14 +294,18 @@ function stockRenderGoodList() {
     const quick = g.source === 'loyalpro'
       ? `<button type="button" data-good-quick="${id}" title="Быстрая правка" aria-label="Быстрая правка — ${stockEsc(g.title)}">✎</button>` : '';
     return `<div class="stock-good-row"><button type="button" data-good-switch="${id}" ${active ? 'aria-current="true"' : ''}>
-      <strong>${stockEsc(g.title)}</strong><small>${g.article ? stockEsc(g.article) + ' · ' : ''}${price == null ? 'Цена не указана' : stockMoney(price)}</small>
+      <span title="${stockEsc(g.title)} · ${stockEsc(g.article)} · ${price == null ? 'Цена не указана' : stockMoney(price)}">${box}${stockEsc(g.title)}</span>
     </button>${quick}</div>`;
   }).join('');
 }
 function stockShowGood(card) {
   const g = card?.good;
   _stock.good = g || null;
-  stockEl('stockGoodTitleText').textContent = g?.title || 'Новый товар';
+  stockEl('stockGoodTitleText').textContent = g ? 'Товары' : 'Новый товар';
+  stockEl('stockGoodArchive').hidden = stockEl('stockGoodDeleteHint').hidden = !g;
+  stockEl('stockGoodArchive').textContent = g?.stock_active === false ? 'Восстановить' : 'Архивировать';
+  stockEl('stockGoodHistory').hidden = !g;
+  stockEl('stockGoodHistory').open = false;
   stockEl('stockGoodFields').innerHTML = stockGoodFields(g);
   stockEl('stockGoodDetails').innerHTML = card ? stockGoodDetailsHtml(card) : '';
   stockEl('stockGoodError').textContent = '';
@@ -311,9 +315,9 @@ function stockShowGood(card) {
   _stock.goodInitial = JSON.stringify(stockGoodFormDraft());
   const modal = stockEl('stockGoodModal');
   if (!modal.open) modal.showModal();
-  stockEl('stockGoodScroll').scrollTop = 0;
   stockEl('stockGoodTitleText').focus?.({ preventScroll: true });
   stockEl('stockGoodList').querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  stockEl('stockGoodScroll').scrollTop = 0;
 }
 function stockQuickSaved(id, body, updated) {
   const changes = updated?.updated_at ? { updated_at: updated.updated_at } : {};
@@ -356,6 +360,14 @@ stockEl('stockGoodModal').addEventListener('click', event => {
     }
     stockEl('stockGoodError').textContent = '';
     stockOpenDocument(Number(goodDocument), _stock.cardRequest);
+  } else if (button.id === 'stockGoodArchive' && _stock.good) {
+    if (stockGoodDirty()) {
+      stockEl('stockGoodError').textContent = 'Сначала сохраните изменения товара.';
+      return;
+    }
+    const restore = _stock.good.stock_active === false;
+    if (window.confirm((restore ? 'Восстановить' : 'Архивировать') + ' этот товар?'))
+      stockSaveGood(event, { stockActive: restore });
   } else if (button.id === 'stockGoodLabel' && _stock.good) {
     const form = stockEl('stockGoodForm');
     if (!form.reportValidity()) return;
@@ -380,40 +392,61 @@ function stockUnitOptions(selected) {
 }
 function stockGoodFields(g = {}) {
   const local = g.source !== 'yclients';
-  const targetAttrs = 'min="0" max="9999999999.9999" step="0.0001"';
   const archived = new Set((_stock.dictionaries.localCategories || []).filter(r => r.archived).map(r => r.path));
   const categories = [..._stock.localCategories.keys()].filter(path => !archived.has(path));
-  const weight = 'min="0" max="99999999999.999" step="0.001"';
-  const identity = local
-    ? stockInput('stockGoodTitle', 'Название', g.title, 'text', 'required maxlength="500"') +
-      stockInput('stockGoodReceiptTitle', 'Название в чеке', g.receipt_title, 'text', 'maxlength="128"') +
-      stockInput('stockGoodArticle', 'Артикул', g.article, 'text', 'maxlength="200"') +
-      stockInput('stockGoodBarcode', 'Штрихкод', g.barcode, 'text', 'maxlength="64"') +
-      stockInput('stockGoodCategory', 'Категория', g.local_category, 'text', 'maxlength="200" list="stockCategoryHints"') +
-      `<datalist id="stockCategoryHints">${categories.map(path => `<option value="${stockEsc(path)}"></option>`).join('')}</datalist>`
-    : `<p>Данные из YCLIENTS · только чтение</p><dl>${[
-        ['Артикул', g.article], ['Штрихкод', g.barcode], ['Категория', stockGoodsCategory(g)],
-        ['Критический остаток', g.critical_amount], ['Желаемый остаток', g.desired_amount],
-      ].map(([label, value]) => `<dt>${label}</dt><dd>${stockEsc(value ?? '—')}</dd>`).join('')}</dl>`;
-  return identity +
-    (local ? `<fieldset><legend>Единицы измерения</legend><div class="stock-form-row">
-      <label>Для продажи<select id="stockGoodUnit" required>${stockUnitOptions(g.unit_id)}</select></label>
-      ${stockInput('stockGoodRatio', 'В упаковке', g.unit_equals ?? 1, 'number', 'min="1" step="any" required')}
-      <label>Для списания<select id="stockGoodServiceUnit">${stockUnitOptions(g.service_unit_id)}</select></label>
-    </div></fieldset>
-    <div class="stock-form-row stock-good-weights">
-      ${stockInput('stockGoodNetWeight', 'Масса нетто, г', g.net_weight, 'number', weight)}
-      ${stockInput('stockGoodGrossWeight', 'Масса брутто, г', g.gross_weight, 'number', weight)}
-    </div>` : '') +
-    stockInput('stockGoodPrice', 'Цена продажи, ₽', g.local_sale_price, 'number', 'min="0" step="0.01"') +
-    (local
-      ? stockInput('stockGoodCost', 'Себестоимость упаковки, ₽', g.actual_cost, 'number', 'min="0" step="0.0001"') +
-        stockInput('stockGoodCritical', 'Критический остаток, уп.', g.critical_amount, 'number', 'min="0" step="any"') +
-        stockInput('stockGoodDesired', 'Желаемый остаток, уп.', g.desired_amount, 'number', targetAttrs)
-      : '') +
-    `<label>Комментарий<textarea id="stockGoodNote" maxlength="1000">${stockEsc(g.local_note)}</textarea></label>
-    <label class="stock-check"><input type="checkbox" id="stockGoodActive" ${g.stock_active === false ? '' : 'checked'}> Активен</label>`;
+  const hint = text => text
+    ? `<span class="good-help" tabindex="0" role="img" aria-label="${stockEsc(text)}" data-hint="${stockEsc(text)}">i</span>` : '';
+  const row = (label, content, help = '') =>
+    `<div class="good-line"><span>${label}</span><div>${content}</div>${hint(help)}</div>`;
+  const input = (key, label, value, attrs = '', suffix = '') => {
+    const editable = local || key === 'Price';
+    const id = (editable ? 'stockGood' : 'stockSource') + key;
+    return `<div class="good-input"><input aria-label="${label}" id="${id}" value="${stockEsc(value)}" ${editable ? attrs : 'readonly'}>${suffix}</div>`;
+  };
+  const measure = (key, label, selected, title) =>
+    `<label>${label}<select id="stockGood${key}" ${local ? (key === 'Unit' ? 'required' : '') : 'disabled'}>
+      ${local ? stockUnitOptions(selected) : `<option>${stockEsc(title || '—')}</option>`}</select></label>`;
+  const weight = 'type="number" min="0" max="99999999999.999" step="0.001"';
+  const money = 'type="number" min="0" step="0.01"';
+  const quantity = 'type="number" min="0" step="any"';
+  const unit = _stock.dictionaries.units.find(u => String(u.id) === String(g.unit_id));
+  const suffix = `<span data-good-unit>${stockEsc(g.unit || unit?.short_title || unit?.title || 'ед.')}</span>`;
+  const barcode = `<span class="good-barcode" tabindex="0" role="img" title="${local ? 'Генерация не подключена. Введите штрихкод вручную.' : 'Штрихкод загружается из YCLIENTS.'}" aria-label="Генерация штрихкода недоступна">
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 3v6h-6M20 9a8.6 8.6 0 1 0 .4 5"/></svg></span>`;
+  const tax = '<select disabled aria-label="Система налогообложения"><option>Не указана</option></select>' +
+    '<label>НДС<select disabled><option>Не указан</option></select></label>';
+  return (local ? '' : '<p class="good-source">YCLIENTS · Можно изменить локальную цену, комментарий и статус товара.</p>') +
+    row('Название', input('Title', 'Название', g.title, 'required maxlength="500"')) +
+    row('Название в чеке', input('ReceiptTitle', 'Название в чеке', g.receipt_title, 'maxlength="128"'),
+      'Краткое название товара. Передача в кассу пока не подключена.') +
+    row('Артикул', input('Article', 'Артикул', g.article, 'maxlength="200"')) +
+    row('Штрихкод', input('Barcode', 'Штрихкод', g.barcode, 'maxlength="64"', barcode)) +
+    row('Категория', input('Category', 'Категория', local ? g.local_category : stockGoodsCategory(g),
+      'maxlength="200" list="stockCategoryHints"') +
+      `<datalist id="stockCategoryHints">${categories.map(path => `<option value="${stockEsc(path)}"></option>`).join('')}</datalist>`) +
+    row('Единицы измерения', `<div class="good-units">
+      ${measure('Unit', 'Для продажи', g.unit_id, g.unit)}
+      <label>Равно<span class="good-input"><span>=</span><input id="stockGoodRatio" type="number" min="1" step="any" value="${stockEsc(g.unit_equals ?? 1)}" ${local ? 'required' : 'readonly'}></span></label>
+      ${measure('ServiceUnit', 'Для списания', g.service_unit_id, g.service_unit || g.unit)}
+    </div>`, 'Сколько единиц списания содержится в одной единице продажи.') +
+    row('Массы', `<div class="good-weights">
+      <label>Масса нетто${input('NetWeight', 'Масса нетто', g.net_weight, weight, '<span>г</span>')}</label>
+      <label>Масса брутто${input('GrossWeight', 'Масса брутто', g.gross_weight, weight, '<span>г</span>')}</label>
+    </div>`) +
+    row('Цена продажи', input('Price', 'Цена продажи', g.local_sale_price, money + ` placeholder="${stockEsc(g.sale_price)}"`, '<span>₽</span>')) +
+    row('Себестоимость', input('Cost', 'Себестоимость', g.actual_cost, quantity, '<span>₽</span>'), 'Себестоимость одной упаковки в рублях.') +
+    row('Система налогообложения', `<div class="good-tax" title="Налоговые настройки кассы не подключены">${tax}</div>`) +
+    row('Критический остаток', input('Critical', 'Критический остаток', g.critical_amount, quantity, suffix), 'Порог предупреждения о нехватке товара в единицах продажи.') +
+    row('Желаемый остаток', input('Desired', 'Желаемый остаток', g.desired_amount,
+      'type="number" min="0" max="9999999999.9999" step="0.0001"', suffix), 'Цель для расчёта количества к закупке по выбранному складу.') +
+    row('Комментарий', `<textarea id="stockGoodNote" aria-label="Комментарий" maxlength="1000" placeholder="${stockEsc(g.comment)}">${stockEsc(g.local_note)}</textarea>`) +
+    `<label class="good-active" ${g.id ? 'hidden' : ''}><input type="checkbox" id="stockGoodActive" ${g.stock_active === false ? '' : 'checked'}> Активен</label>`;
 }
+stockEl('stockGoodFields').addEventListener('change', event => {
+  if (event.target.id !== 'stockGoodUnit') return;
+  for (const suffix of stockEl('stockGoodFields').querySelectorAll('[data-good-unit]'))
+    suffix.textContent = event.target.value ? event.target.selectedOptions[0].textContent : 'ед.';
+});
 function stockGoodFormDraft() {
   const val = (id) => stockEl(id).value,
     num = (id) => (val(id) === '' ? null : Number(val(id)));
@@ -462,8 +495,11 @@ async function stockOpenGood(id) {
     const card = await stockApi('/goods/' + Number(id));
     if (request === _stock.cardRequest) stockShowGood(card);
   } catch (e) {
-    if (request === _stock.cardRequest)
-      stockEl(stockEl('stockGoodModal').open ? 'stockGoodError' : 'stockStatus').textContent = e.message;
+    if (request === _stock.cardRequest) {
+      const error = stockEl(stockEl('stockGoodModal').open ? 'stockGoodError' : 'stockStatus');
+      error.textContent = e.message;
+      error.scrollIntoView?.({ block: 'nearest' });
+    }
   } finally {
     if (request === _stock.cardRequest) {
       form.inert = false;
@@ -511,15 +547,15 @@ async function stockGoodMovements(page) {
     if (request === _stock.cardRequest) stockEl('stockGoodError').textContent = e.message;
   }
 }
-async function stockSaveGood(event) {
+async function stockSaveGood(event, changes) {
   event.preventDefault();
   if (_stock.busy) return;
   _stock.busy = true;
-  stockEl('stockGoodSave').disabled = true;
+  stockEl('stockGoodSave').disabled = stockEl('stockGoodArchive').disabled = true;
   stockEl('stockGoodError').textContent = '';
   try {
     const id = _stock.good?.id,
-      body = stockGoodFormDraft();
+      body = changes || stockGoodFormDraft();
     if (id && _stock.good.updated_at) body.expectedUpdatedAt = _stock.good.updated_at;
     if (body.netWeight != null && body.grossWeight != null && body.netWeight > body.grossWeight)
       throw new Error('Масса нетто не может превышать массу брутто.');
@@ -534,7 +570,7 @@ async function stockSaveGood(event) {
     stockEl('stockGoodError').textContent = e.message;
   } finally {
     _stock.busy = false;
-    stockEl('stockGoodSave').disabled = false;
+    stockEl('stockGoodSave').disabled = stockEl('stockGoodArchive').disabled = false;
   }
 }
 stockEl('stockGoodModal').addEventListener('cancel', (event) => {
