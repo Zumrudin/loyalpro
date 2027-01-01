@@ -171,6 +171,11 @@ async function main() {
     await page.setViewport({ width: 1776, height: 1408 });
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({path: '/tmp/stock-reference-card.png'});
+    for (const [width, height] of [[1366, 768], [1440, 900], [1920, 1080]]) {
+      await page.setViewport({ width, height });
+      assert.ok(await page.$eval('#stockGoodTitle', el => el.offsetHeight <= 35), 'desktop fields stay compact');
+      assert.ok(await page.$eval('#stockGoodSave', el => el.getBoundingClientRect().bottom <= innerHeight), 'save visible without scrolling');
+    }
     for (const width of [320, 390, 768, 1280]) {
       await page.setViewport({ width, height: 1100 });
       assert.equal(await page.$eval('#stockGoodModal', el => el.scrollWidth <= el.clientWidth), true, 'card fits viewport');
