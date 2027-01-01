@@ -60,6 +60,55 @@ beforeEach(() => {
   ycGetStaffSeances.mockResolvedValue([]);      // по умолчанию никто не работает
 });
 
+describe('непрерывный визит у одного специалиста', () => {
+  const input = { ...baseInput, preferred_staff_yc_id: 11 };
+  beforeEach(() => {
+    eqContext.durationMin.mockImplementation((ctx, id) => id === BIO ? 15 : 30);
+    ycGetStaffSeances.mockResolvedValue([
+      ...grid(1080, 1095).map(slot => ({ ...slot, is_free: false })),
+      ...grid(1095, 1320),
+    ]);
+    eqContext.busyForService.mockImplementation((ctx, id) =>
+      id === CLEAN ? [{ start: 1020, end: 1230 }] : []);
+  });
+
+  test('аппарат свободен с 20:30 → старт 20:15, обе услуги в одной записи', async () => {
+    const ctx = { ...CTX, dialogKey: 'continuous-visit' };
+    const { variants: [v] } = await tool.run(1, input, ctx);
+    expect(v.offer_times).toEqual(['20:15']);
+    expect(v.starts.map(st => st.time)).toEqual(['20:15', '20:30', '21:00', '21:15']);
+    expect(v.starts.every(st => st.booking_mode === 'single_record' && !st.gap_minutes)).toBe(true);
+    expect(v.starts[0].chain[1].datetime).toBe(DATE + 'T20:30:00+03:00');
+
+    const createBooking = jest.fn(async () => ({ created: true, record_id: 555 }));
+    const modifyServices = jest.fn(async () => ({ modified: true, services_count: 2 }));
+    const result = await require('./services/agent/tools/book-chain').run(1,
+      { option_id: v.starts[0].option_id, patient_confirmed: true },
+      { ...ctx, patientLastText: 'Да', previousAssistantText: '10 августа у Юлии в 20:15, обе услуги подряд. Записать?' },
+      { createBooking, modifyServices });
+    expect(result.booked_all).toBe(true);
+    expect(result.records).toHaveLength(1);
+    expect(createBooking).toHaveBeenCalledTimes(1);
+    expect(modifyServices).toHaveBeenCalledTimes(1);
+    expect(modifyServices.mock.calls[0][1]).toEqual({ record_id: 555, add_service_yc_ids: [CLEAN] });
+  });
+
+  test('единственное окно 18:45–19:30 не теряется между получасовыми стартами', async () => {
+    eqContext.busyForService.mockReturnValue([]);
+    ycGetStaffSeances.mockResolvedValue(grid(1125, 1170));
+    const { variants: [v] } = await runTool(input);
+    expect(v.starts).toHaveLength(1);
+    expect(v.starts[0]).toMatchObject({ time: '18:45', gap_minutes: 0, booking_mode: 'single_record' });
+  });
+
+  test('если стык невозможен, реальный перерыв сохраняется', async () => {
+    ycGetStaffSeances.mockResolvedValue([...grid(1200, 1215), ...grid(1230, 1260)]);
+    const { variants: [v] } = await runTool(input);
+    expect(v.with_gap).toBe(true);
+    expect(v.starts[0]).toMatchObject({ time: '20:00', gap_minutes: 15, booking_mode: 'separate_records' });
+  });
+});
+
 describe('get_sequential_slots — лестница приоритета', () => {
   test('preferred-универсал → same_staff первым и ранний стоп на первом дне', async () => {
     // Юлия работает каждый день 10:00–13:00; preferred = Юлия.

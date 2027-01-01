@@ -26,6 +26,7 @@ const patientTime = require('../patient-time');
 
 const HORIZON_DAYS = 7;        // дней вперёд после запрошенной даты
 const MAX_DATES = 3;           // дат с вариантами в выдаче
+const EDGE_STEP = 15;         // шаг на границах непрерывного визита, в минутах
 const MAX_STARTS = 4;          // стартов на вариант
 const MAX_OTHER_STAFF = 3;     // «универсалов» помимо текущего мастера
 const MAX_MIXED_COMBOS = 6;    // потолок комбинаций мастеров в mixed
@@ -385,17 +386,30 @@ async function run(salonId, input, ctx = {}) {
 
       for (const a of assignments) {
         const entries = await entriesFor(a, day, eqCtx);
-        let chains = seq.chainStarts(entries);
+        const oneStaff = a.type !== 'mixed';
+        let chains = seq.chainStarts(entries, { step: oneStaff ? EDGE_STEP : seq.GRID_STEP });
         if (dayFloor) chains = chains.filter(c => c.start >= dayFloor);
         // Половина дня сужает ЭТОТ день — если у него нет старта в нужном окне,
         // ничего не пушим и цикл САМ продолжит смотреть следующие дни горизонта:
         // «совпадающее время, а не найдётся — ближайшая ПОДХОДЯЩАЯ дата», без
         // отдельного механизма (инцидент 2026-09-19).
         if (dayParts.length) chains = chains.filter(c => inDayPart(c.start));
+        if (oneStaff) {
+          // Граница зависит и от аппарата последующей услуги. Ищем её по
+          // полной цепочке после ограничений дня, до плотности и лимита.
+          const continuous = chains.filter(c => c.totalGap === 0);
+          chains = continuous.length
+            ? continuous.filter(({ start }, i) =>
+              start % seq.GRID_STEP === 0 ||
+              continuous[i - 1]?.start !== start - EDGE_STEP ||
+              continuous[i + 1]?.start !== start + EDGE_STEP)
+            : chains.filter(c => c.start % seq.GRID_STEP === 0);
+        }
         if (!chains.length) continue;
         // Кап применяется ПОСЛЕ продвижения времени пациента и плотных стартов —
         // иначе названное пациентом 18:00 срезалось бы первыми четырьмя (инцидент 22.09).
         const v = buildVariant(a, day, entries, chains);
+        if (oneStaff && chains[0].totalGap > 0) v.with_gap = true;
         // Время пациента сверяем ТОЛЬКО на запрошенную дату: 18:00 на другой
         // день с хинтом «помещается, подтверждай» читалось бы как 18:00 на ту.
         const matched = arrangeStarts(v, a, day, day === date ? (ctx && ctx.patientLastText) : null);
@@ -517,7 +531,7 @@ async function run(salonId, input, ctx = {}) {
     }
   } else {
     out.hint = 'Предлагай варианты в порядке списка (приоритет — сохранить всё у текущего мастера) и ' +
-      'для single_record у одного специалиста называй дату, начало визита, все услуги и специалиста один раз. ' +
+      'при наличии single_record у выбранного специалиста предлагай услуги подряд одной записью. Для single_record называй дату, начало визита, все услуги и специалиста один раз. ' +
       'Отдельное время каждой услуги называй только при разных специалистах или перерыве. Время предлагай ТОЛЬКО из starts; первым называй время из offer_times ' +
       'варианта (оно подобрано плотно к записям мастера — почему, пациенту не объясняй), остальные старты — ' +
       'когда пациент просит другое время. Пациент выбрал вариант — оформляй ' +
