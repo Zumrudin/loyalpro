@@ -87,6 +87,8 @@ function jrCanSearchClients(record) {
 function jrCanOpenClientCard(record) { return jrCanViewPhones(record) && jrCanUseClientTools() && ['owner', 'admin'].includes(jrRole()); }
 function jrCanUseStock() { return jrCanEditJournal() && ['owner', 'admin'].includes(jrRole()); }
 function jrApplyPermissions() {
+  const schedule = jrEl('jrWorkSchedule');
+  if (schedule) schedule.hidden = (journal.data?.journalAccess?.viewSchedule ?? (typeof ME !== 'undefined' && ME?.viewSchedule)) === false;
   if (typeof jrToolbarSummarySync === 'function') jrToolbarSummarySync();
   for (const id of ['jrNew', 'jrDispatch']) {
     const el = jrEl(id);

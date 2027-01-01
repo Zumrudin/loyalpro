@@ -30,11 +30,11 @@ isolated('staff permission editor against PostgreSQL', () => {
   const previousSalons = process.env.STAFF_PERMISSION_SALONS;
   const schema = 'staff_permissions_test_' + process.pid;
   const journalOff = {
-    positions: [], staffIds: [], historyDays: 0, editSchedule: false, showPhones: false,
+    positions: [], staffIds: [], historyDays: 0, viewSchedule: false, editSchedule: false, showPhones: false,
     moveRecord: false, showStats: false, showWaitlist: false
   };
   const journalFull = {
-    positions: null, staffIds: null, historyDays: null, editSchedule: true, showPhones: true,
+    positions: null, staffIds: null, historyDays: null, viewSchedule: true, editSchedule: true, showPhones: true,
     moveRecord: true, showStats: true, showWaitlist: true
   };
   const templatePolicy = { actions: ['view', 'export'], accounts: [-2], historyDays: 15 };
@@ -150,14 +150,15 @@ isolated('staff permission editor against PostgreSQL', () => {
   test('catalog preserves category order and limits account choices to the current salon', async () => {
     const catalog = await ok('GET', staff + '/catalog');
     expect(catalog.categories.map(c => c.title)).toEqual([
-      'Журнал записей','Окно записи','Финансы','Склад','Настройки','Клиентская база',
+      'Журнал записей','График работы','Окно записи','Финансы','Склад','Настройки','Клиентская база',
       'Раздел «Обзор»','Медицинские документы','Лояльность','Абонементы','Сертификаты','Лицензия','Чаевые','Онлайн-запись'
     ]);
-    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Журнал записей','Окно записи','Финансы','Абонементы','Сертификаты']);
-    expect(catalog.categories[0].actions.map(a => a.key)).toEqual(Object.keys(journalOff));
+    expect(catalog.categories.filter(c => c.actions.length).map(c => c.title)).toEqual(['Журнал записей','График работы','Окно записи','Финансы','Абонементы','Сертификаты']);
+    expect(catalog.categories[0].actions.map(a => a.key)).toEqual(Object.keys(journalOff).filter(k => !k.endsWith('Schedule')));
+    expect(catalog.categories[1].actions.map(a => a.key)).toEqual(['viewSchedule', 'editSchedule']);
     expect(catalog.journalStaff).toEqual([{id:91,name:'A',position:'First'}]);
     expect(catalog.templates.find(t => t.id === 'role-admin').policy.journal).toEqual(journalFull);
-    expect(catalog.templates.find(t => t.id === 'role-admin_cashier').policy.journal).toEqual(journalOff);
+    expect(catalog.templates.find(t => t.id === 'role-admin_cashier').policy.journal).toEqual({...journalOff, viewSchedule:true, editSchedule:true});
     expect(catalog.categories.find(c => c.key === 'appointment').actions.map(a => a.key)).toEqual([
       'viewPrescription', 'editPrescription', 'editClientName', 'editClientPhone', 'viewPhone', 'editComposition', 'editPrice', 'editDiscount',
       'addRecordComment', 'deleteOwnRecordComment', 'addHistoryComment', 'deleteOwnHistoryComment'
@@ -235,7 +236,7 @@ isolated('staff permission editor against PostgreSQL', () => {
     expect(before.data.cashboxesWrite).toBe(false);
     expect(before.data.actions).toContain('accounts');
     const saved = await ok('PUT', target, {
-      version: current.version, source: { type: 'template', id: 'role-admin', version: 6 }
+      version: current.version, source: { type: 'template', id: 'role-admin', version: 7 }
     });
     const after = await request('GET', '/api/finance/access', undefined, 'admin');
     expect(after.data.cashboxesWrite).toBe(false);
@@ -496,5 +497,20 @@ isolated('staff permission editor against PostgreSQL', () => {
     });
     expect((await getCertificateAccess({...session,salonId:2})).viewCertificates).toBe(false);
     expect((await getCertificateAccess({...session,role:'specialist'})).viewCertificates).toBe(false);
+  });
+  test('cashier template, read-only override and revocation persist without unlocking journal records', async () => {
+    await pool.query("INSERT INTO users(id,salon_id,role,name) VALUES (98,1,'admin_cashier','Shift editor')");
+    const session = { role:'admin_cashier', salonId:1, userId:98 };
+    const { getJournalAccess } = require('./services/journal-access');
+    const path = staff + '/users/98';
+    const current = await ok('GET', path);
+    expect(current.policy.journal).toEqual({ ...journalOff, viewSchedule:true, editSchedule:true });
+    const readOnly = { ...current.policy, journal:{ ...journalOff, viewSchedule:true } };
+    const saved = await ok('PUT', path, {version:current.version, policy:readOnly});
+    expect(await getJournalAccess(session)).toEqual(readOnly.journal);
+    const denied = await ok('PUT', path, {version:saved.version, policy:{...readOnly,journal:journalOff}});
+    expect(await getJournalAccess(session)).toEqual(journalOff);
+    await ok('PUT', path, {version:denied.version, source:{type:'template',id:'role-admin_cashier',version:7}});
+    expect(await getJournalAccess(session)).toEqual(current.policy.journal);
   });
 });

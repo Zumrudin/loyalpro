@@ -1,7 +1,14 @@
 // Owner-only editor. Keep the employee's assignment and a template edit in separate drafts.
 const staffPermissionsRoot = '/api/staff-permissions';
 
-const spJournalFlags = ['editSchedule', 'showPhones', 'moveRecord', 'showStats', 'showWaitlist'];
+const spScheduleFlags = ['viewSchedule', 'editSchedule'];
+function spSetSchedule(journal, key, checked) {
+  journal[key] = checked;
+  if (key === 'editSchedule' && checked) journal.viewSchedule = true;
+  if (key === 'viewSchedule' && !checked) journal.editSchedule = false;
+}
+
+const spJournalFlags = ['showPhones', 'moveRecord', 'showStats', 'showWaitlist'];
 
 function spJournalGroup(enabled) {
   return {
@@ -67,6 +74,9 @@ function spDifferences(before, after, actionName, accountNames, staffName) {
     }
     if (a.historyDays !== b.historyDays)
       lines.push('История журнала: ' + spJournalDays(a.historyDays) + ' → ' + spJournalDays(b.historyDays));
+    for (const key of spScheduleFlags) {
+      if (!!a[key] !== !!b[key]) lines.push((b[key] ? 'Добавится право: ' : 'Будет снято право: ') + actionName(key));
+    }
     const grants = spJournalFlags.filter(k => !a[k] && b[k]).map(actionName);
     const revocations = spJournalFlags.filter(k => a[k] && !b[k]).map(actionName);
     if (grants.length) lines.push('Добавятся права журнала: ' + grants.join(', '));
@@ -111,7 +121,7 @@ function openStaffPermissions(id) {
   let conflicted = false;
   let writing = false;
   const collapsedSearch = new Set();
-  let expanded = new Set(['journal', 'appointment', 'finance']);
+  let expanded = new Set(['journal', 'schedule', 'appointment', 'finance']);
   let selectedTemplate = '';
 
   const current = () => templateEdit || employeeDraft;
@@ -180,7 +190,7 @@ function openStaffPermissions(id) {
     };
     templateEdit = null;
     selectedTemplate = '';
-    expanded = new Set(['journal', 'appointment', 'finance']);
+    expanded = new Set(['journal', 'schedule', 'appointment', 'finance']);
   }
 
   async function load(userId) {
@@ -275,7 +285,7 @@ function openStaffPermissions(id) {
     const value = journal[key];
     const changed = baseline && (journalChoices[key] ? !spSameList(baseline[key], value) : baseline[key] !== value);
     const reset = changed ? `<button type="button" class="sp-reset" data-journal-reset="${key}" aria-label="Вернуть исходное значение права ${spAttr(title)}">Вернуть исходное</button>` : '';
-    if (spJournalFlags.includes(key)) {
+    if (spJournalFlags.includes(key) || spScheduleFlags.includes(key)) {
       const hint = key === 'showPhones' ? ' <small>(требует просмотра телефона в разделе «Окно записи»)</small>' : '';
       return `<div class="sp-action"><label class="sp-check"><input type="checkbox" data-journal="${key}"${value ? ' checked' : ''}> <span>${esc(title)}${hint}</span></label>${reset}</div>`;
     }
@@ -313,9 +323,9 @@ function openStaffPermissions(id) {
       const match = cat.title.toLocaleLowerCase('ru').includes(query);
       const visible = cat.actions.filter(a => match || a.title.toLocaleLowerCase('ru').includes(query));
       if (!match && !visible.length) return '';
-      const journal = cat.key === 'journal' && policy.journal;
+      const journal = ['journal', 'schedule'].includes(cat.key) && policy.journal;
       const count = cat.actions.filter(a => journal ? spJournalEnabled(journal, a.key) : policy.actions.includes(a.key)).length;
-      const full = journal ? spJournalFull(journal) : count === cat.actions.length;
+      const full = cat.key === 'journal' && journal ? spJournalFull(journal) : count === cat.actions.length;
       const isOpen = query ? !collapsedSearch.has(cat.key) : expanded.has(cat.key);
       const key = spAttr(cat.key);
       if (!cat.actions.length) return `<div class="sp-group"><div class="sp-row"><div class="sp-title">${esc(cat.title)}<span class="sp-count">Права ещё не подключены</span></div></div></div>`;
@@ -324,7 +334,7 @@ function openStaffPermissions(id) {
           <span class="sp-count">${count} из ${cat.actions.length}${journal ? ' прав' : ''} · ${isOpen ? 'Свернуть' : 'Раскрыть'}</span></button>
           <label class="sp-check"><input type="checkbox" aria-label="Все права категории ${spAttr(cat.title)}" data-group="${key}"${full ? ' checked' : ''}${count && !full ? ' data-mixed' : ''}> Все</label>
         </div>
-        ${isOpen ? `<div class="sp-details">${cat.key === 'certificates' ? '<p class="sp-note">Для всех действий нужен просмотр реестра. Для погашения без кода также разрешите погашение по коду. В «Финансах» для продажи нужно создание операций, для возврата — возвраты. Ограничения касс и типа сертификата сохраняются.</p>' : ''}${visible.map(a => {
+        ${isOpen ? `<div class="sp-details">${cat.key === 'schedule' ? '<p class="sp-note">Изменение смен включает просмотр. Действуют ограничения журнала по сотрудникам, должностям и датам. Если оба списка пусты, доступен график всех специалистов без записей и статистики.</p>' : ''}${cat.key === 'certificates' ? '<p class="sp-note">Для всех действий нужен просмотр реестра. Для погашения без кода также разрешите погашение по коду. В «Финансах» для продажи нужно создание операций, для возврата — возвраты. Ограничения касс и типа сертификата сохраняются.</p>' : ''}${visible.map(a => {
           if (journal) return journalHtml(a, journal, baseline?.journal);
           const checked = policy.actions.includes(a.key);
           const changed = baseline && checked !== baseline.actions.includes(a.key);
@@ -349,6 +359,9 @@ function openStaffPermissions(id) {
       if (sourceChanged()) lines.unshift('Источник прав: ' + source.name);
       if (draft.excluded.length) lines.push('Недоступны для этой роли: ' + draft.excluded.map(actionName).join(', '));
     }
+    const j = draft.policy.journal;
+    if (lines.length && j?.viewSchedule && j.staffIds?.length === 0 && j.positions?.length === 0)
+      lines.push('Открыт график всех специалистов без доступа к журналу записей.');
     if (staleJournal()) lines.push('Уберите недоступные должности и сотрудников из отбора журнала.');
     if (staleIds().length) lines.push('Снимите отметки у недоступных касс или выберите действующие кассы.');
     find('summary').innerHTML = lines.length
@@ -391,7 +404,8 @@ function openStaffPermissions(id) {
       find('copy').disabled = !input.value;
     } else if (input.hasAttribute('data-journal')) {
       const key = input.dataset.journal;
-      if (input.type === 'checkbox') policy.journal[key] = input.checked;
+      if (spScheduleFlags.includes(key)) spSetSchedule(policy.journal, key, input.checked);
+      else if (input.type === 'checkbox') policy.journal[key] = input.checked;
       else if (input.value === 'all') policy.journal[key] = null;
       else policy.journal[key] = key === 'historyDays' ? Number(input.value) : [];
       redraw({ name: 'data-journal', value: key });
@@ -406,7 +420,8 @@ function openStaffPermissions(id) {
       redraw({ name: 'data-action', value: input.dataset.action });
     } else if (input.hasAttribute('data-group')) {
       const cat = catalog.categories.find(c => c.key === input.dataset.group);
-      if (cat.key === 'journal') policy.journal = spJournalGroup(input.checked);
+      if (cat.key === 'journal') Object.assign(policy.journal, spJournalGroup(input.checked));
+      else if (cat.key === 'schedule') Object.assign(policy.journal, { viewSchedule: input.checked, editSchedule: input.checked });
       else for (const a of availableActions(cat)) spToggleAction(policy.actions, a.key, input.checked);
       redraw({ name: 'data-group', value: cat.key });
     } else if (input.dataset.sp === 'scope') {
@@ -527,7 +542,8 @@ function openStaffPermissions(id) {
     if (button.hasAttribute('data-journal-reset')) {
       const key = button.dataset.journalReset;
       const value = current().baseline.journal[key];
-      current().policy.journal[key] = Array.isArray(value) ? [...value] : value;
+      if (spScheduleFlags.includes(key)) spSetSchedule(current().policy.journal, key, value);
+      else current().policy.journal[key] = Array.isArray(value) ? [...value] : value;
       redraw({ name: 'data-journal', value: key });
     }
     if (button.hasAttribute('data-reset')) {

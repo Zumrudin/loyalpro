@@ -26,11 +26,13 @@ const financeLabels = {
   import: 'Импорт',
   kkm: 'Работа с ККМ',
 };
-const categoryLabels = { journal: journal.labels, finance: financeLabels, appointment: appointment.labels, abonements: abonement.labels, certificates: certificate.labels };
+const { viewSchedule, editSchedule, ...journalLabels } = journal.labels;
+const categoryLabels = { journal: journalLabels, schedule: { viewSchedule, editSchedule }, finance: financeLabels, appointment: appointment.labels, abonements: abonement.labels, certificates: certificate.labels };
 const labels = { ...financeLabels, ...appointment.labels, ...abonement.labels, ...certificate.labels };
 const roles = { admin: 'Администратор', admin_cashier: 'Администратор-кассир', specialist: 'Специалист' };
 const categories = [
   ['journal', 'Журнал записей'],
+  ['schedule', 'График работы'],
   ['appointment', 'Окно записи'],
   ['finance', 'Финансы'],
   ['stock', 'Склад'],
@@ -131,13 +133,13 @@ function effective(role, raw, assignment) {
 const systemTemplates = Object.entries(roles).map(([role, name]) => ({
   id: 'role-' + role,
   name,
-  version: 6,
+  version: 7,
   system: true,
   policy: effective(role, null),
 }));
 function template(row) {
   return { id: String(row.id), name: row.name, version: row.version, system: false,
-    policy: { journal: journal.defaults(), ...row.policy } };
+    policy: { ...row.policy, journal: journal.normalize(row.policy.journal) || journal.defaults() } };
 }
 async function catalog(salonId) {
   const [users, rows, accounts, journalStaff] = await Promise.all([
@@ -174,7 +176,7 @@ async function readUser(client, salonId, userId) {
     allowedCertificateActions: certificate.grantable(row.role),
     version: row.version,
     policy: effective(row.role, row.policy, row),
-    baseline: row.baseline ? { journal: journal.defaults(row.role), ...row.baseline } : effective(row.role, null),
+    baseline: row.baseline ? { ...row.baseline, journal: journal.resolve(row.role, row.baseline.journal) } : effective(row.role, null),
     source: row.source,
     raw: row.policy,
   };

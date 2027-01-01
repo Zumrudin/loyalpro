@@ -7,17 +7,20 @@ const labels = {
   positions: 'Просматривать расписание и записи должностей',
   staffIds: 'Просматривать расписание и записи сотрудников',
   historyDays: 'Ограничить доступ к истории расписания и записей',
-  editSchedule: 'Изменять график работы и время для записи сотрудника в журнале',
+  viewSchedule: 'Просматривать график работы сотрудников',
+  editSchedule: 'Изменять график работы сотрудников',
   showPhones: 'Показывать номера телефонов',
   moveRecord: 'Перенос записи',
   showStats: 'Показывать статистику',
   showWaitlist: 'Показывать лист ожидания',
 };
-const flags = ['editSchedule', 'showPhones', 'moveRecord', 'showStats', 'showWaitlist'];
+const flags = ['showPhones', 'moveRecord', 'showStats', 'showWaitlist'];
 
 function defaults(role) {
   const full = role === 'owner' || role === 'admin';
+  const schedule = full || role === 'admin_cashier';
   return {
+    viewSchedule: schedule, editSchedule: schedule,
     positions: full ? null : [], staffIds: full ? null : [], historyDays: full ? null : 0,
     ...Object.fromEntries(flags.map(key => [key, full])),
   };
@@ -26,14 +29,19 @@ function defaults(role) {
 function normalize(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).some(key => !Object.hasOwn(labels, key)) ||
-      flags.some(key => typeof value[key] !== 'boolean')) return null;
+      typeof value.editSchedule !== 'boolean' || flags.some(key => typeof value[key] !== 'boolean')) return null;
   const { positions, staffIds, historyDays } = value;
   if (positions !== null && (!Array.isArray(positions) || positions.some(p =>
     typeof p !== 'string' || p !== p.trim() || p.length > 1024 || p.includes('\0')))) return null;
   if (staffIds !== null && (!Array.isArray(staffIds) ||
       staffIds.some(id => !Number.isSafeInteger(id) || id < 1))) return null;
   if (historyDays !== null && (!Number.isInteger(historyDays) || historyDays < 0 || historyDays > 3650)) return null;
+  // Before the separate category, every user with a journal scope could read the grid.
+  const legacy = !Object.hasOwn(value, 'viewSchedule');
+  const viewSchedule = legacy ? positions?.length !== 0 && staffIds?.length !== 0 : value.viewSchedule;
+  if (typeof viewSchedule !== 'boolean' || (!legacy && value.editSchedule && !viewSchedule)) return null;
   return {
+    viewSchedule, editSchedule: viewSchedule && value.editSchedule,
     positions: positions && [...new Set(positions)].sort(),
     staffIds: staffIds && [...new Set(staffIds)].sort((a, b) => a - b),
     historyDays,

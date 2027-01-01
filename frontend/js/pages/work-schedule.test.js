@@ -64,7 +64,7 @@ test('split shift totals exclude breaks, locked days have no actions, original v
   let picked;
   page.window.workScheduleDay = (...args) => { picked = args; };
   page.pick('1');
-  assert.deepEqual(picked, [staff, shift, true]);
+  assert.deepEqual(picked, [staff, shift, true, true]);
 });
 
 test('a late response cannot restore data after a newer forbidden request', async () => {

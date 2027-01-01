@@ -13,10 +13,10 @@ const staff = Array.from({ length: 6 }, (_, i) => ({
 async function main() {
   const browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
   try {
-    for (const [role, width, edit] of [['owner', 1440, true], ['specialist', 390, false], ['specialist', 390, true]]) {
+    for (const [role, width, edit] of [['owner', 1440, true], ['admin_cashier', 390, true], ['specialist', 390, false], ['specialist', 390, true]]) {
       const page = await browser.newPage();
       const errors = [], writes = [];
-      const capabilities = { canManageSchedule: edit, canEdit: role === 'owner' };
+      const capabilities = { canOpenJournal: role !== 'admin_cashier', canManageSchedule: edit, canEdit: role === 'owner' };
       let reads = 0;
       page.setDefaultTimeout(5000);
       await page.setViewport({ width, height: 900 });
@@ -32,7 +32,7 @@ async function main() {
           if (!file.startsWith(frontend + path.sep) || !fs.existsSync(file)) return req.respond({ status: 404 });
           return req.respond({ contentType: ({ '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' })[path.extname(file)] || 'application/octet-stream', body: fs.readFileSync(file) });
         }
-        if (url.pathname === '/api/auth/me') return send({ id: 1, name: 'Тест', role, salon_id: 1 });
+        if (url.pathname === '/api/auth/me') return send({ id: 1, name: 'Тест', role, salon_id: 1, viewSchedule: true });
         if (req.method() === 'POST') {
           writes.push({ path: url.pathname, body: JSON.parse(req.postData() || '{}') });
           return send({});
@@ -108,6 +108,18 @@ async function main() {
       } else {
         assert.equal(await page.$$eval('#jrModalBody button', els => els.length), 1);
         assert.equal(writes.length, 0);
+      }
+      if (role === 'admin_cashier') {
+        assert.doesNotMatch(await page.$eval('#jrModalBody', el => el.textContent), /Открыть в журнале/);
+        await page.evaluate(() => { ME.viewSchedule = false; applyRoleNav(ME.role); });
+        for (const menu of ['#mainNav', '#mnavList']) {
+          assert.equal(await page.$eval(menu + ' .staff-submenu', el => el.style.display), 'none');
+        }
+        assert.equal(await page.evaluate(() => _navAllowed('work-schedule')), false);
+        assert.deepEqual(errors, []);
+        await page.close();
+        console.log('PASS cashier edits shifts without journal');
+        continue;
       }
       const date = await page.$eval('.ws-scroll thead [data-date]', el => el.dataset.date);
       await page.click('#jrModalBody button');

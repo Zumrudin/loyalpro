@@ -82,9 +82,9 @@ test('journal selections are independent of templates, finance and appointment p
   assert.deepEqual(Array.from(draft.actions), ['viewPhone']);
 });
 
-test('journal group toggles all eight fields, distinguishing restricted scopes from full access', () => {
+test('journal group toggles its seven fields, distinguishing restricted scopes from full access', () => {
   const journal = helpers.spJournalGroup(false);
-  assert.equal(Object.keys(journal).length, 8);
+  assert.equal(Object.keys(journal).length, 7);
   assert.equal(Object.keys(journal).filter(key => helpers.spJournalEnabled(journal, key)).length, 0);
   journal.positions.push('');
   journal.staffIds.push(4);

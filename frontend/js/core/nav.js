@@ -227,6 +227,7 @@ function applyRoleNav(role) {
     const roles = (item.dataset.roles || '').split(',').map(r => r.trim());
     let allowed = roles.includes(role);
     if (item.dataset.p === 'finance' && window.financeGrants != null) allowed = window.financeGrants.granted === true;
+    if (item.dataset.p === 'work-schedule') allowed = allowed && ME?.viewSchedule !== false;
     if (item.dataset.p === 'certificates') allowed = canOpenCertificates;
     if (item.dataset.p === 'abonements') allowed = canOpenAbonements;
     const visible = allowed && (!item.dataset.financeTab || financeMenuVisible(item.dataset.financeTab));
@@ -235,7 +236,7 @@ function applyRoleNav(role) {
   });
   // Группа без доступных роли пунктов прячется целиком; заголовок секции —
   // если до следующего заголовка не осталось ни одного видимого пункта/группы.
-  document.querySelectorAll('#mainNav .nav-grp, #mnavList .nav-grp').forEach(g => {
+  document.querySelectorAll('#mainNav .staff-submenu, #mnavList .staff-submenu, #mainNav .nav-grp, #mnavList .nav-grp').forEach(g => {
     const any = Array.from(g.querySelectorAll('.tn')).some(n => n.style.display !== 'none');
     g.style.display = any ? '' : 'none';
   });

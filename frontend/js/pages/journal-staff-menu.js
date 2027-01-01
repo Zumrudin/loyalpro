@@ -260,7 +260,7 @@ async function jrScheduleChangesOpen() {
 }
 
 // The grid and journal share the same day form and local outbox.
-function workScheduleDay(staff, day, canManageSchedule) {
+function workScheduleDay(staff, day, canManageSchedule, canOpenJournal = true) {
   if (day.locked || journal.busy || jrEl('jrModal').open) return;
   const context = Object.freeze({
     staffId: Number(staff.id), name: staff.name, date: day.date, slots: day.slots,
@@ -282,7 +282,7 @@ function workScheduleDay(staff, day, canManageSchedule) {
     el.onclick = run;
     actions.append(el);
   };
-  button('Открыть в журнале', async () => {
+  if (canOpenJournal) button('Открыть в журнале', async () => {
     jrClose(true);
     jrEl('jrDate').value = day.date;
     jrEl('jrWorkingOnly').checked = false;
@@ -300,6 +300,7 @@ function workScheduleDay(staff, day, canManageSchedule) {
     if (working) button('Убрать день', () => jrScheduleOpenForm(context, 'remove'));
     button(working ? 'Изменить смену' : 'Добавить смену', () => jrScheduleOpenForm(context, working ? 'edit' : 'add'), true);
   }
+  if (!actions.childElementCount) button('Закрыть', () => jrClose(true));
   jrEl('jrModalBody').replaceChildren(summary, actions);
   actions.querySelector('button').focus();
 }

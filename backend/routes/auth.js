@@ -1,3 +1,4 @@
+const { getJournalAccess } = require('../services/journal-access');
 const { getCertificateAccess } = require('../services/certificate-access');
 const { getAbonementAccess } = require('../services/abonement-access');
 const { resolveGivenName } = require('../utils/person-name');
@@ -67,7 +68,7 @@ router.post('/register', registerLimiter, async (req, res) => {
       [user.id, token, req.ip, req.headers['user-agent'] || '']
     );
     await pg.query('COMMIT');
-    res.json({ token, user: { ...user, salonName, abonementAccess: await getAbonementAccess(user), certificateAccess: await getCertificateAccess(user) } });
+    res.json({ token, user: { ...user, salonName, viewSchedule: true, abonementAccess: await getAbonementAccess(user), certificateAccess: await getCertificateAccess(user) } });
   } catch (e) {
     if (pg) await pg.query('ROLLBACK');
     if (e.status === 403) return res.status(403).json({ error: 'Приглашение недействительно или истекло.' });
@@ -94,7 +95,7 @@ router.post('/login', loginLimiter, async (req, res) => {
     if (!ok) return res.status(401).json({ error: 'Неверный email или пароль' });
 
     const staff = { userId: user.id, salonId: user.salon_id, role: user.role };
-    const [abonementAccess, certificateAccess] = await Promise.all([getAbonementAccess(staff), getCertificateAccess(staff)]);
+    const [abonementAccess, certificateAccess, journal] = await Promise.all([getAbonementAccess(staff), getCertificateAccess(staff), getJournalAccess(staff)]);
     const token = jwt.sign(
       { userId: user.id, salonId: user.salon_id, role: user.role },
       JWT_SECRET, { expiresIn: '7d' }
@@ -107,7 +108,7 @@ router.post('/login', loginLimiter, async (req, res) => {
     );
     res.json({ token, user: {
       id: user.id, name: user.name, email: user.email,
-      role: user.role, salonName: user.salon_name, abonementAccess, certificateAccess,
+      role: user.role, salonName: user.salon_name, abonementAccess, certificateAccess, viewSchedule: journal.viewSchedule,
       must_change_password: user.must_change_password || false,
     }});
   } catch (e) { console.error('[auth]', e.message); res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
@@ -171,7 +172,12 @@ router.get('/me', auth, async (req, res) => {
     // Личное имя для приветствия: в users.name бывает и «Имя Фамилия», и
     // «Фамилия Имя» — разбор тот же, что у обращения Милы к пациентам.
     if (user) user.given_name = resolveGivenName(user.name || '') || null;
-    if (user) [user.abonementAccess, user.certificateAccess] = await Promise.all([getAbonementAccess(req.user), getCertificateAccess(req.user)]);
+    if (user) {
+      const [passes, certificates, journal] = await Promise.all([
+        getAbonementAccess(req.user), getCertificateAccess(req.user), getJournalAccess(req.user),
+      ]);
+      Object.assign(user, { abonementAccess: passes, certificateAccess: certificates, viewSchedule: journal.viewSchedule });
+    }
     res.set('Cache-Control', 'no-store');
     res.json(user);
   } catch (e) { console.error('[auth]', e.message); res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }

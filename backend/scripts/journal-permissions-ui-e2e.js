@@ -35,7 +35,8 @@ async function main() {
           if (method === 'PUT') { window.saved = payload; return {}; }
           if (url.endsWith('/catalog')) return {
             users: [user], templates: [], accounts: [], journalStaff,
-            categories: [{ key: 'journal', title: 'Журнал записей', actions },
+            categories: [{ key: 'journal', title: 'Журнал записей', actions: actions.filter(a => !a.key.endsWith('Schedule')) },
+              { key: 'schedule', title: 'График работы', actions: actions.filter(a => a.key.endsWith('Schedule')) },
               { key: 'appointment', title: 'Окно записи', actions: Object.entries(appointmentLabels).map(([key, title]) => ({ key, title })) }],
           };
           return { user, version: 1, policy, baseline: policy };
@@ -45,7 +46,14 @@ async function main() {
       const group = '[data-group="journal"]';
       await page.waitForSelector(group);
       assert.equal(await page.$eval(group, el => el.checked), role === 'admin');
-      assert.equal((await page.$$('[data-journal]')).length, 8);
+      assert.equal((await page.$$('[data-journal]')).length, 9);
+      const schedule = '[data-group="schedule"]';
+      assert.equal(await page.$eval(schedule, el => el.checked), role !== 'specialist');
+      if (role !== 'specialist') await page.click('[data-journal="viewSchedule"]');
+      assert.equal(await page.$eval('[data-journal="editSchedule"]', el => el.checked), false);
+      await page.click('[data-journal="editSchedule"]');
+      assert.equal(await page.$eval(schedule, el => el.checked), true);
+      assert.equal(await page.$eval(group, el => el.checked), role === 'admin');
       if (role !== 'admin') await page.click(group);
       await page.select('[data-journal="positions"]', 'limited');
       await page.click('[data-journal-positions]');

@@ -116,7 +116,7 @@ window.WorkSchedule = (() => {
       const cell = event.target.closest('button[data-row]');
       if (!cell) return;
       const { row, day } = cell.dataset;
-      window.workScheduleDay(rows[row], matrix[row][day], data.capabilities?.canManageSchedule === true);
+      window.workScheduleDay(rows[row], matrix[row][day], data.capabilities?.canManageSchedule === true, data.capabilities?.canOpenJournal !== false);
     };
     scroller.querySelectorAll('img').forEach(img => { img.onerror = () => { img.hidden = true; }; });
   }

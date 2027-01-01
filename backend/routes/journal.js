@@ -28,6 +28,14 @@ router.use(async (req, res, next) => {
   res.set('Cache-Control', 'no-store');
   try {
     req.journalAccess = await getJournalAccess(req.user);
+    const policy = req.journalAccess;
+    const grid = /^\/staff-schedule\/?$/i.test(req.path || req.url.split('?')[0]);
+    if (grid && !policy.viewSchedule) scope.deny();
+    // A standalone grant covers shifts only. Keep journal routes closed and
+    // never expose record counts when both journal selections are disabled.
+    const standalone = grid && policy.positions?.length === 0 && policy.staffIds?.length === 0;
+    req.scheduleOnly = standalone;
+    if (standalone) req.journalAccess = { ...policy, positions: null, staffIds: null, showStats: false };
     req.scope = await scope.resolve(req.user.salonId, req.journalAccess);
     const granted = scope.authorize(req);
     req.appointmentAccess = { ...await getAppointmentAccess(req.user) };
@@ -51,7 +59,7 @@ const handle = fn => async (req, res) => {
       result.capabilities.canManageSchedule = req.journalAccess.editSchedule;
     }
     if (/^\/staff-schedule\/?$/i.test(req.path || req.url.split('?')[0]) && req.method === 'GET') {
-      result.capabilities = { canManageSchedule: req.journalAccess.editSchedule };
+      result.capabilities = { canManageSchedule: req.journalAccess.editSchedule, canOpenJournal: !req.scheduleOnly };
     }
     res.json(result);
   }

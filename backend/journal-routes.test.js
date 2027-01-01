@@ -382,7 +382,7 @@ describe('schedule grid', () => {
     expect(result.status).toBe(200);
     expect(result.headers['Cache-Control']).toBe('no-store');
     expect(load).toHaveBeenCalledWith(3, query, expect.objectContaining({ limited: false }), false, editSchedule);
-    expect(result.body.capabilities).toEqual({ canManageSchedule: editSchedule });
+    expect(result.body.capabilities).toEqual({ canManageSchedule: editSchedule, canOpenJournal:true });
     expect(result.body.staff[0].days[0].baseVersion).toBe(baseVersion);
   });
   test('closed journal and anonymous reads cannot access shifts', async () => {
@@ -392,4 +392,24 @@ describe('schedule grid', () => {
     expect((await call('GET', '/staff-schedule', { user: null, query })).status).toBe(401);
     expect(load).not.toHaveBeenCalled();
   });
+});
+
+test('cashier defaults allow shifts from today without granting records, stats or dispatch', async () => {
+  const user = { role: 'admin_cashier', salonId: 3, userId: 7 };
+  journalPolicy.getJournalAccess.mockImplementation(async () => journalPolicy.defaults(user.role));
+  const grid = jest.spyOn(require('./services/journal/schedule-grid'), 'load').mockResolvedValue({staff:[]});
+  try {
+    expect((await call('GET', '/staff-schedule', { user })).status).toBe(200);
+    expect(grid).toHaveBeenCalledWith(3, {}, expect.objectContaining({ limited:true }), false, true);
+    const body = { sessionId:'12345678-1234-4123-8123-123456789012', action:'remove', staffId:5, date:'2099-01-01' };
+    expect((await call('POST', '/staff-schedule', { user, body })).status).toBe(200);
+    expect((await call('POST', '/staff-schedule', { user, body:{...body,date:'2001-01-01'} })).status).toBe(403);
+    expect(schedule.enqueue).toHaveBeenCalledTimes(1);
+    for (const url of ['/day', '/staff-schedule/changes', '/dispatch/summary', '/records/1']) {
+      expect((await call('GET', url, { user })).status).toBe(403);
+    }
+    journalPolicy.getJournalAccess.mockResolvedValue({ ...journalPolicy.defaults('admin'), viewSchedule:false, editSchedule:false });
+    expect((await call('GET', '/staff-schedule', { user })).status).toBe(403);
+    expect((await call('POST', '/staff-schedule', { user, body })).status).toBe(403);
+  } finally { grid.mockRestore(); }
 });
