@@ -85,8 +85,17 @@ describe('false-success guard', () => {
       { text: 'Вы записаны на 27 июля в 11:00 к Астемиру 🌸', toolCalls: [], assistantMsg: {} },
     ]);
     const registry = { schemas: [], handlers: { list_client_bookings: async () => ({ bookings: [{ id: 1 }] }) } };
-    const res = await run(provider, registry, 'когда я записан?');
+    const res = await run(provider, registry, 'когда я записан в июле?');
+    expect(provider.requests.length).toBeGreaterThanOrEqual(2);
     expect(res.falseSuccess).toBe(false);
+  });
+
+  test('простой запрос своих визитов получает проверенные данные без генерации', async () => {
+    const provider = providerOf([]);
+    const res = await run(provider, { schemas: [], handlers: {} }, 'когда я записан?', [FUTURE_BOOKING]);
+    expect(provider.requests).toHaveLength(0);
+    expect(res.replies.join(' ')).toContain('16:00');
+    expect(res.writeSucceeded).toBe(false);
   });
 
   test('«вы записаны» БЕЗ чтения записей и без create_booking → falseSuccess', async () => {
