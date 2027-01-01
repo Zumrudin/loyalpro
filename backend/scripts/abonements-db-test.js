@@ -23,7 +23,7 @@ async function withTransaction(fn) {
     throw e;
   } finally { c.release(); }
 }
-require.cache[require.resolve('../db')] = {exports:{withTransaction,db:{}}};
+require.cache[require.resolve('../db')] = {exports:{withTransaction,db:{oneOrNone:async (sql, params)=>(await pool.query(sql,params)).rows[0]}}};
 require.cache[require.resolve('../config')] = {exports:{}};
 const middleware = require('../middleware/auth');
 let role = 'owner', salonId = 1;
@@ -45,6 +45,8 @@ async function api(url,body,expected=200,method=body?'POST':'GET') {
 async function run(){
   await pool.query(`CREATE SCHEMA ${schema};
     CREATE TABLE salons(id int PRIMARY KEY);
+    CREATE TABLE staff_permission_assignments(salon_id int,user_id int,abonement_actions jsonb,baseline jsonb);
+    CREATE TABLE staff_permission_audit(salon_id int,subject_type text,subject_id int,event text);
     CREATE TABLE appointment_goods_codes(salon_id int,kind text,normalized_code text);
     CREATE TABLE stock_sale_abonements(salon_id int,reserved_number text);
     CREATE TABLE clients(id int PRIMARY KEY,salon_id int,name text,UNIQUE(salon_id,id));
