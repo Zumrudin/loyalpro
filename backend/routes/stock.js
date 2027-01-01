@@ -1,9 +1,13 @@
 'use strict';
-// /api/stock — склад: справочники, каталог, локальные товары. Только owner/admin.
+// /api/stock — склад: справочники, каталог, локальные товары.
 // Поля JWT — req.user.salonId / req.user.userId. Тексты YClients наружу не отдаём.
 const router = require('express').Router();
 const { auth, requireRole } = require('../middleware/auth');
 const { db } = require('../db');
+const { cashierStockAllowed } = require('../services/stock/cashier-access');
+const { getJournalAccess } = require('../services/journal-access');
+const journalScope = require('../services/journal/scope');
+const { JournalError, moscowParts } = require('../services/journal/model');
 const store = require('../services/stock/store');
 const catalog = require('../services/stock/catalog-sync');
 const localCategories = require('../services/stock/local-categories');
@@ -24,6 +28,7 @@ const logger = createLogger('StockAPI');
 
 const wrap = (label, fn) => async (req, res) => {
   try { await fn(req, res); } catch (e) {
+    if (e instanceof JournalError && e.status === 403) return res.status(403).json({ error: e.message, code: e.code });
     if (e instanceof StockError) return res.status(e.status).json({ error: e.message, code: e.code, ...(e.errors ? { errors: e.errors } : {}) });
     if (e?.constraint === 'stock_category_active') return res.status(409).json({ error: 'Сначала восстановите категорию товара.' });
     if (e?.code === '22001' && label === 'category-update') return res.status(400).json({ error: 'Слишком длинный путь товара.' });
@@ -88,7 +93,21 @@ router.post('/sales', auth, saleStaff, wrap('sale-create', async (req, res) => {
   }) });
 }));
 
-router.use(auth, requireRole('owner', 'admin'));
+const stockAdmin = requireRole('owner', 'admin');
+router.use(auth, (req, res, next) => {
+  if (req.user.role === 'admin_cashier' && cashierStockAllowed(req.method, req.path)) return next();
+  return stockAdmin(req, res, next);
+});
+
+// The full dictionaries include finance accounts, suppliers and staff.
+router.get('/catalog-filters', wrap('catalog-filters', async (req, res) => {
+  const salonId = req.user.salonId;
+  const [storages, paths, localCategoriesList] = await Promise.all([
+    store.listStorages(salonId), store.distinctCategoryPaths(salonId), localCategories.list(salonId),
+  ]);
+  res.json({ storages: storages.map(({ id, title }) => ({ id, title })),
+    categories: paths.map(row => row.category_path), localCategories: localCategoriesList });
+}));
 
 // ── Настройки ──
 router.get('/settings', wrap('settings', async (req, res) => res.json(await store.getSettings(req.user.salonId))));
@@ -218,7 +237,10 @@ router.post('/categories/sync', requireRole('owner'), wrap('categories-sync', as
   res.json(await catalog.syncCategories(salon, { force: bodyOf(req).force === true }));
 }));
 router.get('/goods', wrap('goods', async (req, res) => {
-  res.json({ goods: await store.listGoodsWithBalances(req.user.salonId, parseGoodsQuery(req.query)) });
+  const goods = await store.listGoodsWithBalances(req.user.salonId, parseGoodsQuery(req.query));
+  if (req.user.role !== 'admin_cashier') return res.json({ goods });
+  res.json({ goods: goods.map(({ id, title, source, unit, service_unit, unit_equals, local_category, balances }) =>
+    ({ id, title, source, unit, service_unit, unit_equals, local_category, balances })) });
 }));
 router.get('/goods/:id', wrap('good-card', async (req, res) => {
   const gid = id(req); if (!gid) return bad(res, ['Некорректный id.']);
@@ -270,7 +292,10 @@ router.get('/operations/export', wrap('operations-export', async (req, res) => {
   await operationsExport.exportOperations(req.user.salonId, parseOperationsQuery(req.query), res);
 }));
 router.get('/operations', wrap('operations', async (req, res) => {
-  res.json(await operations.listOperations(req.user.salonId, parseOperationsQuery(req.query)));
+  const filters = parseOperationsQuery(req.query);
+  // Client search also matches phone numbers. Keep the name-only counterparty filter.
+  if (req.user.role === 'admin_cashier') filters.clientSearch = null;
+  res.json(await operations.listOperations(req.user.salonId, filters));
 }));
 router.get('/reports/turnover', wrap('turnover', async (req, res) => {
   const rows = await store.turnover(req.user.salonId, parseTurnoverQuery(req.query));
@@ -386,9 +411,29 @@ router.put('/records/:recordId/goods', wrap('record-goods-save', async(req,res) 
     authorizeAbonementCancel: q => assertAbonementAccess(req, 'refundAbonement', q),
   }));
 }));
-router.get('/records/:recordId/consumables', wrap('record-consumables', async(req,res)=>res.json(await consumables.forRecord(req.user.salonId,recordIdOf(req)))));
-router.put('/records/:recordId/consumables', wrap('record-consumables-save', async(req,res) => {
-  res.json(await consumables.updateBatch(req.user.salonId,req.user.userId,recordIdOf(req),bodyOf(req)));
+async function visitAccess(req) {
+  if (req.user.role !== 'admin_cashier') return null;
+  const scope = await journalScope.resolve(req.user.salonId, await getJournalAccess(req.user));
+  const rights = await getAppointmentAccess(req.user);
+  if (req.method === 'PUT' && !rights.editComposition) journalScope.deny();
+  return {
+    editable: rights.editComposition === true,
+    check({ staffId, date }) {
+      const day = date instanceof Date ? moscowParts(date.toISOString())?.date
+        : /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : moscowParts(date)?.date;
+      scope.check({ staffId, date: day });
+    },
+  };
+}
+router.get('/records/:recordId/consumables', wrap('record-consumables', async (req, res) => {
+  const access = await visitAccess(req);
+  const data = await consumables.forRecord(req.user.salonId, recordIdOf(req), access?.check);
+  if (access && !access.editable) data.editable = false;
+  res.json(data);
+}));
+router.put('/records/:recordId/consumables', wrap('record-consumables-save', async (req, res) => {
+  const access = await visitAccess(req);
+  res.json(await consumables.updateBatch(req.user.salonId, req.user.userId, recordIdOf(req), bodyOf(req), access?.check));
 }));
 router.put('/records/:recordId/consumables/:serviceId', wrap('record-consumables-update', async(req,res)=>{
   const serviceId=Number(req.params.serviceId); if(!Number.isSafeInteger(serviceId)||serviceId===0) return bad(res,['Некорректный id услуги.']);

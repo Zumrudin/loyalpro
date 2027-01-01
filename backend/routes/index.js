@@ -1,6 +1,7 @@
 // ============================================================
 // Routes — mount all routers onto Express app
 // ============================================================
+const { cashierStockAllowed } = require('../services/stock/cashier-access');
 const config = require('../config');
 const { auth } = require('../middleware/auth');
 
@@ -28,7 +29,11 @@ function apiAuthGuard(req, res, next) {
         (['GET','HEAD'].includes(req.method) && /^\/api\/stock\/sales\/abonement-(?:options|clients(?:\/[1-9]\d*)?)$/.test(fullPath)) ||
         (req.method === 'POST' && fullPath === '/api/stock/sales')
       );
-      const allowed = cashierPasses || cashierWorkday || financeRoute || prefixes.some(p => fullPath.startsWith(p));
+      const cashierStock = req.user.role === 'admin_cashier' && (
+        (fullPath.startsWith('/api/stock/') && cashierStockAllowed(req.method, fullPath.slice('/api/stock'.length))) ||
+        (['GET', 'HEAD'].includes(req.method) && fullPath === '/api/economics/tech-cards')
+      );
+      const allowed = cashierStock || cashierPasses || cashierWorkday || financeRoute || prefixes.some(p => fullPath.startsWith(p));
       if (!allowed) return res.status(403).json({ error: 'Нет доступа' });
     }
     next();

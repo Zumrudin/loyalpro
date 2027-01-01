@@ -29,6 +29,9 @@ const STOCK_TABS = {
   labels: 'Печать товарных ценников',
   settings: 'Настройки',
 };
+function stockReadOnly() {
+  return typeof ME !== 'undefined' && ME?.role === 'admin_cashier';
+}
 function stockEl(id) {
   return document.getElementById(id);
 }
@@ -92,7 +95,15 @@ async function loadStock() {
     _stock.goods = [];
     _stock.selectedGoods.clear();
     _stock.catalogPage = 1;
-    const dictionaries = await stockApi('/dictionaries');
+    stockUnmountCatalogTools();
+    ++_stock.goodsRequest;
+    for (const key of Object.keys(STOCK_TABS)) {
+      const pane = stockEl('stockTab-' + key);
+      if (pane) pane.hidden = true;
+    }
+    stockEl('stockTab-goods').innerHTML = '';
+    stockEl('stockCounters').textContent = '';
+    const dictionaries = await stockApi(stockReadOnly() ? '/catalog-filters' : '/dictionaries');
     if (!current()) return;
     _stock.dictionaries = dictionaries;
     stockRenderFilters();
@@ -105,12 +116,12 @@ async function loadStock() {
 }
 async function stockOnHashArg(arg) {
   const [tab, id] = String(arg || '').split('/');
-  if (tab === 'good' && /^\d+$/.test(id || '')) {
+  if (!stockReadOnly() && tab === 'good' && /^\d+$/.test(id || '')) {
     await stockSwitchTab('goods', false);
     await stockOpenGood(Number(id));
     return;
   }
-  if (tab === 'doc' && /^\d+$/.test(id || '')) {
+  if (!stockReadOnly() && tab === 'doc' && /^\d+$/.test(id || '')) {
     await stockSwitchTab('docs', false);
     await stockOpenDocument(Number(id));
     return;
@@ -119,6 +130,7 @@ async function stockOnHashArg(arg) {
   await stockSwitchTab(STOCK_TABS[tab] ? tab : 'goods', false);
 }
 async function stockSwitchTab(tab, updateHash = true) {
+  if (stockReadOnly() && !['goods', 'docs', 'tech-cards'].includes(tab)) tab = 'goods';
   if (!STOCK_TABS[tab]) return;
   if (tab !== 'labels' && typeof stockResetLabels === 'function') stockResetLabels();
   _stock.tab = tab;
@@ -158,11 +170,35 @@ async function stockSwitchTab(tab, updateHash = true) {
     reports: stockLoadTurnover,
     labels: () => stockLoadLabels(),
     settings: stockLoadSettings,
-    'tech-cards': () => ecoLoadTechCards('stockTechCards'),
+    'tech-cards': () => stockReadOnly() ? stockViewTechCards() : ecoLoadTechCards('stockTechCards'),
   };
   if (loaders[tab]) await loaders[tab]();
   else await stockLoadGoods();
-  if (tab === 'docs' && _stock.tab === tab) stockBindCertificateSale();
+  if (!stockReadOnly() && tab === 'docs' && _stock.tab === tab) stockBindCertificateSale();
+}
+async function stockViewTechCards() {
+  const target = stockEl('stockTechCards');
+  target.textContent = 'Загрузка…';
+  const request = _stock.loadRequest;
+  const data = await api('GET', '/api/economics/tech-cards?catalog=1').catch(() => null);
+  if (!stockReadOnly() || request !== _stock.loadRequest || _stock.tab !== 'tech-cards') return;
+  if (!Array.isArray(data?.cards)) {
+    target.textContent = 'Не удалось загрузить технологические карты.';
+    return;
+  }
+  const { cards, bindingServices } = data;
+  const services = new Map();
+  for (const service of bindingServices || []) {
+    const key = Number(service.tech_card_id);
+    if (!services.has(key)) services.set(key, []);
+    services.get(key).push(service.title);
+  }
+  const rows = cards.map(card => `<tr>
+    <td data-label="Техкарта">${stockEsc(card.title)}</td>
+    <td data-label="Состав">${stockEsc(ecoCardItemsText(card.items))}</td>
+    <td data-label="Услуги">${stockEsc(services.get(Number(card.id))?.join(', ') || '—')}</td></tr>`).join('');
+  target.innerHTML = rows ? `<table class="stock-table"><thead><tr><th>Техкарта</th><th>Состав</th><th>Услуги</th></tr></thead><tbody>${rows}</tbody></table>`
+    : '<div class="empty">Техкарты не найдены</div>';
 }
 function stockBindCertificateSale() {
   const menu = stockEl('stockTab-docs')?.querySelector?.('.stock-operations-menu > div');
@@ -183,6 +219,7 @@ function stockBindCertificateSale() {
   menu.append(button);
 }
 async function stockLoadCounters() {
+  if (stockReadOnly()) return;
   try {
     const today = stockToday();
     const [goods, docs] = await Promise.all([

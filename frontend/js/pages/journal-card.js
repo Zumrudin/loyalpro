@@ -751,8 +751,13 @@ function jrRenderRecord(r) {
     jrBindClientPanel(r);
     jrBindHistory(r.id, closeExtra, historyFocused);
     // Lazy, once per opened card; errors stay inside the panel.
-    if (jrCanUseStock() && typeof jrStockBind === 'function') jrStockBind(r);
-    if (!jrCanUseStock()) for (const id of ['jrTabGoods', 'jrConsumablesOpen']) { const el = jrEl(id); if (el) { el.disabled = true; el.hidden = true; } }
+    const goods = jrCanUseStock();
+    const consumables = goods || (jrRole() === 'admin_cashier' && jrCanEditJournal());
+    if (consumables && typeof jrStockBind === 'function') jrStockBind(r, goods);
+    for (const [id, allowed] of [['jrTabGoods', goods], ['jrConsumablesOpen', consumables]]) {
+      const el = jrEl(id);
+      if (el && !allowed) { el.disabled = true; el.hidden = true; }
+    }
     jrLoadClientSummary(r);
 }
 function jrBindCopyPhone() {

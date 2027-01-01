@@ -35,7 +35,7 @@ function stockBalancesHtml(goods, storages, filters = {}) {
     rows
       .map(
         (g) =>
-          `<tr><td data-label="Товар"><button class="stock-link" ${UIEvents.attrs("click","stock-balances-1",[UIEvents.value(Number(g.id))])}>${stockEsc(g.title)}</button>${g.source==='loyalpro'?'<span class="stock-badge">LoyalPro</span>':''}</td>${columns.map(s=>{const b=(g.balances||[]).find(b=>String(b.storage_id)===String(s.id));return`<td data-label="${stockEsc(s.title)}" class="${b?.negative?'stock-neg':b?.critical?'stock-crit':''}">${b?stockEsc(stockFmtQty(b.qty_base,g.unit_equals,g.unit,g.service_unit)):'—'}</td>`;}).join('')}</tr>`,
+          `<tr><td data-label="Товар">${stockReadOnly() ? stockEsc(g.title) : `<button class="stock-link" ${UIEvents.attrs("click","stock-balances-1",[UIEvents.value(Number(g.id))])}>${stockEsc(g.title)}</button>`}${g.source==='loyalpro'?'<span class="stock-badge">LoyalPro</span>':''}</td>${columns.map(s=>{const b=(g.balances||[]).find(b=>String(b.storage_id)===String(s.id));return`<td data-label="${stockEsc(s.title)}" class="${b?.negative?'stock-neg':b?.critical?'stock-crit':''}">${b?stockEsc(stockFmtQty(b.qty_base,g.unit_equals,g.unit,g.service_unit)):'—'}</td>`;}).join('')}</tr>`,
       )
       .join('') +
     '</tbody></table>'
@@ -90,6 +90,8 @@ function stockCatalogCategoryTree() {
 function stockGoodsHtml(goods) {
   const { rows, totalPages, from } = stockCatalogPageRows();
   const cap = goods.length >= 2000 ? '<p class="stock-catalog-warning">Показаны первые 2000 товаров; уточните поиск.</p>' : '';
+  const pager = `<div class="stock-toolbar stock-catalog-pager"><button type="button" data-stock-page="${_stock.catalogPage - 1}" ${_stock.catalogPage <= 1 ? 'disabled' : ''}>Назад</button><span>Страница ${_stock.catalogPage} из ${totalPages}</span><button type="button" data-stock-page="${_stock.catalogPage + 1}" ${_stock.catalogPage >= totalPages ? 'disabled' : ''}>Далее</button></div>`;
+  if (stockReadOnly()) return cap + stockBalancesHtml(rows, _stock.dictionaries.storages, { storage: stockEl('stockStorage').value }) + pager;
   const selected = _stock.selectedGoods;
   const table = rows.length
     ? `<table class="stock-table stock-catalog-table"><thead><tr><th><input type="checkbox" aria-label="Выбрать товары страницы" data-stock-select-page ${rows.length && rows.every((g) => selected.has(Number(g.id))) ? 'checked' : ''}></th><th>Название</th><th>Цена продажи</th><th>Ед. изм.</th><th>Комментарий</th><th></th></tr></thead><tbody>${rows
@@ -102,7 +104,6 @@ function stockGoodsHtml(goods) {
         })
         .join('')}</tbody></table>`
     : '<div class="empty">Товары не найдены</div>';
-  const pager = `<div class="stock-toolbar stock-catalog-pager"><button type="button" data-stock-page="${_stock.catalogPage - 1}" ${_stock.catalogPage <= 1 ? 'disabled' : ''}>Назад</button><span>Страница ${_stock.catalogPage} из ${totalPages}</span><button type="button" data-stock-page="${_stock.catalogPage + 1}" ${_stock.catalogPage >= totalPages ? 'disabled' : ''}>Далее</button></div>`;
   const archiveToggle = stockEl('stockActive').value === '0'
     ? '<button type="button" data-stock-show-active>Показать активные</button>'
     : '<button type="button" data-stock-show-archive>Архив товаров</button>';
@@ -140,7 +141,7 @@ function stockUnmountCatalogTools() {
 function stockRenderGoodsCatalog() {
   const tab = stockEl('stockTab-goods');
   const tools = stockEl('stockCatalogTools');
-  if (tools) tools.hidden = _stock.tab !== 'goods';
+  if (tools) tools.hidden = stockReadOnly() || _stock.tab !== 'goods';
   if (_stock.tab === 'goods') stockMountCatalogTools();
   tab.innerHTML = `<div id="stockCatalogContent">${stockGoodsHtml(_stock.goods)}</div>`;
 }

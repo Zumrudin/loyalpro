@@ -496,7 +496,7 @@ test('stock sidebar has the reference group and ordered children in both menus',
     expect(items.map(x => [x.tab, x.label])).toEqual(STOCK_SIDEBAR_ITEMS);
     for (const item of items) {
       expect(item.attrs).toContain('data-p="stock"');
-      expect(item.attrs).toContain('data-roles="' + (item.tab === 'settings' ? 'owner' : 'owner,admin') + '"');
+      expect(item.attrs).toContain('data-roles="' + (item.tab === 'settings' ? 'owner' : ['goods','tech-cards','docs'].includes(item.tab) ? 'owner,admin,admin_cashier' : 'owner,admin') + '"');
     }
     expect(nav.slice(groupOpen.index)).toMatch(/aria-expanded="(?:true|false)"/);
     expect(nav.indexOf('Клиника')).toBeLessThan(groupOpen.index);
@@ -839,4 +839,30 @@ test('the card keeps YCLIENTS fields read-only and shows the same labeled groups
     expect(html).toContain('value="A-1"');
     if (source === 'yclients') expect(html).toMatch(/value="A-1"[^>]+readonly/);
   }
+});
+
+test('cashier deep links stay in read-only stock views', async () => {
+  const { ctx, get, run } = harness();
+  ctx.ME = { role: 'admin_cashier' };
+  ctx.stockApi = jest.fn(async path => {
+    if (path === '/catalog-filters') return { storages: [{ id: 2, title: 'Склад' }] };
+    if (path.startsWith('/goods?')) return { goods: [{ id: 3, title: 'Test', balances: [{ storage_id: 2, qty_base: 7 }] }] };
+    throw new Error(path);
+  });
+  ctx.location.hash = '#stock/settings';
+  await ctx.loadStock();
+  expect(run('_stock.tab')).toBe('goods');
+  expect(get('stockTab-goods').innerHTML).toContain('7 ед.');
+  expect(get('stockTab-goods').innerHTML).not.toMatch(/data-stock-edit|data-stock-bulk|stock-balances-1/);
+  expect(get('stockCatalogTools').hidden).toBe(true);
+  await ctx.stockOnHashArg('doc/1');
+  expect(ctx.stockApi.mock.calls.map(([url]) => url.split('?')[0])).toEqual(['/catalog-filters', '/goods', '/goods']);
+  expect(ctx.stockOpsShell()).not.toMatch(/stock-operations-actions|stockOpsClient/);
+  expect(ctx.stockOperationsTable([{ document_id: 3, good_row_id: 5 }])).not.toContain('stock-docs-');
+  ctx.api.mockResolvedValue({ cards: [{ id: 2, title: '<Test>' }], bindingServices: [{ tech_card_id: 2, title: 'Service' }] });
+  ctx.ecoCardItemsText = () => 'Item';
+  await ctx.stockOnHashArg('tech-cards');
+  expect(get('stockTechCards').innerHTML).toContain('&lt;Test&gt;');
+  expect(get('stockTechCards').innerHTML).toContain('Service');
+  expect(get('stockTechCards').innerHTML).not.toMatch(/button|select/);
 });

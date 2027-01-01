@@ -194,6 +194,15 @@ async function salonOr404(req, res) {
 const fail = (res, label) => (e) => { logger.warn(`${label}: ${e.message}`); res.status(500).json({ error: e.message }); };
 const idParam = (v) => Number(v);
 
+router.get('/tech-cards', auth, requireRole('owner', 'admin', 'admin_cashier'), async (req, res) => {
+  try {
+    const sid = req.user.salonId;
+    const cards = await store.listTechCards(sid);
+    const bindingServices = req.query?.catalog === '1' ? await store.listCardBindingServices(sid) : undefined;
+    res.json({ cards, bindingServices });
+  } catch (e) { fail(res, 'tech-cards')(e); }
+});
+
 router.use(auth, requireRole('owner', 'admin'));
 
 // ── отчёт ──
@@ -246,14 +255,6 @@ router.put('/goods/:goodId(\\d+)/price', async (req, res) => {
 });
 
 // ── техкарты (статические пути — до /:id) ──
-router.get('/tech-cards', async (req, res) => {
-  try {
-    const sid = req.user.salonId;
-    const cards = await store.listTechCards(sid);
-    const bindingServices = req.query?.catalog === '1' ? await store.listCardBindingServices(sid) : undefined;
-    res.json({ cards, bindingServices });
-  } catch (e) { fail(res, 'tech-cards')(e); }
-});
 // Под общей занятостью салона (sync.runExclusive): ручной импорт, ручной /sync и
 // ночной проход взаимно исключаются — двойной клик или клик ночью дают 409.
 router.post('/tech-cards/sync', async (req, res) => {

@@ -2970,3 +2970,16 @@ test('a certificate cannot be combined with a pending payment reversal',()=>{
  expect(h.run('journal.session.certificates')).toBeUndefined();
  expect(h.get('jrModalBody').innerHTML).not.toContain('jrCertificateLookup');
 });
+
+test('cashier can open consumables without loading the visit sale editor', () => {
+  const h = cardHarness();
+  h.context.ME = { role: 'admin_cashier' };
+  h.context.stockApi = jest.fn();
+  h.context.jrStockOpenConsumables = jest.fn();
+  h.context.jrRenderRecord(CARD);
+  expect(h.get('jrTabGoods').hidden).toBe(true);
+  expect(h.get('jrConsumablesOpen').hidden).toBeFalsy();
+  h.get('jrConsumablesOpen').onclick();
+  expect(h.context.jrStockOpenConsumables).toHaveBeenCalled();
+  expect(h.context.stockApi).not.toHaveBeenCalled();
+});

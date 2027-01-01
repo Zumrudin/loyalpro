@@ -33,7 +33,7 @@ const jrStockKindLabel = (kind) =>
   ({ good: "Товар", certificate: "Сертификат", abonement: "Абонемент" })[
     kind
   ] || "Товар";
-function jrStockBind(record) {
+function jrStockBind(record, loadGoods = true) {
   Object.assign(jrStockState, {
     record,
     request: journal.modalRequest,
@@ -57,6 +57,9 @@ function jrStockBind(record) {
   });
   jrStockState.catalogRequest++;
   clearTimeout(jrStockState.searchTimer);
+  const b = jrEl("jrConsumablesOpen");
+  if (b) b.onclick = () => jrStockTab("consumables");
+  if (!loadGoods) return;
   const summary = jrEl('jrGoodsSummary');
   if (summary?.insertAdjacentElement && !jrEl('jrGoodsCertificateSale') && typeof certificatesPage !== 'undefined' && certificatesPage.canSell()) {
     const button = document.createElement('button');
@@ -72,8 +75,6 @@ function jrStockBind(record) {
     };
     summary.insertAdjacentElement('afterend', button);
   }
-  const b = jrEl("jrConsumablesOpen");
-  if (b) b.onclick = () => jrStockTab("consumables");
   void jrStockLoadGoods();
 }
 function jrStockCanEdit() {

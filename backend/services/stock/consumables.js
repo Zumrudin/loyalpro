@@ -116,11 +116,12 @@ function serviceState(ctx, service, movements) {
     card?.id, card?.items, ctx.defaultStorage?.id]);
   return { entries, actual: actualRows(entries), card, applied, appliedCount, saved, revision };
 }
-async function forRecord(salonId, recordId) {
+async function forRecord(salonId, recordId, checkAccess) {
   const identity = await store.consumableRecordIdentity(salonId, recordId);
   if (!identity) fail('Запись не найдена.', 404, 'not_found');
   const ctx = await store.consumablesContext(salonId, recordId, undefined, identity);
   if (!ctx) fail('Запись не найдена.', 404, 'not_found');
+  checkAccess?.(ctx);
   const movements = await store.recordConsumableMovements(salonId, identity.recordIds);
   const priceMap = await prices(salonId, ctx);
   const catalog = new Map(ctx.goods.map((g) => [Number(g.id), g]));
@@ -263,7 +264,7 @@ function attendanceTarget(ctx, service, state, mirrored) {
   return { serviceId: service.id, lines: [...desired].map(([goodRowId, qtyBase]) => ({ goodRowId, qtyBase })) };
 }
 
-async function applyInTransaction(salonId, userId, requestedId, targets, mode, q) {
+async function applyInTransaction(salonId, userId, requestedId, targets, mode, q, checkAccess) {
   const lock = id => q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`stock-consumables:${salonId}:${id}`]);
   // Alias binding and mirror delivery acquire the external key before the local key.
   let identity = await store.consumableRecordIdentity(salonId, requestedId, q);
@@ -280,6 +281,7 @@ async function applyInTransaction(salonId, userId, requestedId, targets, mode, q
   const recordId = identity.recordId;
   const ctx = await store.consumablesContext(salonId, requestedId, q, identity);
   if (!ctx) fail('Запись не найдена.', 404, 'not_found');
+  checkAccess?.(ctx);
   if (ctx.pending) fail('Изменения записи ожидают синхронизации.', 409, 'record_pending');
   if (ctx.deleted) fail('Нельзя изменить удалённую запись.', 409, 'record_deleted');
   const groups = new Map(groupServices(ctx.services).map((s) => [s.id, s]));
@@ -369,10 +371,10 @@ function update(salonId, userId, recordId, serviceYcId, body) {
   return transaction(salonId, q => applyInTransaction(salonId, userId, recordId,
     [{ serviceId: serviceYcId, lines: body?.lines }], 'legacy', q));
 }
-function updateBatch(salonId, userId, recordId, body) {
+function updateBatch(salonId, userId, recordId, body, checkAccess) {
   const targets = body?.services;
   if (!Array.isArray(targets) || !targets.length || targets.length > 500) fail('Ожидается список услуг.', 400, 'validation');
-  return transaction(salonId, q => applyInTransaction(salonId, userId, recordId, targets, 'batch', q));
+  return transaction(salonId, q => applyInTransaction(salonId, userId, recordId, targets, 'batch', q, checkAccess));
 }
 function applyAttendance(salonId, userId, recordId, q) {
   return applyInTransaction(salonId, userId, recordId, null, 'attendance', q);
