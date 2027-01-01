@@ -5,7 +5,6 @@
 const { extractTimes } = require('./reply-guard');
 const { fmtWhen } = require('./bookings-block');
 const { sanitizeLine } = require('./sanitize');
-const { mentionsAdditionalVisit } = require('./additional-visit');
 
 // Уточнение «уже есть запись» перечисляет СТАРЫЕ записи (даты, время) перед новым
 // вариантом. Их времена не должны сопоставляться с кэшем вариантов: иначе чужой
@@ -302,12 +301,20 @@ function confirmationReply(result) {
   return `${result.booked_all ? 'Запись оформлена:' : 'Удалось оформить только часть записи:'}\n${lines.join('\n')}`;
 }
 
+// Only answer a complete, unambiguous personal lookup without the model.
+// A date, an availability question or a second clause needs the conversation.
+const personalLookups = [
+  /^(?:к кому|у кого|на когда|на какое время|во сколько|когда) я (?:точно )?записан[аы]?$/u,
+  /^(?:к кому|у кого|на когда|на какое время|во сколько|когда) у меня запись$/u,
+  /^(?:проверь(?:те)?|покажи(?:те)?|напомни(?:те)?) (?:мою запись|мои записи)$/u,
+  /^я (?:точно )?записан[аы]? к врачу$/u,
+  /^(?:ты меня к [а-яё-]+ записала|вы меня к [а-яё-]+ записали)$/u,
+  /^(?:проверь(?:те)?,? )?точно записал[аи] к (?:разным специалистам|одному специалисту)$/u,
+];
+
 function isBookingCheck(text) {
-  const s = String(text || '').toLowerCase();
-  // A read-only question about an existing appointment, never a change request.
-  if (mentionsAdditionalVisit(s)) return false;
-  if (/перенес|перенос|отмен|перезап|запиши|запишите|записаться|запишусь|хочу запис|мам|муж|жен[ау]|подруг/u.test(s)) return false;
-  return /запис/u.test(s) && /к кому|у кого|к какому|к разным|к одному|точно|проверь|проверить|правильно|ты.*к\s|вы.*к\s|меня.*к\s|я.*к\s|(?:^|\s)к\s.+запис|запис(?:ала|али|ан[аы]?|аны).*к\s/u.test(s);
+  const request = String(text || '').toLowerCase().trim().replace(/[?!.]+$/u, '').trim().replace(/\s+/gu, ' ');
+  return personalLookups.some(pattern => pattern.test(request));
 }
 
 module.exports = { VARIANT_MARK, matchingOffers, validateChoice, recordFact, formatExisting, confirmationReply, formatFacts, formatOffer, isContinuousVisit, priorOffersFromEvents, isBookingCheck };

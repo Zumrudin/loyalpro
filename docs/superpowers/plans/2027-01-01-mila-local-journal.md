@@ -101,3 +101,7 @@
 - `frontend/js/core/` — `dynamic-events.js`, `index-inline.js`, `nav.js`, `static-events.js`
 - `frontend/js/pages/` — `dashboard.js`, `journal-card.js`, `journal-dispatch.js`, `journal-forms.js`, `journal-grid.js`, `journal-payment.js`, `journal-staff-menu.js`, `journal-toolbar.js`, `journal.js`, `notifications.js`, `service-catalog.js`, `staff-dashboard.js`, `staff.js`, `work-schedule.js`, `work-schedule.test.js`
 - `tasks/` — `todo.md`
+
+### Уточнение маршрутизации обращений
+
+Быстрый ответ со списком визитов применяется только к полному однозначному вопросу о своих записях. Уточнения даты, поиск свободных окон, смешанные вопросы и продолжение разговора обрабатывает основная модель Милы с историей переписки и актуальными визитами. При поиске времени модель обращается к инструментам журнала или запрашивает недостающие данные. Согласие и права на изменение визита по-прежнему проверяет сервер.

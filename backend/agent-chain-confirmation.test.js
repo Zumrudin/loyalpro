@@ -87,6 +87,22 @@ test.each(['Ты меня к Анне записала?', 'К кому я зап
 test.each(['Запишите меня к Анне', 'Перенеси запись к Анне', 'Проверь запись моей мамы', 'Можно я запишусь к Анне?'])
 ('does not consume new/change/third-party booking requests: %s', text => expect(guard.isBookingCheck(text)).toBe(false));
 
+test.each([
+  'Есть ли свободное время для записи к врачу завтра?',
+  'Проверьте свободные окна для записи на завтра.',
+  'Какие есть варианты записи к врачу на следующей неделе?',
+  'Я хочу на чистку к врачу. Это время свободно? Уточните у меня перед записью.',
+  'К кому я записана и можно ли прийти раньше?',
+  'Проверь мою запись, а у неё после обеда есть окно?',
+  'Я записана к врачу, хочу узнать его график.',
+  'К кому я записана 12 марта?',
+  'У кого есть время для записи?',
+])('lets the model interpret availability, filters and mixed requests: %s',
+  text => expect(guard.isBookingCheck(text)).toBe(false));
+
+test.each(['У кого у меня запись?', 'Проверьте мои записи.', 'Я точно записана к врачу?', 'На какое время я записан?'])
+('recognizes an unambiguous personal booking lookup: %s', text => expect(guard.isBookingCheck(text)).toBe(true));
+
 test('confirmation contains actual staff and all services, but no internal identifiers', () => {
   const text = guard.confirmationReply({ booked_all: true, records: [{ ...mixed.chain[0], record_id: 987654,
     services: ['Первая услуга', 'Вторая услуга'] }] });

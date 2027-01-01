@@ -2143,6 +2143,20 @@ describe('блок актуальных записей в промпте', () =>
     return deps;
   }
 
+  test.each([
+    ['Есть ли время для записи к врачу завтра?', []],
+    ['К кому я записана и можно ли пораньше?', [{ ...REC, record_id: -42 }]],
+  ])('модель получает контекст поиска без автоматического ответа на %s', async (content, bookings) => {
+    const deps = await run({
+      history: { loadTranscript: async () => ({ messages: [{ role: 'user', content }], watermark: 100 }) },
+      listBookings: { run: jest.fn(async () => ({ bookings })) },
+    });
+    expect(sysOf(deps)).toContain(HEAD);
+    expect(sysOf(deps)).toContain('Поиск свободного времени');
+    expect(deps.provider.createMessage.mock.calls[0][0].messages.at(-1).content).toContain(content);
+    expect(deps.registry.handlers.create_booking).not.toHaveBeenCalled();
+  });
+
   test.each([42, -42])('запись пациента с идентификатором %s попала в промпт', async recordId => {
     const deps = await run({ listBookings: { run: jest.fn(async () => ({ bookings: [{ ...REC, record_id: recordId }] })) } });
     expect(sysOf(deps)).toContain(HEAD);
