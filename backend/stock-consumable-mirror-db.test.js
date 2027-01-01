@@ -12,7 +12,9 @@ jest.mock('./db', () => {
   const any = async (...args) => (await query(...args)).rows;
   return { pool: mockPool, db: { query, any, oneOrNone: async (...args) => (await any(...args))[0] ?? null } };
 });
-const { STOCK_DDL, STOCK_RECEIPT_DDL, STOCK_CONSUMABLE_MIRROR_DDL } = require('./migrations');
+const { STOCK_DDL, STOCK_RECEIPT_DDL, STOCK_CONSUMABLE_MIRROR_DDL, STOCK_CONSUMABLE_STATE_DDL } = require('./migrations');
+const { reverseAttendance } = require('./services/stock/consumables');
+const { transaction } = require('./services/stock/documents');
 const ledger = require('./services/stock/ledger');
 const store = require('./services/stock/store');
 const suite = socket ? describe : describe.skip;
@@ -33,6 +35,7 @@ suite('automatic visit consumption and YClients mirror', () => {
       INSERT INTO yclients_goods_catalog VALUES(7,1,71,1),(8,1,72,1),(9,2,71,1)`);
     await q(STOCK_DDL.join(';\n'));
     await q(STOCK_RECEIPT_DDL);
+    await q(STOCK_CONSUMABLE_STATE_DDL);
     await q(STOCK_CONSUMABLE_MIRROR_DDL);
     await q(STOCK_CONSUMABLE_MIRROR_DDL);
     await q(`INSERT INTO stock_storages(id,salon_id,yclients_storage_id,title) VALUES(5,1,51,'A'),(6,1,52,'B'),(7,2,51,'C')`);
@@ -55,6 +58,22 @@ suite('automatic visit consumption and YClients mirror', () => {
     return (await q(`SELECT storage_id::int AS storage,SUM(qty_base)::float8 AS qty FROM stock_movements
       WHERE salon_id=$1 AND deleted_at IS NULL GROUP BY storage_id HAVING SUM(qty_base)<>0 ORDER BY storage_id`,[salonId])).rows;
   }
+  test('late mirror replaces both sides of a reversed local debit across visit aliases', async () => {
+    await q(`INSERT INTO journal_outbox VALUES(16,1,55,'{"kind":"create"}')`);
+    await local(-16,-4,true);
+    await local(55,-4,true,44,2);
+    const reverse = id => transaction(1, query => reverseAttendance(1, 7, id, query));
+    await Promise.all([reverse(55), reverse(-16)]);
+    expect(await perWarehouse()).toEqual([]);
+    expect((await q('SELECT count(*)::int AS n FROM stock_movements WHERE salon_id=1 AND consumable_auto')).rows[0].n).toBe(2);
+    await ingest();
+    await reverse(-16);
+    expect(await perWarehouse()).toEqual([{storage:6,qty:-4}]);
+    await q('UPDATE goods_transactions SET deleted_at=now() WHERE salon_id=1 AND yclients_txn_id=99');
+    await ingest();
+    expect(await perWarehouse()).toEqual([]);
+    expect(await perWarehouse(2)).toEqual([{storage:7,qty:-4}]);
+  });
   test('local debit and manual return move to the actual warehouse; delete caps credit and restore reapplies it', async () => {
     await local(55,-4,true);
     await local(55,1);

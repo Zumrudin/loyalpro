@@ -12,7 +12,7 @@ jest.mock('./services/journal/index', () => ({ availability: jest.fn() }));
 jest.mock('./services/journal/sources', () => ({ local: jest.fn(() => ({ kind: 'local', services: jest.fn(async () => []) })), forSalon: jest.fn(async () => ({ kind: 'local', services: jest.fn(async () => []) })), live: jest.fn(() => { throw new Error('live source'); }) }));
 jest.mock('./services/service-catalog', () => ({ resolve: jest.fn(), list: jest.fn(async()=>({services:[]})) }));
 jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(), getBonusPercent: jest.fn() }));
-jest.mock('./services/stock/consumables', () => ({ applyAttendance: jest.fn() }));
+jest.mock('./services/stock/consumables', () => ({ applyAttendance: jest.fn(), reverseAttendance: jest.fn() }));
 jest.mock('./services/stock/store', () => ({ invalidateBalances: jest.fn() }));
 const { db, pool, withTransaction } = require('./db');
 const yc = require('./services/journal/yclients');
@@ -43,6 +43,7 @@ function setup(over = {}) {
     if (/INSERT INTO clients/.test(sql)) return {id: 17};
     if (/FROM clients/.test(sql)) return state.card;
     if (/FROM users/.test(sql)) return state.user;
+    if (/FROM finance_payment_defaults/.test(sql)) return state.paymentDefaults || null;
     if (/FROM journal_record_prefs/.test(sql)) return state.prefs || null;
     if (/INSERT INTO journal_outbox/.test(sql)) {
       if (state.outbox) return null;
@@ -70,7 +71,12 @@ function setup(over = {}) {
   index.availability.mockResolvedValue({ duration: 60, slots: ['10:00', '11:00'], servicePayload: [{ id: 900, cost: 3000 }] });
   catalog.resolve.mockResolvedValue([{ id: 1, title: 'Чистка', yclients_id: 900 }]);
 }
-beforeEach(() => { jest.clearAllMocks(); config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = true; setup(); });
+beforeEach(() => {
+  jest.clearAllMocks();
+  consumables.reverseAttendance.mockReset().mockResolvedValue({ documentIds: [9] });
+  config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = true;
+  setup();
+});
 afterEach(() => {
   delete config.BONUS_LEDGER_PRIMARY;
   expect(yc.__calls).toEqual([]);
@@ -213,9 +219,27 @@ describe('validate', () => {
     state.card = null;
     await expect(s.validate(3, parse({ recordId: 42, payments: [pay('loyalty_card', 88, 1)] }))).rejects.toMatchObject({ status: 409 });
   });
-  test('account payments disabled → 409', async () => {
+  test.each([
+    ['existing visit', { recordId: 42 }],
+    ['new visit', { create: CREATE }],
+  ])('account payments disabled → 409 (%s)', async (_label, visit) => {
     config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = false;
-    await expect(s.validate(3, parse({ recordId: 42, payments: [pay('account', 10, 1, { confirmArrival: true })] }))).rejects.toMatchObject({ code: 'payment_disabled' });
+    await expect(s.validate(3, parse({ ...visit, payments: [pay('account', 10, 1, { confirmArrival: true })] })))
+      .rejects.toMatchObject({ status: 409, code: 'payment_disabled' });
+  });
+  test('the new visit preview shows that account payments are disabled', async () => {
+    config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = false;
+    const { options } = await s.validate(3, parse({ create: CREATE }));
+    expect(options.methods.find(method => method.method === 'account')).toMatchObject({
+      available: false, configurationDisabled: true, requiresArrivalConfirmation: false,
+      unavailableReason: 'Оплата в кассу временно отключена.',
+    });
+  });
+  test('the account restriction takes priority over disabled account payments', async () => {
+    config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = false;
+    state.paymentDefaults = { archived: [10] };
+    await expect(s.validate(3, parse({ recordId: 42, payments: [pay('account', 10, 1, { confirmArrival: true })] })))
+      .rejects.toMatchObject({ status: 409, message: 'Способ оплаты недоступен для этого визита.' });
   });
   test('remove requires an exact local payment', async () => {
     const rm = { transactionId: 501, method: 'account', methodId: 10, amount: 1000 };
@@ -435,6 +459,97 @@ describe('posting arrival consumables', () => {
     await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ duplicate: true });
     expect(events).toHaveLength(1);
     expect(events[0].slice(0, 3)).toEqual([3, 7, 2]);
+  });
+});
+
+describe('returning arrival consumables', () => {
+  test.each([
+    ['reset arrival', { recordId: 42, edit: { attendance: 0 } }, 1, { attendance: 0 }],
+    ['delete the mirrored visit', { recordId: 42, status: 'delete' }, 0, { deleted: true }],
+  ])('%s returns stock inside the save and invalidates balances after commit', async (_label, body, attendance, patch) => {
+    setup({ record: { ...RECORD, attendance } });
+    const transaction = withTransaction.getMockImplementation();
+    withTransaction.mockImplementationOnce(async fn => {
+      const saved = await transaction(fn);
+      expect(consumables.reverseAttendance).toHaveBeenCalledTimes(1);
+      expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
+      return saved;
+    });
+    consumables.reverseAttendance.mockImplementationOnce(async (_salon, _user, _record, q) => {
+      expect(JSON.parse(state.inserted[0][7]).patch).toEqual(patch);
+      expect(await q('SELECT pg_try_advisory_xact_lock($1::int,$2::int) AS locked', [31841, 3]))
+        .toEqual({ rows: [{ locked: true }] });
+      return { documentIds: [9] };
+    });
+    const request = parse(body);
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ recordId: 42 });
+    expect(consumables.reverseAttendance).toHaveBeenCalledWith(3, 4, 42, expect.any(Function));
+    expect(consumables.applyAttendance).not.toHaveBeenCalled();
+    expect(stockStore.invalidateBalances).toHaveBeenCalledWith(3);
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ duplicate: true });
+    expect(consumables.reverseAttendance).toHaveBeenCalledTimes(1);
+    expect(stockStore.invalidateBalances).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    [0, 0], [2, 0], [-1, 0], [1, -1], [1, 2],
+  ])('editing attendance from %s to %s does not reverse consumables', async (before, after) => {
+    setup({ record: { ...RECORD, attendance: before } });
+    await s.enqueue(3, 4, parse({ recordId: 42, edit: { attendance: after } }));
+    expect(consumables.reverseAttendance).not.toHaveBeenCalled();
+  });
+
+  test('a second arrival reset with a different session key saves without another return', async () => {
+    setup({ record: { ...RECORD, attendance: 1 } });
+    await s.enqueue(3, 4, parse({ recordId: 42, edit: { attendance: 0 } }));
+    state.open = [{ id: 7, status: 'queued', yclients_record_id: 42, overlay: JSON.parse(state.inserted[0][7]), steps: [] }];
+    state.outbox = null;
+    await expect(s.enqueue(3, 4, parse({ sessionId: '22222222-3333-4444-8555-666666666666',
+      recordId: 42, edit: { attendance: 0 } }))).resolves.toMatchObject({ recordId: 42 });
+    expect(consumables.reverseAttendance).toHaveBeenCalledTimes(1);
+  });
+
+  test('a mirrored create alias reverses by the positive record id', async () => {
+    state.row = { id: 5, status: 'done', yclients_record_id: '42',
+      overlay: { kind: 'create', attendance: 1, services: RECORD.services }, steps: [] };
+    await s.enqueue(3, 4, parse({ recordId: -5, edit: { attendance: 0 } }));
+    expect(consumables.reverseAttendance).toHaveBeenCalledWith(3, 4, 42, expect.any(Function));
+  });
+
+  test('an unchanged stock result leaves cached balances valid', async () => {
+    consumables.reverseAttendance.mockResolvedValueOnce({ unchanged: true });
+    await s.enqueue(3, 4, parse({ recordId: 42, status: 'delete' }));
+    expect(consumables.reverseAttendance).toHaveBeenCalledTimes(1);
+    expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
+  });
+
+  test('a stock error rolls back the visit save before retry', async () => {
+    setup({ record: { ...RECORD, attendance: 1 } });
+    const transaction = withTransaction.getMockImplementation();
+    withTransaction.mockImplementationOnce(async fn => {
+      try {
+        return await transaction(fn);
+      } catch (error) {
+        state.inserted.length = 0;
+        state.outbox = null;
+        throw error;
+      }
+    });
+    consumables.reverseAttendance.mockRejectedValueOnce(new StockError('Проверьте склад.', 409, 'storage_required'));
+    const request = parse({ recordId: 42, edit: { attendance: 0 } });
+    await expect(s.enqueue(3, 4, request)).rejects.toMatchObject({ status: 409, code: 'storage_required' });
+    expect(state.inserted).toHaveLength(0);
+    expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ recordId: 42 });
+    expect(state.inserted).toHaveLength(1);
+  });
+
+  test.each([
+    { status: 'delete' }, { edit: { attendance: 0 } },
+  ])('rejects a paid visit before touching stock (%j)', async body => {
+    setup({ record: { ...RECORD, attendance: 1, paid_amount: 100 } });
+    await expect(s.enqueue(3, 4, parse({ recordId: 42, ...body }))).rejects.toMatchObject({ status: 409 });
+    expect(consumables.reverseAttendance).not.toHaveBeenCalled();
   });
 });
 
@@ -658,7 +773,13 @@ describe('delete review fixes (12.11.2026)', () => {
   test('unsent new record: delete cancels its create and children locally, no YClients step', async () => {
     state.row = createRow();
     state.localCancel = { id: 9, status: 'cancelled' };
-    const r = await s.enqueue(3, 4, parse({ recordId: -5, status: 'delete' }));
+    consumables.reverseAttendance.mockImplementationOnce(async () => {
+      expect(state.localCalls).toHaveLength(1);
+      expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
+      return { documentIds: [9] };
+    });
+    const request = parse({ recordId: -5, status: 'delete' });
+    const r = await s.enqueue(3, 4, request);
     expect(r).toEqual({ outboxId: 9, recordId: -5, status: 'cancelled' });
     expect(state.inserted).toHaveLength(0);
     const { sql, args } = state.localCalls[0];
@@ -668,6 +789,23 @@ describe('delete review fixes (12.11.2026)', () => {
     expect(JSON.parse(args[5])).toEqual([]);
     expect(index.availability).not.toHaveBeenCalled();
     expect(db.query.mock.calls.some(([q]) => /UPDATE finance_operations/.test(q))).toBe(true);
+    expect(consumables.reverseAttendance).toHaveBeenCalledWith(3, 4, -5, expect.any(Function));
+    expect(stockStore.invalidateBalances).toHaveBeenCalledWith(3);
+    state.row.status = 'cancelled';
+    await expect(s.enqueue(3, 4, parse({ sessionId: '22222222-3333-4444-8555-666666666666',
+      recordId: -5, status: 'delete' }))).rejects.toMatchObject({ status: 404 });
+    expect(consumables.reverseAttendance).toHaveBeenCalledTimes(1);
+  });
+  test('unsent deletion defers finances and cache invalidation when the stock return fails', async () => {
+    state.row = createRow();
+    state.localCancel = { id: 9, status: 'cancelled' };
+    consumables.reverseAttendance.mockRejectedValueOnce(new StockError('Проверьте склад.', 409, 'storage_required'));
+    const request = parse({ recordId: -5, status: 'delete' });
+    await expect(s.enqueue(3, 4, request)).rejects.toMatchObject({ status: 409, code: 'storage_required' });
+    expect(state.localCalls).toHaveLength(1);
+    expect(stockStore.invalidateBalances).not.toHaveBeenCalled();
+    expect(db.query.mock.calls.some(([q]) => /UPDATE finance_operations/.test(q))).toBe(false);
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ recordId: -5, status: 'cancelled' });
   });
   test('unsent new record with a queued payment is still cancelled locally (nothing reached YClients)', async () => {
     state.row = createRow({ steps: [{ kind: 'create', state: 'pending' }, { kind: 'pay', state: 'pending', params: { method: 'loyalty_card', methodId: 88, amount: 100 } }] });
@@ -688,10 +826,26 @@ describe('delete review fixes (12.11.2026)', () => {
     expect(state.localCalls).toHaveLength(1);
     expect(r.status).toBe('queued');
     expect(JSON.parse(state.inserted[0][6]).map(x => x.kind)).toEqual(['delete']);
+    expect(consumables.reverseAttendance).toHaveBeenCalledTimes(1);
+    expect(consumables.reverseAttendance).toHaveBeenCalledWith(3, 4, -5, expect.any(Function));
   });
   test('replay of a local cancel answers the same', async () => {
     state.outbox = { id: 9, user_id: 4, request_hash: require('./services/journal/model').fingerprint(parse({ recordId: -5, status: 'delete' })), status: 'cancelled' };
     expect(await s.enqueue(3, 4, parse({ recordId: -5, status: 'delete' }))).toEqual({ outboxId: 9, recordId: -5, status: 'cancelled', duplicate: true });
+    expect(consumables.reverseAttendance).not.toHaveBeenCalled();
+  });
+  test('a concurrent local cancel replay is resolved after acquiring the salon lock', async () => {
+    state.row = createRow();
+    const request = parse({ recordId: -5, status: 'delete' });
+    const transaction = withTransaction.getMockImplementation();
+    withTransaction.mockImplementationOnce(fn => {
+      state.row.status = 'cancelled';
+      state.outbox = { id: 9, user_id: 4, request_hash: require('./services/journal/model').fingerprint(request), status: 'cancelled' };
+      return transaction(fn);
+    });
+    await expect(s.enqueue(3, 4, request)).resolves.toMatchObject({ status: 'cancelled', duplicate: true });
+    expect(state.localCalls).toBeUndefined();
+    expect(consumables.reverseAttendance).not.toHaveBeenCalled();
   });
 });
 

@@ -4,6 +4,7 @@
 // frontend shows it at once; the live `payments.options` refreshes it later.
 // Money is summed in integer kopecks; output is rubles.
 const { db } = require('../../db');
+const config = require('../../config');
 const m = require('./model');
 const reference = require('./reference-cache');
 const overlay = require('./overlay');
@@ -145,12 +146,19 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
   };
   if (items.some(i=>i.abonementTitle)) summary.hasAbonement = true;
   const waiting = Number(rec.attendance) === 0;
-  const methods = (Array.isArray(accounts) ? accounts : []).filter(a => a && !a.is_acquiring).map(a => ({
-    method: 'account', id: Number(a.id), title: String(a.title || ''), cash: a.type_slug === 'cash',
-    available: due > 0 && !a.financeDisabled, limit: rub(due), requiresArrivalConfirmation: waiting, ...(a.financeDefault ? { defaultAccount: true } : {}),
-    ...(a.financeDisabled ? { configurationDisabled: true } : {}),
-    unavailableReason: a.financeDisabled ? 'Способ оплаты отключён' : due > 0 ? null : 'Визит оплачен', balance: null,
-  }));
+  const accountPaymentsEnabled = config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED === true;
+  const methods = (Array.isArray(accounts) ? accounts : []).filter(a => a && !a.is_acquiring).map(a => {
+    const configurationDisabled = a.financeDisabled || !accountPaymentsEnabled;
+    const unavailableReason = a.financeDisabled ? 'Способ оплаты отключён'
+      : !accountPaymentsEnabled ? 'Оплата в кассу временно отключена.' : due > 0 ? null : 'Визит оплачен';
+    return {
+      method: 'account', id: Number(a.id), title: String(a.title || ''), cash: a.type_slug === 'cash',
+      available: due > 0 && !configurationDisabled, limit: rub(due), requiresArrivalConfirmation: waiting && !configurationDisabled,
+      ...(a.financeDefault ? { defaultAccount: true } : {}),
+      ...(configurationDisabled ? { configurationDisabled: true } : {}),
+      unavailableReason, balance: null,
+    };
+  });
   if (card && card.id != null) {
     // Без журнала: показание карты, из него вычитается очередь этого визита (balanceAfter).
     // С журналом (этап 3): card.ledger уже без всей очереди — лимит от него, «до оплаты» = он + очередь визита.

@@ -104,17 +104,47 @@ function digest(values) {
 function movementRevision(rows) {
   return digest(rows.map((m) => [String(m.id), Number(m.good_row_id), Number(m.storage_id), Number(m.qty_base)]));
 }
+const materialKey = (serviceId, goodRowId) => `${serviceId}:${goodRowId}`;
+const isAutomatic = m => m.origin === 'loyalpro' && m.consumable_auto && !m.consumable_compensation;
+
+function automaticBalances(movements) {
+  const materials = new Map();
+  for (const m of movements) {
+    if (!isAutomatic(m)) continue;
+    const serviceId = Number(m.service_yc_id), goodRowId = Number(m.good_row_id), storageId = Number(m.storage_id);
+    const key = materialKey(serviceId, goodRowId);
+    if (!materials.has(key)) materials.set(key, new Map());
+    const storages = materials.get(key);
+    const line = storages.get(storageId) || { serviceId, goodRowId, storageId, qtyBase: 0, cost: null, priceAmount: 0 };
+    const qty = Number(m.qty_base);
+    line.qtyBase = round4(line.qtyBase - qty);
+    if (m.cost != null) line.cost = round4((line.cost ?? 0) - Number(m.cost));
+    line.priceAmount -= qty * Number(m.cost_per_unit);
+    if (qty < 0) line.staffId = m.master_staff_yc_id;
+    storages.set(storageId, line);
+  }
+  return materials;
+}
+
 function serviceState(ctx, service, movements) {
   const id = service.id;
   const entries = movements.filter((m) => Number(m.service_yc_id) === id);
   const ledgerRevision = movementRevision(entries);
   const saved = ctx.states?.find((row) => Number(row.service_yc_id) === id && row.movement_revision === ledgerRevision);
   const card = cardFor(service, ctx.staffId, ctx.links, ctx.cards);
-  const applied = !!saved || entries.length > 0;
+  const actual = actualRows(entries);
+  const returnedGoods = new Set();
+  if (!saved) {
+    for (const storages of automaticBalances(entries).values()) {
+      const lines = [...storages.values()];
+      if (lines.every(line => line.qtyBase === 0)) returnedGoods.add(lines[0].goodRowId);
+    }
+  }
+  const applied = !!saved || entries.some(m => !isAutomatic(m) || !returnedGoods.has(Number(m.good_row_id)));
   const appliedCount = saved ? Number(saved.applied_count) : service.amount;
   const revision = digest([id, service.amount, applied, appliedCount, ledgerRevision, ctx.staffId,
     card?.id, card?.items, ctx.defaultStorage?.id]);
-  return { entries, actual: actualRows(entries), card, applied, appliedCount, saved, revision };
+  return { entries, actual, card, applied, appliedCount, saved, revision, returnedGoods };
 }
 async function forRecord(salonId, recordId, checkAccess) {
   const identity = await store.consumableRecordIdentity(salonId, recordId);
@@ -214,12 +244,14 @@ function mirrorOwns(keys, serviceId, goodRowId) {
 
 // Keep the card baseline and any deliberate deviation identifiable. A later
 // provider movement replaces the baseline only, including after a count change.
-function postingLines(delta, state, service, ctx, mirrored, removed) {
+function postingLines(delta, state, service, ctx, mirrored, removed, restoreNorm) {
   const good = delta.goodRowId;
   const entries = state.entries.filter(m => Number(m.good_row_id) === good);
   let autoQty = 0;
   if (!mirrorOwns(mirrored, service.id, good)) {
-    if (!entries.length && delta.qtyBase < 0) {
+    if (restoreNorm) {
+      autoQty = delta.qtyBase;
+    } else if (!entries.length && delta.qtyBase < 0) {
       const expected = expectedFor(service, ctx.staffId, ctx.links, ctx.cards, () => null, ctx.goods);
       autoQty = -(expected.find(r => r.goodRowId === good)?.qtyBase || 0);
     } else if (removed || state.appliedCount !== service.amount) {
@@ -252,32 +284,46 @@ function attendanceTarget(ctx, service, state, mirrored) {
   const saved = ctx.states.find(s => Number(s.service_yc_id) === service.id);
   const desired = new Map(state.actual.map(r => [r.goodRowId, r.qtyBase]));
   const external = good => mirrorOwns(mirrored, service.id, good);
+  const restoredNorms = new Set();
   if (saved) {
     // A saved empty composition is intentional. Preserve manual substitutions.
     const multiplier = service.amount / state.appliedCount;
     for (const [good, qty] of desired) if (!external(good)) desired.set(good, round4(qty * multiplier));
   } else {
     for (const row of normLines(ctx, service)) {
-      if (!external(row.goodRowId) && !desired.get(row.goodRowId)) desired.set(row.goodRowId, row.qtyBase);
+      if (external(row.goodRowId)) continue;
+      const qty = desired.get(row.goodRowId) || 0;
+      if (state.returnedGoods.has(row.goodRowId)) {
+        // The outstanding manual debit stays in place. Apply the baseline on top once.
+        desired.set(row.goodRowId, round4(qty + row.qtyBase));
+        restoredNorms.add(row.goodRowId);
+      } else if (!qty) {
+        desired.set(row.goodRowId, row.qtyBase);
+      }
     }
   }
-  return { serviceId: service.id, lines: [...desired].map(([goodRowId, qtyBase]) => ({ goodRowId, qtyBase })) };
+  return { serviceId: service.id, restoredNorms, lines: [...desired].map(([goodRowId, qtyBase]) => ({ goodRowId, qtyBase })) };
+}
+
+async function lockRecord(salonId, requestedId, q) {
+  let identity = await store.consumableRecordIdentity(salonId, requestedId, q);
+  if (!identity) return null;
+  // Alias binding and mirror delivery acquire the external key before the local key.
+  const externalId = identity.ycRecordId || (requestedId > 0 ? requestedId : null);
+  if (externalId) {
+    await store.lockConsumableRecordKey(q, salonId, externalId);
+    identity = await store.consumableRecordIdentity(salonId, requestedId, q);
+  }
+  if (identity?.recordId < 0) {
+    await store.lockConsumableRecordKey(q, salonId, identity.recordId);
+    identity = await store.consumableRecordIdentity(salonId, requestedId, q);
+  }
+  return identity;
 }
 
 async function applyInTransaction(salonId, userId, requestedId, targets, mode, q, checkAccess) {
-  const lock = id => q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`stock-consumables:${salonId}:${id}`]);
-  // Alias binding and mirror delivery acquire the external key before the local key.
-  let identity = await store.consumableRecordIdentity(salonId, requestedId, q);
+  const identity = await lockRecord(salonId, requestedId, q);
   if (!identity) fail('Запись не найдена.', 404, 'not_found');
-  const externalId = identity.ycRecordId || (requestedId > 0 ? requestedId : null);
-  if (externalId) {
-    await lock(externalId);
-    identity = await store.consumableRecordIdentity(salonId, requestedId, q);
-  }
-  if (identity.recordId < 0) {
-    await lock(identity.recordId);
-    identity = await store.consumableRecordIdentity(salonId, requestedId, q);
-  }
   const recordId = identity.recordId;
   const ctx = await store.consumablesContext(salonId, requestedId, q, identity);
   if (!ctx) fail('Запись не найдена.', 404, 'not_found');
@@ -329,7 +375,8 @@ async function applyInTransaction(salonId, userId, requestedId, targets, mode, q
       if (mode !== 'attendance' && mirrorOwns(mirrored, service.id, delta.goodRowId)) {
         await store.acceptConsumableCompensation(q, salonId, identity.recordIds, service.id, delta.goodRowId);
       }
-      for (const line of postingLines(delta, state, service, ctx, mirrored, removed.has(service.id))) {
+      for (const line of postingLines(delta, state, service, ctx, mirrored, removed.has(service.id),
+        mode === 'attendance' && target.restoredNorms?.has(delta.goodRowId))) {
         if (!byStorage.has(line.storageId)) byStorage.set(line.storageId, []);
         byStorage.get(line.storageId).push(line);
       }
@@ -359,8 +406,7 @@ async function applyInTransaction(salonId, userId, requestedId, targets, mode, q
   for (const service of changed) {
     const revision = movementRevision(movements.filter((m) => Number(m.service_yc_id) === service.id));
     if (removed.has(service.id)) {
-      await q('DELETE FROM stock_consumable_service_state WHERE salon_id=$1 AND record_id=ANY($2::bigint[]) AND service_yc_id=$3',
-        [salonId, identity.recordIds, service.id]);
+      await store.clearConsumableStates(q, salonId, identity.recordIds, [service.id]);
     } else {
       await store.saveConsumableState(q, salonId, recordId, service.id, service.amount, revision);
     }
@@ -379,4 +425,47 @@ function updateBatch(salonId, userId, recordId, body, checkAccess) {
 function applyAttendance(salonId, userId, recordId, q) {
   return applyInTransaction(salonId, userId, recordId, null, 'attendance', q);
 }
-module.exports = { applyAttendance, expectedFor, actualRows, compare, forRecord, update, updateBatch };
+
+async function reverseAttendance(salonId, userId, requestedId, q) {
+  const identity = await lockRecord(salonId, requestedId, q);
+  if (!identity) return { unchanged: true };
+  const { recordId, recordIds } = identity;
+  const movements = await store.recordConsumableMovements(salonId, recordIds, q);
+  const balances = [...automaticBalances(movements).values()].flatMap(storages => [...storages.values()]);
+  const outstanding = balances.filter(line => line.qtyBase !== 0);
+  if (!outstanding.length) return { unchanged: true };
+  const mirrored = await store.consumableMirrorKeys(q, salonId, recordIds);
+  // A manual credit could have returned any prior debit of this material. A
+  // mirror compensation can also reallocate a credit between warehouses.
+  const uncertain = new Set(movements.filter(m => m.origin === 'loyalpro' && !isAutomatic(m) &&
+    (m.consumable_compensation || Number(m.qty_base) > 0)).map(m => materialKey(Number(m.service_yc_id), m.good_row_id)));
+  const byStorage = new Map();
+  for (const line of outstanding) {
+    if (!line.serviceId || line.qtyBase < 0 || uncertain.has(materialKey(line.serviceId, line.goodRowId)) ||
+        uncertain.has(materialKey(0, line.goodRowId)) ||
+        mirrorOwns(mirrored, line.serviceId, line.goodRowId)) {
+      fail('Не удалось определить остаток автоматического списания. Сверьте расходники визита.', 409, 'ambiguous_consumables');
+    }
+    if (!byStorage.has(line.storageId)) byStorage.set(line.storageId, []);
+    byStorage.get(line.storageId).push(line);
+  }
+  const documentIds = [];
+  const now = new Date();
+  for (const [storageId, lines] of byStorage) {
+    const doc = await store.insertDocument(q, salonId, {
+      kind: 'consumable', status: 'posted', storageId, recordId, docDate: now, createdBy: userId,
+      masterStaffYcId: lines[0].staffId, comment: 'Возврат расходников при отмене прихода',
+    });
+    documentIds.push(doc.id);
+    for (const line of lines) {
+      await store.insertMovement(q, salonId, {
+        documentId: doc.id, goodRowId: line.goodRowId, storageId, qty: line.qtyBase, unitType: 2,
+        qtyBase: line.qtyBase, costPerUnit: round4(line.priceAmount / line.qtyBase), cost: line.cost,
+        recordId, serviceYcId: line.serviceId, consumableAuto: true, masterStaffYcId: line.staffId, source: 'loyalpro', occurredAt: now,
+      });
+    }
+  }
+  await store.clearConsumableStates(q, salonId, recordIds, [...new Set(outstanding.map(line => line.serviceId))]);
+  return { documentIds };
+}
+module.exports = { applyAttendance, reverseAttendance, expectedFor, actualRows, compare, forRecord, update, updateBatch };

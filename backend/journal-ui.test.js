@@ -459,6 +459,17 @@ function createOptions(extra={}) {
    {method:'account',id:5,title:'Synthetic cash',cash:true,available:true,limit:100,requiresArrivalConfirmation:false,unavailableReason:null,balance:null},
    {method:'loyalty_card',id:10,title:'Бонусы',cash:false,available:true,limit:30,requiresArrivalConfirmation:false,unavailableReason:null,balance:200}],...extra};
 }
+test.each(['quick','detailed'])('disabled cash stays unavailable when a payment is removed (%s)', tab => {
+ const h=harness();
+ const reason='Оплата в кассу временно отключена.';
+ const cash={...createOptions().methods[1],available:false,configurationDisabled:true,unavailableReason:reason,limit:0};
+ const data=h.context.jrPaymentView({due:0,methods:[cash]}, {dropPayments:[{method:'account',amount:21000}]});
+ expect(data.due).toBe(21000);
+ expect(data.methods[0].available).toBe(false);
+ const html=h.context.jrPayMethods({data,tab});
+ expect(html).toContain(reason);
+ expect(html).toMatch(tab==='quick' ? /data-method-index="0" disabled/ : /id="jrPayAmount0"[^>]* disabled/);
+});
 const passOption = {passId:7,number:'TEST-7',title:'<Synthetic pass>',serviceId:44,serviceTitle:'Synthetic service',quantity:2,amount:60,remaining:4,version:'a'.repeat(64)};
 const passChoice = {passId:7,serviceId:44,version:passOption.version};
 function passPaymentOptions(applied = false) {

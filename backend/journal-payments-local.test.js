@@ -1,6 +1,8 @@
 'use strict';
+jest.mock('./config', () => ({ JOURNAL_ACCOUNT_PAYMENTS_ENABLED: true }));
 jest.mock('./db', () => ({ db: { oneOrNone: jest.fn(), any: jest.fn(), query: jest.fn() }, pool: {} }));
 jest.mock('./services/journal/reference-cache', () => ({ getReference: jest.fn(), getBonusPercent: jest.fn(), learnBonusPercent: jest.fn() }));
+const config = require('./config');
 const { db } = require('./db');
 const reference = require('./services/journal/reference-cache');
 const { localOptions, localPaymentOptions } = require('./services/journal/payments-local');
@@ -13,6 +15,7 @@ const ACCOUNTS = [
 const rec = (over = {}) => ({ services: [{ title: 'Чистка', amount: 1, cost: 20000 }, { title: 'Маска', amount: 2, cost: 10000 }], attendance: 1, client: { name: 'Анна' }, ...over });
 const base = (over = {}) => ({ recordId: 5, record: rec(), ledger: [], queued: [], accounts: ACCOUNTS, card: null, bonusPercent: null, ...over });
 const method = (r, kind) => r.methods.find(v => v.method === kind);
+beforeEach(() => { config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = true; });
 
 describe('localOptions', () => {
   test('bill and due', () => {
@@ -51,6 +54,18 @@ describe('localOptions', () => {
     expect(r.methods.map(v => v.id)).toEqual([10, 11]);
     expect(r.methods[0]).toEqual({ method: 'account', id: 10, title: 'Основная', cash: true, available: true, limit: 30000, requiresArrivalConfirmation: false, unavailableReason: null, balance: null });
     expect(r.methods[1].cash).toBe(false);
+  });
+  test.each([0, 30000])('globally disabled accounts carry their reason when the paid amount is %s', paid_amount => {
+    config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = false;
+    const accounts = [{ ...ACCOUNTS[0], financeDisabled: true }, ...ACCOUNTS.slice(1)];
+    const options = localOptions(base({ accounts, record: rec({ paid_amount }), card: { id: 77, balance: 5000 } }));
+    expect(options.methods[0]).toMatchObject({
+      available: false, configurationDisabled: true, unavailableReason: 'Способ оплаты отключён',
+    });
+    expect(options.methods[1]).toMatchObject({
+      available: false, configurationDisabled: true, unavailableReason: 'Оплата в кассу временно отключена.',
+    });
+    if (paid_amount === 0) expect(method(options, 'loyalty_card').available).toBe(true);
   });
   test('requiresArrivalConfirmation only when attendance 0', () => {
     expect(method(localOptions(base({ record: rec({ attendance: 0 }) })), 'account').requiresArrivalConfirmation).toBe(true);
@@ -160,6 +175,15 @@ describe('localPaymentOptions', () => {
   test('positive id missing in mirror → 404', async () => {
     db.oneOrNone.mockResolvedValue(null);
     await expect(localPaymentOptions(3, 5)).rejects.toMatchObject({ status: 404 });
+  });
+  test('the existing visit form shows that account payments are disabled', async () => {
+    config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED = false;
+    db.oneOrNone.mockImplementation(async sql => /FROM records/.test(sql) ? { raw_payload: rec() } : null);
+    db.any.mockResolvedValue([]);
+    const options = await localPaymentOptions(3, 5);
+    expect(method(options, 'account')).toMatchObject({
+      available: false, configurationDisabled: true, unavailableReason: 'Оплата в кассу временно отключена.',
+    });
   });
   test('positive id: mirror + ledger + open outbox steps + card', async () => {
     db.oneOrNone.mockImplementation(async sql => {

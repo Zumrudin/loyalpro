@@ -547,6 +547,8 @@ async function consumableRecordIdentity(salonId, recordId, q = db.query) {
   return { recordId: canonical, localId, ycRecordId,
     recordIds: localId && ycRecordId ? [canonical, ycRecordId] : [canonical] };
 }
+const lockConsumableRecordKey = (q, salonId, recordId) =>
+  q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`stock-consumables:${salonId}:${recordId}`]);
 
 async function stockCreateServices(salonId, parent, q) {
   const localIds = parent.internal_service_ids || [];
@@ -668,7 +670,8 @@ async function consumablesContext(salonId, recordId, q = db.query, resolved = nu
     defaultStorage: storage[0] ? { id: Number(storage[0].id), title: storage[0].title } : null };
 }
 async function recordConsumableMovements(salonId, recordId, q = db.query) {
-  return (await q(`SELECT m.id, m.good_row_id, m.service_yc_id, m.storage_id, m.qty_base, m.cost, m.consumable_auto, d.origin, s.title AS storage_title
+  return (await q(`SELECT m.id, m.good_row_id, m.service_yc_id, m.storage_id, m.qty_base, m.cost, m.cost_per_unit,
+      m.consumable_auto, m.consumable_compensation, m.master_staff_yc_id, d.origin, s.title AS storage_title
     FROM stock_movements m JOIN stock_documents d ON d.id=m.document_id AND d.salon_id=m.salon_id
     JOIN yclients_goods_catalog g ON g.id=m.good_row_id AND g.salon_id=m.salon_id
     JOIN stock_storages s ON s.id=m.storage_id AND s.salon_id=m.salon_id
@@ -691,9 +694,13 @@ async function saveConsumableState(q, salonId, recordId, serviceId, count, revis
     applied_count=EXCLUDED.applied_count, movement_revision=EXCLUDED.movement_revision`,
   [salonId,recordId,serviceId,count,revision]);
 }
+async function clearConsumableStates(q, salonId, recordIds, serviceIds) {
+  await q(`DELETE FROM stock_consumable_service_state WHERE salon_id=$1 AND record_id=ANY($2::bigint[])
+    AND service_yc_id=ANY($3::bigint[])`, [salonId, recordIds, serviceIds]);
+}
 const stockPriceReceipts = (salonId, good) => listReceipts(salonId, good.id);
-Object.assign(module.exports, { consumableRecordIdentity, consumablesContext, recordConsumableMovements, stockPriceReceipts,
-  latestConsumableReceipts, saveConsumableState });
+Object.assign(module.exports, { consumableRecordIdentity, lockConsumableRecordKey, consumablesContext, recordConsumableMovements,
+  stockPriceReceipts, latestConsumableReceipts, saveConsumableState, clearConsumableStates });
 
 async function consumableMirrorKeys(q, salonId, recordIds) {
   return (await q(`SELECT NULLIF(service_yc_id,0) AS service_yc_id, good_row_id FROM stock_consumable_mirror_keys
@@ -703,11 +710,10 @@ async function consumableMirrorKeys(q, salonId, recordIds) {
       WHERE m.salon_id=$1 AND m.record_id=ANY($2::bigint[]) AND d.origin='yclients' AND d.kind='consumable'`, [salonId, recordIds])).rows;
 }
 async function lockConsumableMirror(q, salonId, recordId) {
-  const lock = id => q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`stock-consumables:${salonId}:${id}`]);
-  await lock(recordId);
+  await lockConsumableRecordKey(q, salonId, recordId);
   const { rows } = await q(`SELECT -id AS id FROM journal_outbox WHERE salon_id=$1 AND yclients_record_id=$2
     AND overlay->>'kind'='create' ORDER BY id`, [salonId,recordId]);
-  for (const alias of rows) await lock(alias.id);
+  for (const alias of rows) await lockConsumableRecordKey(q, salonId, alias.id);
   return [recordId,...rows.map(r=>r.id)];
 }
 async function acceptConsumableCompensation(q, salonId, recordIds, serviceId, goodRowId) {

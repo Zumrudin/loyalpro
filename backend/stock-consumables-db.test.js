@@ -106,6 +106,74 @@ isolated('visit consumables on PostgreSQL', () => {
 
   const arrive = recordId => require('./services/stock/documents').transaction(1,
     q => consumables.applyAttendance(1, 7, recordId, q));
+  const reverse = recordId => require('./services/stock/documents').transaction(1,
+    q => consumables.reverseAttendance(1, 7, recordId, q));
+
+  test('returns the original quantities and costs on both warehouses after local creation is cancelled', async () => {
+    await mockPool.query(`INSERT INTO journal_outbox(id,salon_id,overlay,status) VALUES
+      (390,1,'{"kind":"create","localVisit":true,"date":"2026-11-14","time":"10:00","staffId":30,
+        "services":[{"id":20,"amount":2}]}','queued')`);
+    await arrive(-390);
+    await mockPool.query(`UPDATE stock_settings SET default_service_storage_id=102 WHERE salon_id=1;
+      INSERT INTO journal_outbox(id,salon_id,create_outbox_id,status,overlay)
+        VALUES(391,1,390,'queued','{"localVisit":true,"kind":"patch","patch":{"services":[{"id":20,"amount":2.1667}]}}')`);
+    await arrive(-390);
+    expect(await balance(11,101)).toBe(16);
+    expect(await balance(11,102)).toBe(19.6666);
+    await mockPool.query(`UPDATE journal_outbox SET status='cancelled' WHERE salon_id=1 AND id IN (390,391);
+      UPDATE tech_cards SET items='[{"good_id":101,"amount":9}]' WHERE salon_id=1 AND id=1;
+      INSERT INTO goods_price_overrides VALUES(1,101,17)`);
+    try {
+      const attempts = await Promise.all([reverse(-390), reverse(-390)]);
+      expect(attempts).toEqual(expect.arrayContaining([{ unchanged:true }, { documentIds:[expect.any(String),expect.any(String)] }]));
+      expect(await balance(11,101)).toBe(20);
+      expect(await balance(11,102)).toBe(20);
+      expect((await mockPool.query(`SELECT qty_base, cost FROM stock_movements
+        WHERE salon_id=1 AND record_id=-390 ORDER BY id`)).rows).toEqual([
+        { qty_base:'-4.0000', cost:'8.00' },
+        { qty_base:'-0.3334', cost:'0.67' },
+        { qty_base:'4.0000', cost:'-8.00' },
+        { qty_base:'0.3334', cost:'-0.67' },
+      ]);
+      expect(await consumables.forRecord(1,-390)).toMatchObject({
+        editable:false,
+        services:[{ applied:false, rows:[{ actual:0 }] }],
+      });
+    } finally {
+      await mockPool.query(`UPDATE tech_cards SET items='[{"good_id":101,"amount":2}]' WHERE salon_id=1 AND id=1;
+        DELETE FROM goods_price_overrides WHERE salon_id=1 AND good_id=101`);
+    }
+  });
+
+  test('leaves explicit extra consumption in place and applies the norm once on the next arrival', async () => {
+    expect(await reverse(81)).toEqual({ unchanged:true });
+    expect(await reverse(80)).toEqual({ unchanged:true });
+    await arrive(80);
+    const [service] = (await visit()).services;
+    await update([{ ...target(service), lines:[{goodRowId:11,qtyBase:12}] }]);
+    await reverse(80);
+    expect(await reverse(80)).toEqual({ unchanged:true });
+    expect(await balance(11,101)).toBe(18);
+    expect(await balance(12,101)).toBe(20);
+    await arrive(80);
+    await arrive(80);
+    expect(await balance(11,101)).toBe(8);
+    expect(await balance(12,101)).toBe(19);
+    await reverse(80);
+    expect(await balance(11,101)).toBe(18);
+    expect(await balance(12,101)).toBe(20);
+  });
+
+  test('blocks ambiguous manual credits and leaves all visit movements intact', async () => {
+    await arrive(80);
+    const [service] = (await visit()).services;
+    await update([{ ...target(service), lines:[{goodRowId:11,qtyBase:8}] }]);
+    const before = await movements();
+    await expect(reverse(80)).rejects.toMatchObject({ status:409, code:'ambiguous_consumables' });
+    expect(await movements()).toEqual(before);
+    expect(await balance(11,101)).toBe(12);
+    expect(await balance(12,101)).toBe(19);
+  });
 
   test('local arrival takes the linked norm, manual corrections survive a replay, removal returns stock', async () => {
     await mockPool.query(`

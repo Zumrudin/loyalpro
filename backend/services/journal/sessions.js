@@ -384,8 +384,12 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false, 
   for (const p of orderedPayments(session)) {
     const options = paymentsLocal.localOptions(state());
     const method = options.methods.find(v => v.method === p.method && v.id === p.methodId);
-    if (!method || method.configurationDisabled) m.fail('Способ оплаты недоступен для этого визита.', 409);
-    if (p.method === 'account' && config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED !== true) {
+    const accountPaymentsDisabled = p.method === 'account' && config.JOURNAL_ACCOUNT_PAYMENTS_ENABLED !== true;
+    const configurationDisabled = accountPaymentsDisabled
+      ? ctx.accounts?.some(a => Number(a?.id) === p.methodId && a.financeDisabled)
+      : method?.configurationDisabled;
+    if (!method || configurationDisabled) m.fail('Способ оплаты недоступен для этого визита.', 409);
+    if (accountPaymentsDisabled) {
       m.fail('Оплата в кассу временно отключена.', 409, 'payment_disabled');
     }
     if (kop(p.amount) > kop(method.limit)) m.fail(`Сумма больше доступной: ${method.title}`, 409);
@@ -432,6 +436,7 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false, 
     }
   }
   const postConsumables = attendance === 1 && (session.payments.length > 0 || session.certificates?.length > 0 || session.edit?.attendance === 1 || compositionChanged);
+  const reverseConsumables = session.status === 'delete' || (Number(beforeRecord?.attendance) === 1 && attendance === 0);
   const options = paymentsLocal.localOptions(state());
   if (undone) options.savedAbonements = undone.saved;
   if (redemption) {
@@ -442,7 +447,7 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false, 
     options.certificateAccess = certificateVisit.accessOf(appointmentAccess, session.recordId);
     if (options.certificateAccess.undo) options.savedCertificates = (ctx.certificateUses || []).filter(item => item.eventId);
   }
-  return { steps, overlay, beforeRecord, postConsumables, options, redemption, undone, certificatePlan, drops: session.dropPayments || [],
+  return { steps, overlay, beforeRecord, postConsumables, reverseConsumables, options, redemption, undone, certificatePlan, drops: session.dropPayments || [],
     audit: audit.build({ session, overlay, beforeRecord, droppedPayments, accounts: ctx.accounts, steps }) };
 }
 
@@ -512,21 +517,28 @@ async function deleteUnsent(salonId, uid, session, hash, parent, actor, scope) {
   const overlay = { kind: 'patch', patch: { deleted: true } };
   const beforeRecord = audit.recordAfter(null, parent.overlay, { create: {} });
   const stored = audit.attach(overlay, audit.build({ session, overlay, beforeRecord }), actor);
-  const row = await withTransaction(async client => {
+  const recordId = -Number(parent.id);
+  const saved = await withTransaction(async client => {
     await lockSalon(client, salonId);
+    const q = client.query.bind(client);
+    if ((await q(OUTBOX_BY_SESSION, [salonId, session.sessionId])).rows.length) return null;
     const opts = await paymentsLocal.localPaymentOptions(salonId, session.recordId, false, false, scope);
     if (opts.items?.some(item=>item.abonementTitle)) m.fail('У визита есть списание по абонементу.',409);
     if (opts.summary.paidConfirmed > 0) m.fail('Сначала удалите оплаты визита.', 409);
     const notificationBefore = (await paymentsLocal.loadContext(salonId, session.recordId)).record;
-    const result = await client.query(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
+    const result = await q(LOCAL_DELETE_SQL, [salonId, Number(parent.id), session.sessionId, uid,
       hash, JSON.stringify([]), JSON.stringify(stored)]);
-    const saved = result.rows[0];
-    if (saved) await require('../notifications/local-events').enqueue(salonId, saved, {
+    const row = result.rows[0];
+    if (!row) return null;
+    await require('../notifications/local-events').enqueue(salonId, row, {
       createOutboxId: parent.id, overlay, beforeRecord: notificationBefore,
-    }, client.query.bind(client));
-    return saved;
+    }, q);
+    const { documentIds } = await consumables.reverseAttendance(salonId, uid, recordId, q);
+    return { row, stockChanged: documentIds?.length > 0 };
   });
-  if (!row) return null;
+  if (!saved) return null;
+  const { row, stockChanged } = saved;
+  if (stockChanged) stockStore.invalidateBalances(salonId);
   // Queued bonus/cash operations of the cancelled packages leave the ledger.
   await finOps.safely('journal-delete-unsent', () => finOps.syncCancelledOutbox(salonId));
   await reconcilePaperOutbox(salonId, parent.id);
@@ -692,7 +704,8 @@ async function enqueue(salonId, userId, session, appointmentAccess, guard) {
         await client.query('SELECT yclients_record_id FROM records WHERE salon_id=$1 AND yclients_record_id=$2 FOR UPDATE',
           [salonId, recordId]);
       }
-      const { steps, overlay, beforeRecord, drops, postConsumables, redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+      const { steps, overlay, beforeRecord, drops, postConsumables, reverseConsumables,
+        redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
       const q = client.query.bind(client);
       if (guard) await guard(q, beforeRecord);
       if (session.create) {
@@ -725,19 +738,27 @@ async function enqueue(salonId, userId, session, appointmentAccess, guard) {
           yclients_record_id: recordId, create_outbox_id: parent?.id, overlay: storedOverlay
         }, steps, { q });
       }
-      if (postConsumables) {
-        await consumables.applyAttendance(salonId, owner, recordId ?? session.recordId ?? -Number(row.id), q);
+      let stockChanged = false;
+      if (postConsumables || reverseConsumables) {
+        const stockRecordId = recordId ?? session.recordId ?? -Number(row.id);
+        if (postConsumables) {
+          await consumables.applyAttendance(salonId, owner, stockRecordId, q);
+          stockChanged = true;
+        } else {
+          const { documentIds } = await consumables.reverseAttendance(salonId, owner, stockRecordId, q);
+          stockChanged = documentIds?.length > 0;
+        }
       }
-      return {row, storedOverlay, drops, onlyDrops, postConsumables};
+      return {row, storedOverlay, drops, onlyDrops, stockChanged};
     });
-    const {row, storedOverlay, drops, onlyDrops, postConsumables} = saved;
+    const {row, storedOverlay, drops, onlyDrops, stockChanged} = saved;
     if (!row) {
       const raced = await db.oneOrNone(OUTBOX_BY_SESSION, [salonId, session.sessionId]);
       if (!raced) m.fail('Не удалось сохранить изменения. Повторите.', 409);
       return replayWithPaper(salonId, userId, raced, session, hash);
     }
+    if (stockChanged) stockStore.invalidateBalances(salonId);
     if (session.create) await closeFollowup(salonId, session.create.clientPhone);
-    if (postConsumables) stockStore.invalidateBalances(salonId);
     if (drops.length) await finOps.safely('journal-drop-payment', async () => {
       for (const d of drops) await finOps.markStep(salonId, d.opId, 'cancelled');
       await finOps.syncCancelledOutbox(salonId);
