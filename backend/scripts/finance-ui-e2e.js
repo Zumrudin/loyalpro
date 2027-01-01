@@ -63,6 +63,12 @@ async function main() {
       ] });
       if (url.pathname === '/api/finance/cashboxes/1/activity') return send({ recent:[],days:[],articles:[] });
       if (url.pathname === '/api/finance/transfers') return send({ id:1 });
+      if (['/api/finance/operations/71','/api/finance/operations/72'].includes(url.pathname)) {
+        const id = Number(url.pathname.split('/').pop());
+        return send({ id, documentNumber:'OP-'+id, occurredAt:'2021-11-03T08:23:00Z',
+          articleId:'materials',accountId:1,recipientType:'counterparty',recipientId:1,recipientName:'Тестовый получатель',
+          amount:-45.20,method:'cash',status:'confirmed',origin:'yclients',revision:2,editable:id===71,cancellable:id===71 });
+      }
       if (url.pathname === '/api/finance/operations/1') return send({
         id:1,documentNumber:'LP-1',date:'2026-11-27',occurredAt:'2026-11-27T08:00:00Z',
         articleId:'materials',accountId:1,recipientType:'counterparty',recipientId:1,recipientName:'Тестовый получатель',
@@ -290,6 +296,21 @@ async function main() {
     rejectList = true; await page.click('#finApply');
     await page.waitForFunction(() => document.querySelector('#finBody').textContent.includes('Синтетическая ошибка загрузки'));
     rejectList = false; await page.click('#finApply'); await page.waitForSelector('#finBody .fin-row');
+    await page.evaluate(() => finOperationOpen(72));
+    await page.waitForSelector('dialog[open] dl');
+    assert.equal(await page.$('dialog[open] [data-op="edit"]'), null);
+    await page.evaluate(() => document.querySelector('dialog[open]').close());
+    await page.evaluate(() => finOperationOpen(71));
+    await page.click('dialog[open] [data-op="edit"]');
+    await page.waitForFunction(() => document.getElementById('finPaymentAmount')?.value === '45.20');
+    assert.equal(await page.$eval('#finPaymentDate', el => el.value), '2021-11-03');
+    await page.$eval('#finPaymentAmount', el => { el.value = '46.15'; });
+    await page.click('#finPaymentSave');
+    await page.waitForFunction(() => !document.querySelector('#finPaymentView'));
+    const correction = writes.find(w => w.path === '/api/finance/operations/71');
+    assert.equal(correction.body.revision,2);
+    assert.equal(correction.body.amount,'46.15');
+    await page.waitForNetworkIdle({idleTime:150});
     await page.click('[data-fin-op="1"]');
     await page.waitForSelector('dialog [data-op="edit"]');
     await page.click('dialog [data-op="edit"]');

@@ -105,6 +105,16 @@ async function resolveArticle(salonId, articleId, q, includeArchived = false) {
     WHERE salon_id=$1 AND code=$2 AND ($3 OR is_active) FOR SHARE`, [salonId, articleId, includeArchived]);
   return rows[0] || null;
 }
+async function insertDocument(q, salonId, userId, input, account, article, recipient, signedAmount, requestHash) {
+  const def = RECIPIENTS[input.recipientType];
+  requestHash ||= createHash('sha256').update(JSON.stringify(input)).digest('hex');
+  return (await q(`INSERT INTO finance_manual_documents
+      (salon_id,idempotency_key,request_hash,article_code,account_id,account_title,method,recipient_type,
+       ${def.column},recipient_name,occurred_at,amount,comment,user_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+    [salonId,input.idempotencyKey,requestHash,article.id,account.id,account.title,account.method,input.recipientType,
+      recipient.id,recipient.name || 'Без имени',input.occurredAt,signedAmount,input.comment,userId])).rows[0];
+}
 async function create(salonId, userId, body, access) {
   positiveId(salonId); positiveId(userId);
   const input = normalize(body);
@@ -132,14 +142,9 @@ async function create(salonId, userId, body, access) {
     const article = await resolveArticle(salonId, input.articleId, q);
     if (!article) fail('Статья платежа недоступна в этом салоне.');
     const signedAmount = article.direction === 'expense' ? `-${input.amount}` : input.amount;
-    const d = (await q(`INSERT INTO finance_manual_documents
-      (salon_id,idempotency_key,request_hash,article_code,account_id,account_title,method,recipient_type,
-       ${def.column},recipient_name,occurred_at,amount,comment,user_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-    [salonId,input.idempotencyKey,requestHash,article.id,account.id,account.title,account.method,input.recipientType,
-      recipient.id,recipient.name || 'Без имени',input.occurredAt,signedAmount,input.comment,userId])).rows[0];
+    const d = await insertDocument(q, salonId, userId, input, account, article, recipient, signedAmount, requestHash);
     const op = await require('./finance-ops').recordManualPayment(q, d, article.title);
     return result(d, op.id, false);
   });
 }
-module.exports = { ARTICLES, isCustomArticleId, resolveArticle, FinanceInputError, positiveId, accountId, amountDecimal, operationTime, paymentKey, paymentComment, RECIPIENTS, normalize, accounts, recipients, createCounterparty, create };
+module.exports = { insertDocument, ARTICLES, isCustomArticleId, resolveArticle, FinanceInputError, positiveId, accountId, amountDecimal, operationTime, paymentKey, paymentComment, RECIPIENTS, normalize, accounts, recipients, createCounterparty, create };

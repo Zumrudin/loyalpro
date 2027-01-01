@@ -3904,6 +3904,7 @@ CREATE TABLE IF NOT EXISTS finance_external_operations (
  payload JSONB NOT NULL DEFAULT '{}',
  UNIQUE(salon_id,yclients_operation_id), UNIQUE(salon_id,id)
 );
+ALTER TABLE finance_external_operations ADD COLUMN IF NOT EXISTS localized_at TIMESTAMPTZ;
 ALTER TABLE finance_operations ADD COLUMN IF NOT EXISTS external_operation_id BIGINT;
 CREATE UNIQUE INDEX IF NOT EXISTS finance_ops_external_uq ON finance_operations(salon_id,external_operation_id) WHERE external_operation_id IS NOT NULL;
 DO $$ BEGIN

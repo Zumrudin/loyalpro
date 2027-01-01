@@ -698,6 +698,32 @@ async function recordCashboxTransfer(q, transfer) {
 }
 module.exports.recordCashboxTransfer = recordCashboxTransfer;
 
+// Keep the original snapshot immutable. The revenue projection follows the local
+// posting, without replaying the sale, stock, loyalty or payment integrations.
+async function updateHistoryPayment(q, op, original, doc, title) {
+  const revenue = require('./revenue');
+  const client = doc?.client_id ? (await q('SELECT yclients_client_id FROM clients WHERE salon_id=$1 AND id=$2',
+    [op.salon_id,doc.client_id])).rows[0] : null;
+  const data = doc ? { ...original, amount:Number(doc.amount), date:doc.occurred_at, comment:doc.comment,
+    client:client?.yclients_client_id ? { id:client.yclients_client_id } : null,
+    account:{ id:doc.account_id, title:doc.account_title, is_cash:doc.method === 'other' ? null : doc.method === 'cash' },
+    expense:title === original.expense?.title ? original.expense : { title } } : original;
+  const rev = await revenue.reconcileExternalRevenue(q, op.salon_id, data, {
+    source:'reconcile', clientId:doc?.client_id, occurredAt:doc?.occurred_at, cancelled:!doc });
+  if (!doc) {
+    await q('UPDATE finance_operations SET revenue_operation_id=NULL WHERE salon_id=$1 AND id=$2', [op.salon_id,op.id]);
+    return;
+  }
+  const kind = data.amount < 0 ? 'other_expense' : revenueKind(revenue.classifyExpense(title));
+  await q(`UPDATE finance_operations SET revenue_operation_id=$3, yclients_client_id=$4, kind=$5,
+    manual_document_id=$6, occurred_at=$7, op_date=($7::timestamptz AT TIME ZONE 'Europe/Moscow')::date,
+    method=$8, amount=$9, account_id=$10, account_title=$11, client_id=$12, title=$13, comment=$14,
+    revision=revision+1, updated_at=NOW() WHERE salon_id=$1 AND id=$2`,
+  [op.salon_id,op.id,rev?.excluded ? null : rev?.id,client?.yclients_client_id,kind,doc.id,
+    doc.occurred_at,doc.method,doc.amount,doc.account_id,doc.account_title,doc.client_id,title,doc.comment]);
+}
+module.exports.updateHistoryPayment = updateHistoryPayment;
+
 async function updateManualPayment(q, id, doc, articleTitle) {
   const kind = Number(doc.amount) < 0 ? 'manual_expense' : 'manual_income';
   const result = await q(`UPDATE finance_operations SET occurred_at=$3,op_date=($3::timestamptz AT TIME ZONE 'Europe/Moscow')::date,

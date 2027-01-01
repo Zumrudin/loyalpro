@@ -36,7 +36,7 @@ isolated('finance read SQL on isolated PostgreSQL', () => {
       CREATE TABLE users(id int PRIMARY KEY,salon_id int,name text);
       CREATE TABLE finance_manual_documents(id bigint PRIMARY KEY,salon_id int,article_code text,
         recipient_type text,counterparty_id bigint,client_id int,staff_member_id int,recipient_name text);
-      CREATE TABLE finance_external_operations(id bigint PRIMARY KEY,salon_id int,yclients_operation_id bigint,payload jsonb);
+      CREATE TABLE finance_external_operations(id bigint PRIMARY KEY,salon_id int,yclients_operation_id bigint,payload jsonb,localized_at timestamptz);
       CREATE TABLE revenue_operations(id bigint PRIMARY KEY,salon_id int,expense_title text,sold_by_yc_staff_id bigint,raw_payload jsonb);
       CREATE TABLE stock_documents(id bigint PRIMARY KEY,salon_id int,master_staff_yc_id bigint,kind text);
       CREATE TABLE records(id bigint PRIMARY KEY,salon_id int,yclients_record_id bigint,visit_datetime timestamptz,

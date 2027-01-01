@@ -175,3 +175,10 @@ test('cancelled history failure is explicit after active ingestion, never inferr
   await expect(run({ apply: true,cancelledSnapshot: snapshot([op(2)]) })).rejects.toMatchObject({ code: 'cancelled_ingest_incomplete' });
   expect(external.cancel).not.toHaveBeenCalled();
 });
+
+test('history refuses an incomplete range before writing', async () => {
+  db.any.mockResolvedValue([{yclients_operation_id:55}]);
+  await expect(run({apply:true,localize:true,cancelledSnapshot:snapshot([])})).rejects.toMatchObject({code:'history_discrepancy'});
+  expect(external.ingestTransaction).not.toHaveBeenCalled();
+  expect(goods.hydrate).not.toHaveBeenCalled();
+});

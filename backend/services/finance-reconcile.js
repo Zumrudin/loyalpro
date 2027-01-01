@@ -67,7 +67,7 @@ const progress = async (callback, r) => {
     missing: r.missingCount, unverifiedMissing: r.unverifiedMissingCount, ingested: r.ingested, cancelled: r.cancelled, stale: r.stale,
     skipped: r.skipped.non_money_account + r.skipped.zero_amount });
 };
-async function reconcileSalon(salon, { from, to, apply = false, snapshot = null, cancelledSnapshot, onProgress, goodsSnapshot, catalogSnapshot } = {}) {
+async function reconcileSalon(salon, { from, to, apply = false, localize = false, snapshot = null, cancelledSnapshot, onProgress, goodsSnapshot, catalogSnapshot } = {}) {
   validatePeriod(from, to);
   if (!validId(salon?.id)) fail('invalid_salon', 'Некорректный салон финансовой сверки.');
   if (typeof apply !== 'boolean' || onProgress != null && typeof onProgress !== 'function') fail('invalid_options', 'Некорректные параметры финансовой сверки.');
@@ -86,7 +86,9 @@ async function reconcileSalon(salon, { from, to, apply = false, snapshot = null,
   const cancelledSelected = cancelledSnap ? [...cancelledSnap.transactions,
     ...cancelledSnap.outsideTransactions.filter(row => existingIds.has(row.id))] : [];
   const missing = [...existingIds].filter(id => !sourceIds.has(id));
-  const result = { from, to, observedAt: snap.observedAt, complete: true, apply,
+  if (localize && (!cancelledSnap || moved.length || cancelledSelected.length !== cancelledSnap.transactions.length || missing.length))
+    fail('history_discrepancy', 'Проверьте отсутствующие и перенесённые операции перед миграцией.');
+  const result = { ...(localize ? { localized: 0, linked: 0 } : {}), from, to, observedAt: snap.observedAt, complete: true, apply,
     sourceCount: snap.transactions.length, allSourceCount: snap.allTransactions.length, outsideCount: snap.outsideTransactions.length,
     selectedCount: selected.length, movedCount: moved.length, existingCount: existingIds.size, missingCount: missing.length, unverifiedMissingCount: missing.length,
     sourceCancelledCount: cancelledSnap?.transactions.length || 0, selectedCancelledCount: cancelledSelected.length,
@@ -118,8 +120,9 @@ async function reconcileSalon(salon, { from, to, apply = false, snapshot = null,
   if (!apply) { await progress(onProgress, result); return result; }
   for (const row of actionable) {
     let outcome;
-    try { outcome = await external.ingestTransaction(salon, row, { source: 'reconcile', observedAt: snap.observedAt }); }
+    try { outcome = await external.ingestTransaction(salon, row, { source: 'reconcile', observedAt: snap.observedAt, ...(localize ? { localize: true } : {}) }); }
     catch (e) { fail('ingest_failed', 'Не удалось применить финансовый снимок.', result); }
+    if (localize && outcome?.localized != null) result[outcome.localized ? 'localized' : 'linked']++;
     if (outcome?.action === 'inserted' || outcome?.action === 'updated') {
       result.ingested++; result[outcome.action]++;
     } else if (outcome?.action === 'stale') result.stale++;
@@ -129,8 +132,9 @@ async function reconcileSalon(salon, { from, to, apply = false, snapshot = null,
   }
   for (const row of cancelledActionable) {
     let outcome;
-    try { outcome = await external.ingestCancelledTransaction(salon, row, { source: 'reconcile', observedAt: cancelledSnap.observedAt }); }
+    try { outcome = await external.ingestCancelledTransaction(salon, row, { source: 'reconcile', observedAt: cancelledSnap.observedAt, ...(localize ? { localize: true } : {}) }); }
     catch (_) { fail('cancelled_ingest_failed', 'Не удалось импортировать историю отменённых операций.', result); }
+    if (localize && outcome?.localized != null) result[outcome.localized ? 'localized' : 'linked']++;
     if (outcome?.action === 'cancelled') result.cancelled++;
     else if (outcome?.action === 'stale') result.stale++;
     else if (outcome?.action === 'skipped' && outcome.reason === 'non_money_account') result.skipped.non_money_account++;

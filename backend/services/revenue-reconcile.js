@@ -131,7 +131,9 @@ async function reconcileSalon(salon, fromDay, toDay, { apply = false, rateMs = 3
   // с вебхуком страхует ON CONFLICT в recordRevenueOperation.
   if (candidates.length) {
     const known = await db.any(
-      `SELECT yclients_operation_id FROM revenue_operations WHERE salon_id=$1 AND yclients_operation_id = ANY($2::bigint[])`,
+      `SELECT yclients_operation_id FROM revenue_operations WHERE salon_id=$1 AND yclients_operation_id = ANY($2::bigint[])
+       UNION SELECT yclients_operation_id FROM finance_external_operations
+       WHERE salon_id=$1 AND localized_at IS NOT NULL AND yclients_operation_id = ANY($2::bigint[])`,
       [salon.id, candidates.map(c => Number(c.t.id))]);
     const knownIds = new Set(known.map(k => String(k.yclients_operation_id)));
     const staleIds = new Set(stale.map(o => String(o.yclients_operation_id)));

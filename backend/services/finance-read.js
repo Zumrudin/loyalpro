@@ -104,7 +104,8 @@ function saleLinesSql(scope) {
       AND ((sale.external_id>0 AND t.document_id=sale.external_id) OR t.yclients_txn_id=sale.line_id)
   ORDER BY 1`;
 }
-const ARTICLE_SOURCE_SQL = `COALESCE(NULLIF(x.payload->'expense'->>'title',''),NULLIF(rev.expense_title,''))`;
+const ARTICLE_SOURCE_SQL = `CASE WHEN d.id IS NOT NULL THEN f.title
+  ELSE COALESCE(NULLIF(x.payload->'expense'->>'title',''),NULLIF(rev.expense_title,'')) END`;
 const SUPPLIER_NAME_SQL = `CASE WHEN f.amount<0 THEN COALESCE(NULLIF(x.payload->'supplier'->>'title',''),NULLIF(x.payload->'supplier'->>'name','')) END`;
 const STAFF_RECIPIENT_SQL = `f.client_id IS NULL AND x.payload->'client'->>'id' IS NULL AND x.payload->'master'->>'id' IS NOT NULL`;
 const PASS_ITEMS = `COALESCE((SELECT jsonb_agg(jsonb_build_object('type','abonement','id',a.type_id,

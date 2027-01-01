@@ -43,12 +43,21 @@ async function change(salonId, userId, id, action, b = {}, access) {
     const { rows: [op] } = await q('SELECT * FROM finance_operations WHERE salon_id=$1 AND id=$2 FOR UPDATE', [salonId,id]);
     if (!op) fail('Операция не найдена.', 404, 'not_found');
     cashboxes.assertScope(access,op.account_id,op.occurred_at);
-    if (op.origin !== 'staff' || (!op.manual_document_id && !op.transfer_id))
+    const history = op.external_operation_id && ['yclients','backfill'].includes(op.origin)
+      ? (await q(`SELECT payload FROM finance_external_operations WHERE salon_id=$1 AND id=$2
+          AND yclients_operation_id=$3 AND localized_at IS NOT NULL AND status='active'`,
+        [salonId,op.external_operation_id,op.yclients_operation_id])).rows[0] : null;
+    if (!history && (op.origin !== 'staff' || (!op.manual_document_id && !op.transfer_id)))
       fail('Эта операция управляется из своего источника.', 409, 'source_managed');
     if (op.status === 'cancelled' && action === 'cancel') return { id, revision: op.revision };
     if (op.status !== 'confirmed' || op.revision !== b.revision)
       fail('Операция уже изменилась. Откройте карточку ещё раз.', 409, 'stale_operation');
-    if (op.manual_document_id) await require('./finance-refunds').assertUnrefunded(q, salonId, { operationId: id });
+    if (history) {
+      const pending = await q(`SELECT 1 FROM finance_external_refund_requests
+        WHERE salon_id=$1 AND (source_id=$2 OR reversal_id=$2) AND closed_at IS NULL LIMIT 1`, [salonId,id]);
+      if (pending.rowCount) fail('Операция связана с внешним возвратом.', 409, 'refund_unavailable');
+    }
+    if (history || op.manual_document_id) await require('./finance-refunds').assertUnrefunded(q, salonId, { operationId: id });
     const { rows: [document] } = op.manual_document_id
       ? await q('SELECT * FROM finance_manual_documents WHERE salon_id=$1 AND id=$2 FOR UPDATE', [salonId,op.manual_document_id])
       : { rows: [] };
@@ -61,11 +70,12 @@ async function change(salonId, userId, id, action, b = {}, access) {
         await cashboxes.assertCanPostAt(q, salonId, row.account_id, row.occurred_at);
         await audit(q, salonId, userId, row, action, document);
       }
+      if (history) await require('./finance-ops').updateHistoryPayment(q, op, history.payload, null);
       await require('./finance-ops').cancelStaffOperations(q, salonId, pair.map(row => row.id));
     } else if (op.transfer_id) {
       await editTransfer(q,salonId,userId,op,b,access);
     } else {
-      const input = normalize({ ...b, idempotencyKey: document.idempotency_key });
+      const input = normalize({ ...b, idempotencyKey: document?.idempotency_key || require('crypto').randomUUID() });
       cashboxes.assertScope(access,input.accountId,input.occurredAt);
       const account = await cashboxes.find(salonId, input.accountId, q);
       await cashboxes.assertCanPostAt(q, salonId, account.id, input.occurredAt);
@@ -73,18 +83,30 @@ async function change(salonId, userId, id, action, b = {}, access) {
       const { rows: [recipient] } = await q(`SELECT id,name FROM ${def.table}
         WHERE salon_id=$1 AND id=$2${def.active} FOR SHARE`, [salonId,input.recipientId]);
       if (!recipient) fail('Получатель не найден в этом салоне.');
-      const article = await resolveArticle(salonId,input.articleId,q,input.articleId === document.article_code);
+      const article = await resolveArticle(salonId,input.articleId,q,input.articleId === document?.article_code);
       if (!article) fail('Статья платежа недоступна в этом салоне.');
+      if (history && op.yclients_record_id && op.client_id &&
+          (input.recipientType !== 'client' || Number(op.client_id) !== input.recipientId))
+        fail('Нельзя изменить клиента связанного визита.', 409, 'visit_client_mismatch');
+      if (history && Number(op.amount) !== 0 && (Number(op.amount) < 0) !== (article.direction === 'expense'))
+        fail('Выберите статью с тем же направлением платежа.', 409, 'direction_mismatch');
       const signedAmount = article.direction === 'expense' ? '-' + input.amount : input.amount;
       await audit(q, salonId, userId, op, action, document);
-      const { rows: [saved] } = await q(`UPDATE finance_manual_documents
+      let saved;
+      if (!document) {
+        saved = await require('./finance-manual').insertDocument(q, salonId, userId, input, account, article, recipient, signedAmount);
+      } else {
+        saved = (await q(`UPDATE finance_manual_documents
         SET article_code=$3,account_id=$4,account_title=$5,method=$6,recipient_type=$7,
         client_id=$8,staff_member_id=$9,counterparty_id=$10,recipient_name=$11,occurred_at=$12,amount=$13,comment=$14
         WHERE salon_id=$1 AND id=$2 RETURNING *`,
       [salonId,document.id,article.id,account.id,account.title,account.method,input.recipientType,
         input.recipientType === 'client' ? recipient.id : null,input.recipientType === 'staff' ? recipient.id : null,
-        input.recipientType === 'counterparty' ? recipient.id : null,recipient.name || 'Без имени',input.occurredAt,signedAmount,input.comment]);
-      await require('./finance-ops').updateManualPayment(q, id, saved, article.title);
+        input.recipientType === 'counterparty' ? recipient.id : null,recipient.name || 'Без имени',input.occurredAt,signedAmount,input.comment])).rows[0];
+      }
+      const finance = require('./finance-ops');
+      if (history) await finance.updateHistoryPayment(q, op, history.payload, saved, article.title);
+      else await finance.updateManualPayment(q, id, saved, article.title);
     }
     return { id, revision: op.revision + 1 };
   });

@@ -370,4 +370,60 @@ suite('manual finance: isolated PostgreSQL constraints and atomicity', () => {
     expect(await external.status(1,id)).toMatchObject({available:'75.00',rows:[{status:'closed'},{status:'needs_review'}]});
     expect((await q(`SELECT COUNT(*) AS n FROM finance_operations WHERE salon_id=1 AND yclients_record_id IN (100,101)`)).rows[0].n).toBe('3');
   });
+  test('history adopts a mirror in place, protects edits and cancellations across sync and salons', async () => {
+    const q = mockPool.query.bind(mockPool);
+    const external = require('./services/finance-external');
+    const changes = require('./services/finance-operation-changes');
+    await q(`ALTER TABLE clients ADD COLUMN yclients_client_id bigint;
+      UPDATE clients SET yclients_client_id=77 WHERE salon_id=1 AND id=31;
+      CREATE TABLE revenue_operations(id serial PRIMARY KEY,salon_id int,yclients_operation_id bigint,category text,amount numeric(12,2),
+        operation_date date,operation_at timestamptz,client_id int,yclients_client_id bigint,yclients_record_id bigint,expense_id int,
+        expense_title text,sold_item_type text,account_title text,is_cash boolean,raw_payload jsonb,source text,sold_by_yc_staff_id bigint,
+        UNIQUE(salon_id,yclients_operation_id))`);
+    const row = { id:7100, amount:100, date:'2026-11-25T10:15:00+03:00', account:{ id:11,is_cash:true },
+      client:{ id:77 }, record_id:9001, expense:{ title:'Оказание услуг' } };
+    const salon = { id:1 };
+    const { operationId:id } = await external.ingestTransaction(salon,row);
+    const edit = { ...input({articleId:'services',recipientType:'client',recipientId:31}), revision:0 };
+    await expect(changes.change(1,1,id,'edit',edit)).rejects.toMatchObject({ code:'source_managed' });
+    const day = '2026-11-25';
+    const snap = rows => ({from:day,to:day,complete:true,observedAt:new Date().toISOString(),transactions:rows,allTransactions:rows});
+    const migrate = () => require('./services/finance-reconcile').reconcileSalon(salon, {
+      from:day,to:day,apply:true,localize:true,snapshot:snap([row]),cancelledSnapshot:snap([{...row,id:7101}]) });
+    expect(await migrate()).toMatchObject({localized:2,updated:1,cancelled:1});
+    expect(await migrate()).toMatchObject({localized:0,stale:2});
+    const verify = () => require('./scripts/finance-history').verify(1,snap([row]),snap([{...row,id:7101}]));
+    expect(await verify()).toMatchObject({ matched:2, discrepancies:0 });
+    await expect(changes.change(1,1,id,'edit',{...edit,articleId:'materials'})).rejects.toMatchObject({code:'direction_mismatch'});
+    await expect(changes.change(2,2,id,'edit',edit)).rejects.toMatchObject({ status:404 });
+    await expect(changes.change(1,1,id,'edit',{...edit,recipientId:32})).rejects.toMatchObject({ status:400 });
+    await changes.change(1,1,id,'edit',edit);
+    await expect(changes.change(1,1,id,'edit',edit)).rejects.toMatchObject({ code:'stale_operation' });
+    expect((await external.cancel(salon,row.id)).action).toBe('stale');
+    expect((await external.ingestTransaction(salon,row,{localize:true})).action).toBe('stale');
+    expect((await external.ingestTransaction({ id:2 },row)).action).toBe('inserted');
+    const check = () => q(`SELECT f.amount,f.kind,f.status,f.revision,d.amount AS doc,r.amount AS revenue,x.payload->>'amount' AS original
+      FROM finance_operations f JOIN finance_external_operations x ON x.salon_id=f.salon_id AND x.id=f.external_operation_id
+      JOIN finance_manual_documents d ON d.salon_id=f.salon_id AND d.id=f.manual_document_id
+      LEFT JOIN revenue_operations r ON r.salon_id=f.salon_id AND r.yclients_operation_id=f.yclients_operation_id
+      WHERE f.salon_id=1 AND f.yclients_operation_id=7100`);
+    expect((await check()).rows).toEqual([{ amount:'125.50', kind:'visit_payment',status:'confirmed',revision:1,
+      doc:'125.50',revenue:'125.50',original:'100' }]);
+    await changes.change(1,1,id,'edit',{ ...edit, revision:1, amount:'88' });
+    await changes.change(1,1,id,'cancel',{ revision:2 });
+    expect((await external.ingestTransaction(salon,row)).action).toBe('stale');
+    expect((await check()).rows[0]).toMatchObject({status:'cancelled',revenue:null,revision:3,doc:'88.00'});
+    expect(await verify()).toMatchObject({matched:1,localEdits:1,discrepancies:0});
+    expect((await q('SELECT action FROM finance_operation_changes WHERE salon_id=1 AND operation_id=$1',[id])).rows).toHaveLength(3);
+    const expense = { ...row, id:7102, amount:-17, client:null, record_id:null, expense:{title:'Закупка материалов'} };
+    const adopted = await external.ingestTransaction(salon,expense,{localize:true});
+    await changes.change(1,1,adopted.operationId,'edit',{...input({ amount:'18.27' }),revision:0});
+    expect((await q('SELECT amount,kind FROM finance_operations WHERE salon_id=1 AND id=$1',[adopted.operationId])).rows)
+      .toEqual([{ amount:'-18.27',kind:'other_expense' }]);
+    expect((await q('SELECT id FROM revenue_operations WHERE salon_id=1 AND yclients_operation_id=7102')).rowCount).toBe(0);
+    const protectedOp = await external.ingestTransaction(salon,{...row,id:7103},{localize:true});
+    await q(`INSERT INTO finance_external_refund_requests(salon_id,source_id,request_key,amount,reason,opened_by)
+      VALUES(1,$1,$2,10,'synthetic',1)`,[protectedOp.operationId,randomUUID()]);
+    await expect(changes.change(1,1,protectedOp.operationId,'cancel',{revision:0})).rejects.toMatchObject({code:'refund_unavailable'});
+  });
 });

@@ -43,6 +43,8 @@ function normalize(t) {
 
 function stale(existing, incoming) {
   if (!existing) return false;
+  // A local history document owns this external ID, even after local cancellation.
+  if (existing.localized_at) return true;
   if (new Date(incoming.observedAt) < new Date(existing.observed_at)) return true;
   if (existing.source_updated_at && incoming.sourceUpdatedAt && new Date(incoming.sourceUpdatedAt) < new Date(existing.source_updated_at)) return true;
   // A tombstone is not undone by an equally old/in-flight response. A newer
@@ -87,7 +89,7 @@ async function apply(salon, payload, opts, status, fullCancellation = false) {
           storedPayload.sold_item_title = text(good?.good_title,500);
         }
       }
-      if (storedPayload.date && new Date(storedPayload.date).getUTCFullYear() < 2020) {
+      if (!opts.localize && storedPayload.date && new Date(storedPayload.date).getUTCFullYear() < 2020) {
         storedPayload.effective_date = existing?.payload?.effective_date || observedAt;
       }
       const external = (await q(`INSERT INTO finance_external_operations
@@ -105,6 +107,17 @@ async function apply(salon, payload, opts, status, fullCancellation = false) {
       const rev = await revenue.reconcileExternalRevenue(q, salonId, storedPayload, { source, clientId, occurredAt, cancelled: status === 'cancelled' });
       const result = await finance.reconcileExternalOperation(q, { external, payload: storedPayload, revenue: rev, clientId, occurredAt, fullCancellation });
       if (result.action === 'ambiguous') throw Object.assign(new Error('external_match_ambiguous'), { financeResult: result });
+      if (opts.localize && result.operationId) {
+        const locked = await q(`UPDATE finance_external_operations x SET localized_at=NOW()
+          FROM finance_operations f WHERE x.salon_id=$1 AND x.id=$2
+          AND f.salon_id=x.salon_id AND f.external_operation_id=x.id AND f.id=$3
+          AND f.origin IN ('yclients','backfill') AND f.step_op_id IS NULL
+          AND f.stock_document_id IS NULL AND f.loyalty_txn_id IS NULL
+          AND f.outbox_id IS NULL AND f.journal_operation_id IS NULL
+          AND f.transfer_id IS NULL AND f.manual_document_id IS NULL`,
+        [salonId,external.id,result.operationId]);
+        result.localized = locked.rowCount === 1;
+      }
       return { ...result, externalId: Number(external.id) };
     });
   } catch (e) {
@@ -125,7 +138,7 @@ async function ingestTransaction(salon, transaction, opts = {}) {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`finance-external:${salonId}`]);
         const existing = (await client.query(`SELECT * FROM finance_external_operations
           WHERE salon_id=$1 AND yclients_operation_id=$2 FOR UPDATE`, [salonId,id(transaction.id)])).rows[0];
-        if (existing?.status === 'active') {
+        if (existing?.localized_at || existing?.status === 'active') {
           if (stale(existing, { observedAt, sourceUpdatedAt: date(opts.sourceUpdatedAt || transaction.last_change_date), status: 'active' }))
             return { action: 'stale', externalId: Number(existing.id) };
           return { action: 'ambiguous', reason: 'money_became_non_money', externalId: Number(existing.id) };

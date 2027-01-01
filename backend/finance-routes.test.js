@@ -185,6 +185,15 @@ describe('where builder', () => {
 });
 
 describe('extended operation DTO', () => {
+  test('only adopted, confirmed external postings use the payment editor', () => {
+    const row = { ...ROW, origin:'yclients', status:'confirmed' };
+    const map = router._test.mapRow;
+    expect(map(row).editable).toBe(false);
+    const local = { ...row, localized_at:new Date() };
+    expect(map(local)).toMatchObject({ editable:true, cancellable:true });
+    expect(map({ ...local, status:'cancelled' }).editable).toBe(false);
+    expect(map({ ...local, origin:'journal' }).editable).toBe(false);
+  });
   test('returns manual document identity, recipient and explicit unknown balance', () => {
     const r = router._test.mapRow({ ...ROW, document_number: 'LP-7', article_code: 'salary',
       recipient_type: 'staff', recipient_id: 5, recipient_name: 'Synthetic staff', staff_id: 5,

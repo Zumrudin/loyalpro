@@ -183,7 +183,7 @@ const summarySql = contribution => `SELECT
   COUNT(*)::int AS total
   ${FROM_SQL}`;
 const ROW_SQL = `SELECT ${read.accountBalanceSql('f.salon_id','f.account_id','f.occurred_at','f.id')} AS account_balance,
-  f.transfer_id, f.manual_document_id, f.revision, ${read.branchBalanceSql('f.salon_id', 'f.occurred_at', 'f.id')} AS branch_balance, f.id, f.occurred_at, f.op_date, f.kind, f.method, analytic.amount, f.amount AS original_amount, f.status, f.origin,
+  x.localized_at, f.transfer_id, f.manual_document_id, f.revision, ${read.branchBalanceSql('f.salon_id', 'f.occurred_at', 'f.id')} AS branch_balance, f.id, f.occurred_at, f.op_date, f.kind, f.method, analytic.amount, f.amount AS original_amount, f.status, f.origin,
   f.account_id, f.account_title, f.client_id, c.name AS client_name, c.phone AS client_phone,
   f.yclients_record_id, f.outbox_id, f.user_id, u.name AS user_name, f.title, f.comment, ${read.EXTRA_SELECT}
   ${FROM_SQL}`;
@@ -191,6 +191,9 @@ const ROW_SQL = `SELECT ${read.accountBalanceSql('f.salon_id','f.account_id','f.
 const money = v => Math.round((Number(v) || 0) * 100) / 100;
 const dateOnly = v => (v instanceof Date ? v.toLocaleDateString('sv', { timeZone: 'Europe/Moscow' }) : String(v || '').slice(0, 10));
 function mapRow(r) {
+  const canChange = r.status === 'confirmed' && (
+    (r.origin === 'staff' && (r.manual_document_id != null || r.transfer_id != null)) ||
+    (r.localized_at != null && ['yclients','backfill'].includes(r.origin)));
   const article = articles().find(a => r.article_code ? a.id === r.article_code : a.title === (r.article_title || LEGACY_ARTICLES[r.kind]));
   return {
     id: Number(r.id), occurredAt: r.occurred_at, date: dateOnly(r.op_date), kind: r.kind, method: r.method,
@@ -215,8 +218,7 @@ function mapRow(r) {
     branchBalance: r.branch_balance == null ? null : money(r.branch_balance),
     transferId: r.transfer_id != null ? Number(r.transfer_id) : null,
     revision: Number(r.revision) || 0,
-    editable: r.origin === 'staff' && r.status === 'confirmed' && (r.manual_document_id != null || r.transfer_id != null),
-    cancellable: r.origin === 'staff' && r.status === 'confirmed' && (r.manual_document_id != null || r.transfer_id != null),
+    editable: canChange, cancellable: canChange,
   };
 }
 function mapSummary(s) {
