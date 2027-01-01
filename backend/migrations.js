@@ -2394,6 +2394,8 @@ async function runMigrations(client) {
   // Локальные товары не имеют id YClients: ослабление ограничения, не разрушение.
   await client.query(`ALTER TABLE yclients_goods_catalog ALTER COLUMN yclients_good_id DROP NOT NULL`).catch(() => {});
   for (const ddl of STOCK_DDL) await client.query(ddl).catch(() => {});
+  await client.query(STOCK_GOOD_FIELDS_DDL);
+  await client.query(STOCK_LOCAL_CATEGORIES_DDL);
   await client.query(STOCK_CONSUMABLE_STATE_DDL);
   await client.query(STOCK_CONSUMABLE_MIRROR_DDL);
   await client.query(STOCK_RECEIPT_DDL);
@@ -4681,3 +4683,40 @@ const VISIT_ARCHIVE_DDL = `CREATE TABLE IF NOT EXISTS visit_archive (
 CREATE INDEX IF NOT EXISTS visit_archive_client_history
   ON visit_archive(salon_id,company_id,yclients_client_id,visit_at DESC,yclients_record_id DESC) WHERE published`;
 module.exports.VISIT_ARCHIVE_DDL = VISIT_ARCHIVE_DDL;
+
+const STOCK_GOOD_FIELDS_DDL = `ALTER TABLE yclients_goods_catalog
+  ADD COLUMN IF NOT EXISTS receipt_title VARCHAR(128),
+  ADD COLUMN IF NOT EXISTS net_weight NUMERIC(14,3),
+  ADD COLUMN IF NOT EXISTS gross_weight NUMERIC(14,3)`;
+module.exports.STOCK_GOOD_FIELDS_DDL = STOCK_GOOD_FIELDS_DDL;
+
+const STOCK_LOCAL_CATEGORIES_DDL = `
+CREATE TABLE IF NOT EXISTS stock_local_categories (
+  id BIGSERIAL PRIMARY KEY,
+  salon_id INTEGER NOT NULL REFERENCES salons(id) ON DELETE CASCADE,
+  path VARCHAR(200) NOT NULL,
+  archived BOOLEAN NOT NULL DEFAULT FALSE,
+  UNIQUE (salon_id, path)
+);
+CREATE OR REPLACE FUNCTION stock_check_local_category() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE category RECORD;
+BEGIN
+  IF NEW.source='loyalpro' AND NEW.stock_active AND NEW.local_category IS NOT NULL THEN
+    FOR category IN SELECT archived FROM stock_local_categories WHERE salon_id=NEW.salon_id
+      AND (path=NEW.local_category OR starts_with(NEW.local_category,path || ' › ')) ORDER BY path FOR SHARE
+    LOOP
+      IF category.archived THEN
+        RAISE EXCEPTION 'category archived' USING ERRCODE='23514', CONSTRAINT='stock_category_active';
+      END IF;
+    END LOOP;
+  END IF;
+  RETURN NEW;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='yclients_goods_catalog'::regclass
+                 AND tgname='stock_local_category_check') THEN
+    CREATE TRIGGER stock_local_category_check BEFORE INSERT OR UPDATE OF stock_active, local_category
+      ON yclients_goods_catalog FOR EACH ROW EXECUTE FUNCTION stock_check_local_category();
+  END IF;
+END $$;`;
+module.exports.STOCK_LOCAL_CATEGORIES_DDL = STOCK_LOCAL_CATEGORIES_DDL;

@@ -130,7 +130,7 @@ const optNonNeg = (v) => { if (v === null || v === undefined || v === '') return
 const optStr = (v, max) => (v === null || v === undefined || v === '' ? null : (typeof v === 'string' && v.length <= max ? v : NaN));
 
 /** Общий разбор полей формы; partial — проверять только присланные ключи. */
-function parseFields(b, units, partial) {
+function parseFields(b, units, partial, current = {}) {
   const errors = []; const v = {}; const has = (k) => !partial || Object.prototype.hasOwnProperty.call(b, k);
   if (has('title')) {
     if (typeof b.title !== 'string' || !b.title.trim() || b.title.trim().length > 500) errors.push('Название: от 1 до 500 символов.'); else v.title = b.title.trim();
@@ -148,6 +148,36 @@ function parseFields(b, units, partial) {
   }
   for (const [k, label] of [['salePrice', 'Цена продажи'], ['actualCost', 'Себестоимость'], ['criticalAmount', 'Критический остаток']]) {
     if (has(k)) { const n = optNonNeg(b[k]); if (Number.isNaN(n)) errors.push(`${label}: число не меньше нуля.`); else v[k] = n; }
+  }
+  if (has('receiptTitle')) {
+    const title = optStr(b.receiptTitle, 128);
+    if (Number.isNaN(title)) errors.push('Название в чеке: не длиннее 128 символов.');
+    else v.receiptTitle = title;
+  }
+  for (const [key, label] of [['netWeight', 'Нетто'], ['grossWeight', 'Брутто']]) {
+    if (!has(key)) continue;
+    const value = b[key];
+    if (value == null || value === '') v[key] = null;
+    else if (['number', 'string'].includes(typeof value) && /^\d{1,11}(?:\.\d{1,3})?$/.test(String(value)))
+      v[key] = Number(value);
+    else errors.push(`${label}: укажите неотрицательный вес в граммах, до трёх знаков после запятой.`);
+  }
+  const net = 'netWeight' in v ? v.netWeight : current.net_weight;
+  const gross = 'grossWeight' in v ? v.grossWeight : current.gross_weight;
+  if ((has('netWeight') || has('grossWeight')) && net != null && gross != null && Number(net) > Number(gross))
+    errors.push('Вес нетто не может превышать вес брутто.');
+  if (has('article')) {
+    const article = optStr(b.article, 200);
+    if (Number.isNaN(article)) errors.push('Артикул: не длиннее 200 символов.');
+    else v.article = article;
+  }
+  if (has('desiredAmount')) {
+    // В единицах продажи, как critical_amount. Проверяем точность NUMERIC(14,4) до записи.
+    const amount = b.desiredAmount;
+    if (amount == null || amount === '') v.desiredAmount = null;
+    else if (['number', 'string'].includes(typeof amount) && /^\d{1,10}(?:\.\d{1,4})?$/.test(String(amount)))
+      v.desiredAmount = Number(amount);
+    else errors.push('Желаемый остаток: неотрицательное число до 10 цифр до запятой и 4 после.');
   }
   if (has('barcode')) { const s = optStr(b.barcode, 64); if (Number.isNaN(s)) errors.push('Штрихкод: не длиннее 64 символов.'); else v.barcode = s; }
   if (has('note')) { const s = optStr(b.note, 1000); if (Number.isNaN(s)) errors.push('Заметка: не длиннее 1000 символов.'); else v.note = s; }
@@ -173,14 +203,17 @@ async function createLocalGood(salonId, userId, body) {
   const sUnit = p.serviceUnitId ? units.find(u => Number(u.id) === p.serviceUnitId) : unit;
   // Себестоимость локального товара живёт в самом каталоге: goods_price_overrides ключуется по id YClients, которого тут нет.
   const unitCost = p.actualCost !== null && p.unitEquals > 0 ? Math.round(p.actualCost / p.unitEquals * 10000) / 10000 : null;
-  const row = await db.oneOrNone(`
+  const extras = [p.receiptTitle, p.netWeight, p.grossWeight];
+  const extended = extras.some(value => value != null);
+  const row = await db.oneOrNone(store.returningGood(`
     INSERT INTO yclients_goods_catalog (salon_id, yclients_good_id, source, title, local_category, unit, service_unit, unit_id, service_unit_id,
-      unit_equals, local_sale_price, critical_amount, barcode, local_note, actual_cost, unit_actual_cost, stock_active, is_archived, last_seen_at, updated_at)
-    VALUES ($1, NULL, 'loyalpro', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, TRUE, TRUE, NOW(), NOW())
-    RETURNING id`, [salonId, p.title, p.localCategory, unit.short_title, sUnit.short_title, p.unitId, p.serviceUnitId || p.unitId,
-    p.unitEquals, p.salePrice, p.criticalAmount, p.barcode, p.note, p.actualCost, unitCost]);
+      unit_equals, local_sale_price, critical_amount, barcode, local_note, actual_cost, unit_actual_cost, article, desired_amount, stock_active,
+      ${extended ? 'receipt_title, net_weight, gross_weight,' : ''} is_archived, last_seen_at, updated_at)
+    VALUES ($1, NULL, 'loyalpro', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+      ${extended ? '$18, $19, $20,' : ''} TRUE, NOW(), NOW())`), [salonId, p.title, p.localCategory, unit.short_title, sUnit.short_title, p.unitId, p.serviceUnitId || p.unitId,
+    p.unitEquals, p.salePrice, p.criticalAmount, p.barcode, p.note, p.actualCost, unitCost, p.article, p.desiredAmount, p.stockActive ?? true, ...(extended ? extras : [])]);
   logger.info(`salon=${salonId} user=${userId || '-'}: локальный товар #${row.id}`);
-  return store.goodById(salonId, row.id);
+  return row;
 }
 
 async function updateGood(salonId, id, body) {
@@ -188,7 +221,13 @@ async function updateGood(salonId, id, body) {
   if (!good) fail('Товар не найден.', 404, 'not_found');
   const b = body || {};
   const units = await store.listUnits(salonId);
-  const { errors, v } = parseFields(b, units, true);
+  const stale = () => fail('Товар уже изменён. Обновите карточку и проверьте данные.', 409, 'stale');
+  if ('expectedUpdatedAt' in b) {
+    if (typeof b.expectedUpdatedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(b.expectedUpdatedAt))
+      fail('Некорректная версия товара.', 400, 'validation');
+    if (b.expectedUpdatedAt !== good.updated_at) stale();
+  }
+  const { errors, v } = parseFields(b, units, true, good);
   if (errors.length) fail(errors[0], 400, 'validation', { errors });
   const sets = []; const params = [salonId, id];
   const put = (col, val) => { params.push(val); sets.push(`${col} = $${params.length}`); };
@@ -213,13 +252,26 @@ async function updateGood(salonId, id, body) {
       put('unit_actual_cost', v.actualCost === null ? null : Math.round(v.actualCost / eq * 10000) / 10000);
     }
     if ('criticalAmount' in v) put('critical_amount', v.criticalAmount);
+    for (const [key, column] of [['receiptTitle', 'receipt_title'], ['netWeight', 'net_weight'], ['grossWeight', 'gross_weight']]) {
+      if (key in v && (v[key] != null || good[column] != null)) put(column, v[key]);
+    }
+    if ('article' in v) put('article', v.article);
+    if ('desiredAmount' in v) put('desired_amount', v.desiredAmount);
     if ('barcode' in v) put('barcode', v.barcode);
     if ('note' in v) put('local_note', v.note);
     if ('stockActive' in v) put('stock_active', v.stockActive);
   }
   if (!sets.length) return good;
-  await db.query(`UPDATE yclients_goods_catalog SET ${sets.join(', ')}, updated_at = NOW() WHERE salon_id = $1 AND id = $2`, params);
-  return store.goodById(salonId, id);
+  // Частичная правка веса проверена по второй массе из прочитанной версии.
+  // Защищаем эту проверку от параллельной правки даже для старых клиентов.
+  const version = b.expectedUpdatedAt ?? (('netWeight' in v || 'grossWeight' in v) ? good.updated_at : null);
+  const guard = version ? ` AND updated_at = $${params.push(version)}::timestamptz` : '';
+  const result = await db.query(store.returningGood(`UPDATE yclients_goods_catalog SET ${sets.join(', ')},
+    updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')
+    WHERE salon_id = $1 AND id = $2${guard}`), params);
+  if (version && !result.rowCount) stale();
+  if (!result.rowCount) fail('Товар не найден.', 404, 'not_found');
+  return result.rows[0];
 }
 
 module.exports = { parseStorage, flattenCategoryTree, syncStorages, syncCategories, unitsFromRows, collectUnits, handleGoodEvent,

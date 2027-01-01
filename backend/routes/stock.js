@@ -6,6 +6,7 @@ const { auth, requireRole } = require('../middleware/auth');
 const { db } = require('../db');
 const store = require('../services/stock/store');
 const catalog = require('../services/stock/catalog-sync');
+const localCategories = require('../services/stock/local-categories');
 const documents = require('../services/stock/documents');
 const sales = require('../services/stock/sales');
 const appointmentGoods = require('../services/stock/appointment-goods');
@@ -24,6 +25,8 @@ const logger = createLogger('StockAPI');
 const wrap = (label, fn) => async (req, res) => {
   try { await fn(req, res); } catch (e) {
     if (e instanceof StockError) return res.status(e.status).json({ error: e.message, code: e.code, ...(e.errors ? { errors: e.errors } : {}) });
+    if (e?.constraint === 'stock_category_active') return res.status(409).json({ error: 'Сначала восстановите категорию товара.' });
+    if (e?.code === '22001' && label === 'category-update') return res.status(400).json({ error: 'Слишком длинный путь товара.' });
     if (e && e.code === '23505') return res.status(409).json({ error: 'Такая запись уже есть.' });
     if (label === 'sale-create' && req.body?.certificates !== undefined) logger.warn('sale-create: certificate checkout failed');
     else logger.warn(`${label}: ${e && e.message}`);
@@ -106,13 +109,17 @@ router.put('/settings', requireRole('owner'), wrap('settings-save', async (req, 
 // ── Справочники одним запросом (без походов в YClients) ──
 router.get('/dictionaries', wrap('dictionaries', async (req, res) => {
   const salonId = req.user.salonId;
-  const [storages, units, suppliers, staffRaw, paths, accounts] = await Promise.all([
+  const [storages, units, suppliers, staffRaw, paths, accounts, localPaths] = await Promise.all([
     store.listStorages(salonId), store.listUnits(salonId), store.listSuppliers(salonId),
-    getReference(salonId, 'staff').catch(() => null), store.distinctCategoryPaths(salonId), require('../services/finance-manual').accounts(salonId)]);
+    getReference(salonId, 'staff').catch(() => null), store.distinctCategoryPaths(salonId), require('../services/finance-manual').accounts(salonId),
+    localCategories.list(salonId).catch(error => {
+      if (error.code === '42P01') return [];
+      throw error;
+    })]);
   const staff = (Array.isArray(staffRaw) ? staffRaw : []).filter(s => s && !s.fired).map(s => ({ id: s.id, name: s.name, specialization: s.specialization || null }));
   const seen = new Set(); const categories = [];
   for (const r of paths) { const k = JSON.stringify(r.category_path); if (!seen.has(k)) { seen.add(k); categories.push(r.category_path); } }
-  res.json({ storages, units, suppliers, staff, categories, accounts });
+  res.json({ storages, units, suppliers, staff, categories, accounts, localCategories: localPaths });
 }));
 
 // ── Склады ──
@@ -193,6 +200,18 @@ router.delete('/suppliers/:id', wrap('supplier-delete', async (req, res) => {
 }));
 
 // ── Категории и товары ──
+router.get('/replenishment', wrap('replenishment', require('../services/stock/replenishment')));
+router.get('/local-categories', wrap('category-list', async (req, res) => {
+  res.json(await localCategories.list(req.user.salonId));
+}));
+router.post('/local-categories', wrap('category-create', async (req, res) => {
+  res.status(201).json(await localCategories.save(req.user.salonId, null, bodyOf(req)));
+}));
+router.put('/local-categories/:id', wrap('category-update', async (req, res) => {
+  const categoryId = id(req);
+  if (!categoryId) return bad(res, ['Некорректная категория.']);
+  res.json(await localCategories.save(req.user.salonId, categoryId, bodyOf(req)));
+}));
 router.post('/categories/sync', requireRole('owner'), wrap('categories-sync', async (req, res) => {
   const salon = await db.oneOrNone('SELECT * FROM salons WHERE id = $1', [req.user.salonId]);
   if (!salon) return res.status(404).json({ error: 'Салон не найден.' });

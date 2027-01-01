@@ -1,0 +1,19 @@
+#stockReplenishmentModal { width: min(1120px, 96vw); }
+#stockReplenishmentModal header,
+.stock-replenishment-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+#stockReplenishmentTitle { margin: 0; font-size: 1.35rem; }
+.stock-replenishment-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto; gap: 12px; align-items: end; }
+#stockReplenishmentModal .stock-replenishment-filters label { margin: 0; }
+#stockReplenishmentModal .stock-replenishment-actions { margin-top: 12px; }
+#stockReplenishmentModal #stockReplenishmentCsv { color: var(--t1); background: var(--as); border-color: var(--a); }
+#stockReplenishmentRows { font-variant-numeric: tabular-nums; }
+@media (min-width: 701px) {
+  #stockReplenishmentRows { max-height: 48dvh; overflow: auto; }
+  #stockReplenishmentRows th { position: sticky; top: 0; background: var(--card, white); }
+  #stockReplenishmentRows :is(td, th):nth-child(n+4) { text-align: right; }
+}
+@media (max-width: 700px) {
+  .stock-replenishment-filters { grid-template-columns: 1fr; }
+  #stockReplenishmentRows .stock-table { display: block; }
+  #stockReplenishmentRows tbody { display: block; }
+}

@@ -3,6 +3,8 @@ const _stockLabels = { request: 0, goods: [], selected: new Set(), copies: 1, se
 function stockLabelsAllowed() { return ['owner', 'admin'].includes(ME?.role); }
 function stockLabelsActive() { return stockLabelsAllowed() && _stock.tab === 'labels' && /^#stock(?:\/labels)?$/.test(location.hash); }
 function stockResetLabels() {
+  const dialog = stockEl('stockGoodLabelModal');
+  if (dialog?.open) dialog.close();
   _stockLabels.request++;
   _stockLabels.goods = [];
   _stockLabels.selected.clear();
@@ -28,24 +30,61 @@ function stockLabelsCount() { return _stockLabels.selected.size * _stockLabels.c
 function stockLabelsSetCopies(value) {
   _stockLabels.copies = Math.min(100, Math.max(1, Math.floor(Number(value) || 1)));
 }
+function stockLabelMarkup(g) {
+  return `<article class="stock-price-label"><div class="stock-price-label-title">${stockEsc(g.title)}</div><strong class="stock-price-label-price">${stockEsc(stockLabelsPrice(g))}</strong><div class="stock-price-label-article">${g.article ? 'Артикул: ' + stockEsc(g.article) : ''}</div></article>`;
+}
 function stockLabelsMarkup() {
-  return _stockLabels.goods.filter(g => _stockLabels.selected.has(String(g.id))).map(g =>
-    Array.from({ length: _stockLabels.copies }, () => `<article class="stock-price-label"><div class="stock-price-label-title">${stockEsc(g.title)}</div><strong class="stock-price-label-price">${stockEsc(stockLabelsPrice(g))}</strong><div class="stock-price-label-article">${g.article ? 'Артикул: ' + stockEsc(g.article) : ''}</div></article>`).join('')).join('');
+  return _stockLabels.goods.filter(g => _stockLabels.selected.has(String(g.id)))
+    .map(g => stockLabelMarkup(g).repeat(_stockLabels.copies)).join('');
+}
+function stockPrintLabels(markup) {
+  const area = stockEl('stockPrintArea');
+  if (!area || !markup || !stockLabelsAllowed()) return;
+  area.innerHTML = markup;
+  document.body.classList.add('stock-printing');
+  try { window.print(); } finally {
+    document.body.classList.remove('stock-printing');
+    area.innerHTML = '';
+  }
 }
 function stockLabelsPreview(print = false) {
   if (!stockLabelsActive() || _stockLabels.loading || _stockLabels.error || !stockLabelsCount() || stockLabelsCount() > 500) return;
-  const area = stockEl('stockPrintArea');
   const preview = stockEl('stockLabelsPreview');
-  if (!area || !preview) return;
-  area.innerHTML = preview.innerHTML = stockLabelsMarkup();
+  if (!preview) return;
+  const markup = stockLabelsMarkup();
+  preview.innerHTML = markup;
   preview.hidden = false;
-  if (print && stockLabelsActive()) {
-    document.body.classList.add('stock-printing');
-    try { window.print(); } finally {
-      document.body.classList.remove('stock-printing');
-      area.innerHTML = '';
-    }
+  if (print) stockPrintLabels(markup);
+}
+function stockGoodLabelOpen(g) {
+  if (!g || !stockLabelsAllowed() || !stockEl('stockGoodModal')?.open) return;
+  let dialog = stockEl('stockGoodLabelModal');
+  if (dialog?.open) return;
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'stockGoodLabelModal';
+    dialog.className = 'stock-modal';
+    dialog.setAttribute('aria-labelledby', 'stockGoodLabelTitle');
+    document.body.append(dialog);
+    dialog.onclose = () => { if (!dialog.open) dialog.innerHTML = ''; };
   }
+  const label = stockLabelMarkup(g);
+  dialog.innerHTML = `<form>
+    <h3 id="stockGoodLabelTitle">Ценник 58 × 40 мм</h3>
+    <div class="stock-labels-preview">${label}</div>
+    <label>Количество копий (1–100)<input id="stockGoodLabelCopies" type="number" min="1" max="100" required value="1" autofocus></label>
+    <p>Выберите бумагу 58 × 40 мм, масштаб 100% и отключите колонтитулы.</p>
+    <button type="button" id="stockGoodLabelClose">Закрыть</button>
+    <button type="submit" id="stockGoodLabelPrint">Печать</button>
+  </form>`;
+  stockEl('stockGoodLabelClose').onclick = () => dialog.close();
+  dialog.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    const copies = Number(stockEl('stockGoodLabelCopies').value);
+    if (!dialog.open || !stockEl('stockGoodModal')?.open || !Number.isInteger(copies) || copies < 1 || copies > 100) return;
+    stockPrintLabels(label.repeat(copies));
+  };
+  dialog.showModal();
 }
 function stockRenderLabels() {
   const host = stockEl('stockTab-labels');

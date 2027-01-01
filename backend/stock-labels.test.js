@@ -83,3 +83,50 @@ test('reload clears print markup and capped catalog explains search limit', asyn
   expect(h.get('stockPrintArea').innerHTML).toBe('');
   expect(h.get('stockTab-labels').innerHTML).toContain('Показаны первые 2000 товаров');
 });
+
+test('card label is a separate preview, rechecks role and prints only the requested copies', () => {
+  const h = harness();
+  h.ctx._stock.tab = 'goods';
+  h.ctx.location.hash = '#stock/goods';
+  h.run("_stockLabels.goods = [{id:1,title:'Other'}]; _stockLabels.selected.add('1'); _stockLabels.copies = 4");
+  const modal = h.get('stockGoodLabelModal');
+  modal.showModal = jest.fn(() => { modal.open = true; });
+  modal.close = jest.fn(() => { modal.open = false; });
+  const form = {};
+  modal.querySelector = () => form;
+  h.get('stockGoodModal').open = true;
+  const good = { title: '<Sample>', article: 'A&B', local_sale_price: 0 };
+  h.ctx.ME.role = 'specialist';
+  h.ctx.stockGoodLabelOpen(good);
+  expect(modal.showModal).not.toHaveBeenCalled();
+  h.ctx.ME.role = 'admin';
+  h.ctx.stockGoodLabelOpen(good);
+  expect(modal.innerHTML).toContain('&lt;Sample&gt;');
+  expect(modal.innerHTML).toContain('A&amp;B');
+  expect(modal.innerHTML).toContain('0.00 ₽');
+  expect(h.ctx.window.print).not.toHaveBeenCalled();
+  const submit = () => form.onsubmit({ preventDefault() {} });
+  const copies = h.get('stockGoodLabelCopies');
+  for (const value of ['', '0', '101', '1.5']) {
+    copies.value = value;
+    submit();
+  }
+  expect(h.ctx.window.print).not.toHaveBeenCalled();
+  copies.value = '3';
+  h.ctx.window.print.mockImplementation(() => {
+    const html = h.get('stockPrintArea').innerHTML;
+    expect(html.match(/&lt;Sample&gt;/g)).toHaveLength(3);
+    expect(html).not.toContain('Other');
+  });
+  submit();
+  expect(h.ctx.window.print).toHaveBeenCalledTimes(1);
+  expect(h.get('stockPrintArea').innerHTML).toBe('');
+  expect(h.ctx.stockLabelsCount()).toBe(4);
+  expect(h.ctx.stockLabelsMarkup()).toContain('Other');
+  expect(h.ctx.stockApi).not.toHaveBeenCalled();
+  h.ctx.ME.role = 'specialist';
+  submit();
+  expect(h.ctx.window.print).toHaveBeenCalledTimes(1);
+  h.ctx.stockResetLabels();
+  expect(modal.open).toBe(false);
+});

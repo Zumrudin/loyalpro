@@ -6,7 +6,7 @@ jest.mock('./db', () => ({
 }));
 
 const { db } = require('./db');
-const { listGoods } = require('./services/stock/store');
+const { listGoods, listGoodsWithBalances } = require('./services/stock/store');
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -23,6 +23,7 @@ test('catalog search stays tenant-scoped and matches title, article, or barcode 
   expect(sql).toContain('source = $3');
   expect(sql).toContain('stock_active = $4');
   expect(sql).toMatch(/\barticle\b/);
+  expect(sql).toMatch(/\bdesired_amount\b/);
   expect(sql).toMatch(/\bcomment\b/);
   expect(sql).toMatch(/\bloyalty_abonement_type_id\b/);
   expect(sql).toMatch(/\bloyalty_certificate_type_id\b/);
@@ -44,4 +45,15 @@ test('unrecognised source and active values cannot widen a supplied salon query'
   const [sql, params] = db.any.mock.calls[0];
   expect(params).toEqual([77]);
   expect(sql).toMatch(/WHERE salon_id = \$1 ORDER BY title LIMIT 2000/);
+});
+
+test('локальная категория включает вложенные пути, но не похожее название', async () => {
+  db.any.mockResolvedValueOnce([
+    { id: 1, local_category: 'Уход' },
+    { id: 2, local_category: 'Уход › Лицо › Кремы' },
+    { id: 3, local_category: 'Уходовая косметика' },
+    { id: 4, local_category: null, category_path: [{ id: 1 }] },
+  ]);
+  const rows = await listGoodsWithBalances(41, { category: 'Уход' });
+  expect(rows.map(row => row.id)).toEqual([1, 2]);
 });

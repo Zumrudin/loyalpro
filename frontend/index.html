@@ -46,7 +46,9 @@
 <link rel="stylesheet" href="css/finance-directory.css">
 <link rel="stylesheet" href="css/finance-reports.css">
 <link rel="stylesheet" href="css/finance-payment.css?v=20261127-finance-sync">
-<link rel="stylesheet" href="css/stock.css?v=sale-cart-20261230">
+<link rel="stylesheet" href="css/stock.css?v=20270101-catalog3">
+<link rel="stylesheet" href="css/stock-bulk.css?v=20270101-catalog3">
+<link rel="stylesheet" href="css/stock-replenishment.css?v=20270101-catalog3">
 <link rel="stylesheet" href="css/paper-folders.css?v=2026-11-25-primary">
 <link rel="stylesheet" href="css/economics-staff-filter.css?v=20261208-staff-filter">
 </head>
@@ -2511,6 +2513,7 @@
       <nav id="stockReportsNav" class="stock-subnav" aria-label="Складские отчеты" hidden>
         <a href="#stock/reports">Оборотная ведомость</a>
         <a href="#stock/balances">Остатки</a>
+        <button type="button" class="btn btn-sec" id="stockPurchaseReport">К закупке</button>
       </nav>
       <form id="stockFilters" class="stock-filters" data-static-onsubmit="s284">
         <label class="stock-search-field"><span>Поиск</span><input id="stockSearch" type="search" maxlength="100" placeholder="Поиск по названию товара, штрихкоду или артикулу"></label>
@@ -2929,20 +2932,44 @@
 <script src="js/pages/reminders-plan.js?v=2026-08-09a"></script>
 <script src="js/pages/reminders.js?v=2026-08-19a"></script>
 <dialog id="stockGoodModal" class="stock-modal" aria-labelledby="stockGoodTitleText">
-<form data-static-onsubmit="s354"><div class="stock-toolbar"><h2 id="stockGoodTitleText">Товар</h2><button type="button" data-static-onclick="s355" aria-label="Закрыть">×</button></div>
-<div id="stockGoodFields"></div><p id="stockGoodError" role="alert"></p><button type="submit" id="stockGoodSave" class="btn">Сохранить</button><div id="stockGoodDetails"></div></form>
+<header class="stock-good-header">
+  <button type="button" id="stockGoodBack" data-static-onclick="s355">← Назад</button>
+  <h2 id="stockGoodTitleText" tabindex="-1">Товар</h2>
+  <button type="button" id="stockGoodLabel">Печать ценника</button>
+</header>
+<div class="stock-good-workspace">
+  <aside id="stockGoodAside" aria-label="Товары на странице">
+    <div class="stock-good-list-head">Товары <span id="stockGoodPage"></span></div>
+    <div id="stockGoodList"></div>
+  </aside>
+  <form id="stockGoodForm" data-static-onsubmit="s354">
+    <div id="stockGoodScroll">
+      <div id="stockGoodFields"></div>
+      <div id="stockGoodDetails"></div>
+    </div>
+    <div class="stock-good-actions">
+      <button type="submit" id="stockGoodSave" class="btn">Сохранить</button>
+      <span id="stockGoodNotice" role="status"></span>
+      <span id="stockGoodError" role="alert"></span>
+    </div>
+  </form>
+</div>
 </dialog>
 <dialog id="stockDocModal" class="stock-modal" aria-label="Операция склада"><form data-static-onsubmit="s356"><button type="button" data-static-onclick="s357">Закрыть</button><div id="stockDocBody"></div><p id="stockDocError" role="alert"></p><button id="stockDocSave" type="submit">Сохранить</button></form></dialog>
 <dialog id="stockSaleModal" class="stock-modal stock-sale-modal" aria-label="Продажа товара"><form class="stock-sale-form" data-static-onsubmit="s358"><button class="stock-sale-close" type="button" data-static-onclick="s359" aria-label="Закрыть">×</button><div id="stockSaleBody"></div><p id="stockSaleError" role="alert"></p><div id="stockSaleActions" class="stock-sale-actions"><button id="stockSaleSaveUnpaid" type="submit" data-sale-mode="unpaid">Сохранить без оплаты</button><button id="stockSaleSave" type="submit" data-sale-mode="paid">Сохранить и оплатить</button></div></form></dialog>
 <dialog id="stockRefModal" class="stock-modal" aria-label="Справочник"><form data-static-onsubmit="s360"><button type="button" data-static-onclick="s361">Закрыть</button><div id="stockRefBody"></div><p id="stockRefError" role="alert"></p><button type="submit" id="stockRefSave">Сохранить</button></form></dialog>
-<script src="js/pages/stock.js?v=gift-sale-20261228"></script>
-<script src="js/pages/stock-balances.js?v=2026-11-15-catalog"></script>
-<script src="js/pages/stock-docs.js?v=sale-edit-20261231"></script>
+<script src="js/pages/stock.js?v=20270101-catalog3"></script>
+<script src="js/pages/stock-balances.js?v=20270101-catalog3"></script>
+<script src="js/pages/stock-bulk.js?v=20270101-catalog3"></script>
+<script src="js/pages/stock-categories.js?v=20270101-catalog3"></script>
+<script src="js/pages/stock-replenishment.js?v=20270101-catalog3"></script>
+<script src="js/pages/stock-quick.js?v=20270101-catalog3"></script>
+<script src="js/pages/stock-docs.js?v=20270101-catalog3"></script>
 <script src="js/pages/stock-receipt.js?v=20261213-stock-payment"></script>
 <script src="js/pages/stock-sale.js?v=sale-edit-20261231"></script>
 <script src="js/pages/stock-inventory.js?v=2026-11-14-stock-final"></script>
 <script src="js/pages/stock-refs.js?v=20261204-sidebar"></script>
-<script src="js/pages/stock-labels.js?v=20261204-sidebar"></script>
+<script src="js/pages/stock-labels.js?v=20270101-catalog3"></script>
 <div id="stockPrintArea" aria-hidden="true"></div>
 <script src="js/pages/economics-table.js?v=local-consumption-20261226"></script>
 <script src="js/pages/economics.js?v=local-consumption-20261226"></script>

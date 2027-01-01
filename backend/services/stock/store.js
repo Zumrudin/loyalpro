@@ -84,18 +84,30 @@ const touchCategoriesSynced = (salonId) => db.query(`
   ON CONFLICT (salon_id) DO UPDATE SET categories_synced_at = NOW()`, [salonId]);
 
 // ── Товары ──
-const GOOD_COLS = `id, yclients_good_id, title, unit, service_unit, unit_equals, stock_active, source, local_sale_price, sale_price,
-  category_path, local_category, category_title, unit_id, service_unit_id, critical_amount, barcode, article, comment, local_note,
-  actual_cost, unit_actual_cost, loyalty_abonement_type_id, loyalty_certificate_type_id`;
+// Вложенный SELECT берёт имена из каталога, а при отсутствии столбца —
+// из единственной внешней строки NULL. Это позволяет читать старую схему
+// без преобразования всего товара (включая большой stock) в JSON.
+const selectGoods = from => `SELECT goods.* FROM
+  (SELECT NULL::text AS receipt_title, NULL::numeric AS net_weight, NULL::numeric AS gross_weight,
+    NULL::numeric AS desired_amount, NULL::timestamptz AS updated_at) AS defaults
+  CROSS JOIN LATERAL (
+    SELECT id, yclients_good_id, title, unit, service_unit, unit_equals, stock_active, source, local_sale_price, sale_price,
+      category_path, local_category, category_title, unit_id, service_unit_id, critical_amount, desired_amount, barcode, article, comment, local_note,
+      actual_cost, unit_actual_cost, loyalty_abonement_type_id, loyalty_certificate_type_id,
+      receipt_title, net_weight, gross_weight,
+      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
+    FROM ${from}
+  ) AS goods`;
+const returningGood = sql => `WITH changed AS (${sql} RETURNING *) ${selectGoods('changed')}`;
 async function listGoods(salonId, { search = '', source = null, active = null } = {}, q) {
   const params = [salonId]; let where = 'salon_id = $1';
   if (search) { params.push(`%${String(search).replace(/[\\%_]/g, '\\$&')}%`); where += ` AND (title ILIKE $${params.length} OR article ILIKE $${params.length} OR barcode ILIKE $${params.length})`; }
   if (source === 'yclients' || source === 'loyalpro') { params.push(source); where += ` AND source = $${params.length}`; }
   if (active === true || active === false) { params.push(active); where += ` AND stock_active = $${params.length}`; }
-  const sql = `SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE ${where} ORDER BY title${q ? '' : ' LIMIT 2000'}`;
+  const sql = selectGoods(`yclients_goods_catalog WHERE ${where} ORDER BY title${q ? '' : ' LIMIT 2000'}`);
   return q ? (await q(sql, params)).rows : db.any(sql, params);
 }
-const goodById = (salonId, id) => db.oneOrNone(`SELECT ${GOOD_COLS} FROM yclients_goods_catalog WHERE salon_id = $1 AND id = $2`, [salonId, id]);
+const goodById = (salonId, id) => db.oneOrNone(selectGoods('yclients_goods_catalog WHERE salon_id = $1 AND id = $2'), [salonId, id]);
 const setGoodActiveByYcId = (salonId, ycGoodId, active) => db.query(
   'UPDATE yclients_goods_catalog SET stock_active = $3, updated_at = NOW() WHERE salon_id = $1 AND yclients_good_id = $2', [salonId, ycGoodId, !!active]);
 const updateCatalogPaths = (salonId, categoryId, path, parentId) => db.query(
@@ -113,7 +125,7 @@ module.exports = { listStorages, storageById, upsertStorage, deactivateMissingSt
   listUnits, unitById, upsertUnit, insertLocalUnit, updateUnit,
   listSuppliers, insertSupplier, updateSupplier, softDeleteSupplier,
   getSettings, saveSettings, touchCategoriesSynced,
-  listGoods, goodById, setGoodActiveByYcId, updateCatalogPaths, goodUnitsRows, txnUnitRows, distinctCategoryPaths };
+  listGoods, goodById, returningGood, setGoodActiveByYcId, updateCatalogPaths, goodUnitsRows, txnUnitRows, distinctCategoryPaths };
 
 // ── Остатки: одно правило для загрузчика и живого EXPLAIN ──
 // Правило счёта (§6.3 спеки, уточнено ревью задачи 4): локальные движения (loyalpro, inventory) считаются ВСЕГДА —
@@ -335,6 +347,7 @@ const { fromBase } = require('./model');
 Object.assign(module.exports, { COUNTED_SQL });
 
 const goodInCategory = (g, category) => category == null || g.local_category === String(category) ||
+  g.local_category?.startsWith(String(category) + ' › ') ||
   (Array.isArray(g.category_path) && g.category_path.some(n => n && String(n.id) === String(category)));
 const qtyView = (qtyBase, unitEquals) => {
   const f = fromBase(qtyBase, unitEquals);

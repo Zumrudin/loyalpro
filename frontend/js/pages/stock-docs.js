@@ -395,19 +395,21 @@ function stockDocumentClose() {
     stockEl('stockDocModal').close();
   }
 }
-async function stockOpenDocument(id) {
+async function stockOpenDocument(id, fromCard) {
+  const current = () => fromCard == null || (stockEl('stockGoodModal').open && fromCard === _stock.cardRequest);
   stockEl('stockDocModal').classList.toggle('stock-receipt-modal', false);
   if (_stockDoc.busy) return;
   const req = ++_stockDoc.request;
   try {
     const d = await stockLoadDocumentPaymentMethods(await stockApi('/documents/' + Number(id)));
-    if (req !== _stockDoc.request) return;
+    if (req !== _stockDoc.request || !current()) return;
     stockRenderDocument(d);
     _stockDoc.salePayment = null;
     stockEl('stockDocSave').hidden = true;
     stockEl('stockDocModal').showModal();
   } catch (e) {
-    stockEl('stockStatus').textContent = e.message;
+    if (req === _stockDoc.request && current())
+      stockEl(fromCard == null ? 'stockStatus' : 'stockGoodError').textContent = e.message;
   }
 }
 async function stockCancelDocument(id) {

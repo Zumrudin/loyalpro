@@ -46,7 +46,7 @@ async function main() {
     <link rel="stylesheet" href="/css/base.css"><link rel="stylesheet" href="/css/stock.css"><link rel="stylesheet" href="/css/ivory-brass.css">
     <style>#page-stock{display:block}body{padding:20px}*{animation:none!important;transition:none!important}</style>
     </head><body>${pageStock}${dialogs}<script>window.ME={role:'owner'};window.TOKEN='synthetic';window.notify=()=>{};window.navTo=()=>{};window.jrOpen=()=>{};</script>
-    <script>window.ecoLoadTechCards=()=>{};</script><script src="/js/pages/stock.js"></script><script src="/js/pages/stock-balances.js"></script><script src="/js/pages/stock-docs.js"></script><script src="/js/pages/stock-sale.js"></script><script src="/js/pages/stock-inventory.js"></script><script src="/js/pages/stock-refs.js"></script>
+    <script>window.ecoLoadTechCards=()=>{};</script><script src="/js/core/static-events.js"></script><script src="/js/core/ui-events.js"></script><script src="/js/core/dynamic-events.js"></script><script src="/js/pages/stock.js"></script><script src="/js/pages/stock-receipt.js"></script><script src="/js/pages/stock-balances.js"></script><script src="/js/pages/stock-docs.js"></script><script src="/js/pages/stock-sale.js"></script><script src="/js/pages/stock-inventory.js"></script><script src="/js/pages/stock-refs.js"></script>
     </body></html>`));
   app.get('/api/stock/dictionaries', (_, res) => res.json({ storages: [{ id: 1, title: 'Основной склад' }], units: [], suppliers: [], staff: [], categories: [] }));
   app.get('/api/stock/goods', (_, res) => res.json({ goods: [], total: 0 }));
@@ -98,15 +98,15 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll('#stockOperationsList table tbody tr').length > 0);
     assert.match(await page.$eval('#stockOperationsList', (el) => el.textContent), /Списание/);
     assert.equal(await page.$$eval('.stock-operations-table tbody tr', (nodes) => nodes.length), 3, 'combined service and search filter returns exact rows');
-    const history = await page.$('button[onclick^="stockOpenOperationHistory"]');
+    const history = await page.$('button[data-ui-click="stock-docs-11"]');
     assert.ok(history, 'history control exists');
-    const documentLink = await page.$('button[onclick^="stockOpenDocument"]');
+    const documentLink = await page.$('button[data-ui-click="stock-docs-8"]');
     assert.ok(documentLink, 'document link exists');
     await documentLink.click();
     await page.waitForSelector('#stockDocModal[open]');
     assert.match(await page.$eval('#stockDocBody', (el) => el.textContent), /Списание/);
     await page.$eval('#stockDocModal', (el) => el.close());
-    const goodLink = await page.$('button[onclick^="stockOpenGood"]');
+    const goodLink = await page.$('button[data-ui-click="stock-docs-10"]');
     assert.ok(goodLink, 'good link exists');
     await goodLink.click();
     await page.waitForSelector('#stockGoodModal[open]');
@@ -115,7 +115,7 @@ async function main() {
     await page.waitForSelector('#stockDocModal[open]');
     assert.match(await page.$eval('#stockDocBody', (el) => el.textContent), /Документ создан/);
     await page.$eval('#stockDocModal', (el) => el.close());
-    const exportButton = await page.$('button[onclick="stockExportOperations()"]');
+    const exportButton = await page.$('button[data-ui-click="stock-docs-1"]');
     assert.ok(exportButton, 'export control exists');
     const download = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('export response timeout')), 5000);
@@ -132,7 +132,7 @@ async function main() {
     assert.equal(exportResponse.status(), 200, 'export response is successful');
     assert.match(exportResponse.headers()['content-disposition'] || '', /\.xlsx/);
     await page.click('.stock-operations-menu > summary');
-    await page.click('.stock-operations-menu button[onclick="stockDocumentOpen(\'receipt\')"]');
+    await page.click('.stock-operations-menu button[data-ui-click="stock-docs-3"]');
     await page.waitForSelector('#stockDocModal[open]');
     assert.match(await page.$eval('#stockDocBody', (el) => el.textContent), /Приход/);
     await page.$eval('#stockDocModal', (el) => el.close());

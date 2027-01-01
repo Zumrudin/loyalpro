@@ -759,3 +759,73 @@ test('certificate lookup failure keeps the stock document readable without cance
   expect(get('stockDocBody').innerHTML).not.toMatch(/Отменить продажу|Принять оплату/);
   expect(get('stockDocError').textContent).toContain('Не удалось проверить');
 });
+test('local article and target stock preserve zero and can be cleared', () => {
+  const h = harness();
+  h.get('stockGoodArticle').value = ' SKU-1 ';
+  h.get('stockGoodDesired').value = '0';
+  expect(h.ctx.stockGoodFormDraft()).toMatchObject({ article: 'SKU-1', desiredAmount: 0 });
+  h.get('stockGoodArticle').value = ' ';
+  h.get('stockGoodDesired').value = '';
+  expect(h.ctx.stockGoodFormDraft()).toMatchObject({ article: null, desiredAmount: null });
+});
+test('mirrored identifiers are escaped, visible and excluded from edits', () => {
+  const h = harness();
+  const html = h.ctx.stockGoodFields({ source: 'yclients', article: '<test>', desired_amount: '2.5' });
+  expect(html).toContain('&lt;test&gt;');
+  expect(html).toContain('2.5');
+  expect(html).not.toContain('stockGoodArticle');
+  h.run("_stock.good = { source: 'yclients' }");
+  expect(Object.keys(h.ctx.stockGoodFormDraft()).sort()).toEqual(['note', 'salePrice', 'stockActive']);
+});
+test('movement rows show the localized operation and escaped storage', () => {
+  const { ctx } = harness();
+  const html = ctx.stockMovementsHtml({ movements: [{ kind: 'receipt', origin: 'loyalpro',
+    storage_title: '<Main>', occurred_at: '2026-12-01T10:00:00Z', qty_base: 1, cost: 50 }], total: 1 }, { unit: 'шт', unit_equals: 1 });
+  expect(html).toContain('Приход');
+  expect(html).toContain('&lt;Main&gt;');
+  expect(ctx.stockMovementsHtml({ movements: [], total: 0 }, {})).toContain('Движений пока нет');
+});
+test('card sidebar follows the catalog page, escapes titles and only offers quick edits for local goods', () => {
+  const h = harness();
+  h.run(`_stock.catalogPageSize = 2; _stock.catalogPage = 2;
+    _stock.goods = [{id:1},{id:2},{id:3,title:'<item>',source:'loyalpro'}, {id:4,title:'External',source:'yclients'}];
+    _stock.good = _stock.goods[2];`);
+  h.ctx.stockRenderGoodList();
+  const html = h.get('stockGoodList').innerHTML;
+  expect(html).toContain('&lt;item&gt;');
+  expect(html).toContain('data-good-quick="3"');
+  expect(html).not.toContain('data-good-quick="4"');
+  expect(html).toContain('data-good-switch="4"');
+  expect(html).not.toContain('data-good-switch="1"');
+  expect(html).toContain('aria-current="true"');
+});
+test('refusing to discard a draft blocks close and switch without loading another good', async () => {
+  const h = harness();
+  h.ctx.stockApi = jest.fn();
+  h.ctx.window.confirm.mockReturnValue(false);
+  h.ctx.stockNewGood();
+  h.get('stockGoodTitle').value = 'Draft';
+  await h.ctx.stockOpenGood(4);
+  h.ctx.stockCloseGood();
+  expect(h.ctx.stockApi).not.toHaveBeenCalled();
+  expect(h.get('stockGoodModal').open).toBe(true);
+  expect(h.get('stockGoodTitle').value).toBe('Draft');
+});
+test('card history links only positive document ids', () => {
+  const { ctx } = harness();
+  const html = ctx.stockMovementsHtml({ movements: [123, null, 'invalid'].map(document_id =>
+    ({ document_id, kind: 'receipt', qty_base: 1 })), total: 3 }, { unit_equals: 1 });
+  expect(html.match(/data-good-document=/g)).toHaveLength(1);
+  expect(html).toContain('data-good-document="123"');
+});
+test('a late movement document cannot overlay a different card', async () => {
+  const h = harness();
+  h.get('stockGoodModal').open = true;
+  h.ctx.stockApi = jest.fn().mockResolvedValue({ id: 33, kind: 'receipt' });
+  h.ctx.stockRenderDocument = jest.fn();
+  const pending = h.ctx.stockOpenDocument(33, 0);
+  h.run('++_stock.cardRequest');
+  await pending;
+  expect(h.ctx.stockRenderDocument).not.toHaveBeenCalled();
+  expect(h.get('stockDocModal').open).toBe(false);
+});

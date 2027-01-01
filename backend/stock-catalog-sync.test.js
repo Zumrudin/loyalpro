@@ -1,11 +1,13 @@
 'use strict';
 jest.mock('./services/stock/store', () => ({
+  returningGood: jest.requireActual('./services/stock/store').returningGood,
   setGoodActiveByYcId: jest.fn(async () => {}),
-  upsertStorage: jest.fn(), listUnits: jest.fn(async () => []),
+  goodById: jest.fn(), upsertStorage: jest.fn(), listUnits: jest.fn(async () => []),
 }));
 jest.mock('./services/economics/store', () => ({ upsertCatalogGood: jest.fn(async () => {}) }));
 jest.mock('./db', () => ({ db: { query: jest.fn(), one: jest.fn(), oneOrNone: jest.fn(), any: jest.fn() } }));
 
+const { db } = require('./db');
 const cs = require('./services/stock/catalog-sync');
 const { parseCatalogGood } = require('./services/economics/sync');
 const store = require('./services/stock/store');
@@ -84,6 +86,86 @@ describe('parseLocalGoodBody', () => {
   it('null допустим для необязательных', () => {
     const r = cs.parseLocalGoodBody({ ...ok, salePrice: null, actualCost: null, criticalAmount: null, serviceUnitId: null }, units);
     expect(r.salePrice).toBeNull(); expect(r.serviceUnitId).toBeNull();
+  });
+});
+
+describe('локальные реквизиты товара', () => {
+  const units = [{ id: 2, short_title: 'шт' }];
+  const item = { title: 'Крем', unitId: 2 };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    store.listUnits.mockResolvedValue(units);
+    store.goodById.mockResolvedValue({ id: 7, source: 'loyalpro' });
+    db.oneOrNone.mockResolvedValue({ id: 7 });
+    db.query.mockResolvedValue({ rowCount: 1, rows: [{ id: 7 }] });
+  });
+  it.each([{ article: 'x'.repeat(201) }, { article: 123 }, { desiredAmount: -1 },
+    { desiredAmount: true }, { desiredAmount: 0.00001 }, { desiredAmount: 1e10 },
+    { receiptTitle: 'Я'.repeat(129) }, { grossWeight: -1 }, { netWeight: 0.0001 }, { grossWeight: true },
+    { netWeight: 2, grossWeight: 1 }, { grossWeight: 1e11 }])('отклоняет %j', extra => {
+    expect(() => cs.parseLocalGoodBody({ ...item, ...extra }, units)).toThrow(expect.objectContaining({ status: 400 }));
+  });
+  it.each([[{ article: '001', desiredAmount: 2.125, stockActive: false }, '001', 2.125, false],
+    [{}, null, null, true]])('создание учитывает реквизиты и активность %j', async (extra, article, desired, active) => {
+    await cs.createLocalGood(9, 1, { ...item, ...extra });
+    const [sql, params] = db.oneOrNone.mock.calls[0];
+    const [, columns, values] = sql.match(/catalog\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)/);
+    const bound = column => params[Number(values.split(',')[columns.split(',').map(x => x.trim()).indexOf(column)].trim().slice(1)) - 1];
+    expect(bound('salon_id')).toBe(9);
+    expect(bound('article')).toBe(article);
+    expect(bound('desired_amount')).toBe(desired);
+    expect(bound('stock_active')).toBe(active);
+    expect(sql).toContain('RETURNING *');
+    expect(store.goodById).not.toHaveBeenCalled();
+  });
+  it('правка сохраняет ноль, очищает артикул и ограничена салоном', async () => {
+    await cs.updateGood(9, 7, { salonId: 8, article: '', desiredAmount: 0 });
+    const [sql, params] = db.query.mock.calls[0];
+    expect(sql).toContain('WHERE salon_id = $1 AND id = $2');
+    expect(params.slice(0, 2)).toEqual([9, 7]);
+    expect(params[Number(sql.match(/article = \$(\d+)/)[1]) - 1]).toBeNull();
+    expect(params[Number(sql.match(/desired_amount = \$(\d+)/)[1]) - 1]).toBe(0);
+  });
+  it('сохраняет артикул с ведущими нулями и очищает желаемый остаток', async () => {
+    await cs.updateGood(9, 7, { article: '0007', desiredAmount: null });
+    const [sql, params] = db.query.mock.calls[0];
+    expect(params[Number(sql.match(/article = \$(\d+)/)[1]) - 1]).toBe('0007');
+    expect(params[Number(sql.match(/desired_amount = \$(\d+)/)[1]) - 1]).toBeNull();
+  });
+  it('частичная правка оставляет пропущенные реквизиты без изменений', async () => {
+    await cs.updateGood(9, 7, { note: 'Тест' });
+    expect(db.query.mock.calls[0][0].split('RETURNING')[0]).not.toMatch(/article|desired_amount/);
+  });
+  it('возвращает записанную версию без повторного чтения товара', async () => {
+    const row = { id: 7, updated_at: '2027-01-01T10:00:00.123456Z' };
+    db.query.mockResolvedValueOnce({ rowCount: 1, rows: [row] });
+    expect(await cs.updateGood(9, 7, { salePrice: 15 })).toEqual(row);
+    expect(db.query.mock.calls[0][0]).toContain('RETURNING *');
+    expect(store.goodById).toHaveBeenCalledTimes(1);
+  });
+  it('проверяет обе массы при частичном обновлении', async () => {
+    store.goodById.mockResolvedValue({ id: 7, source: 'loyalpro', net_weight: '8.000', gross_weight: '10.100' });
+    await expect(cs.updateGood(9, 7, { grossWeight: 7 })).rejects.toMatchObject({ status: 400 });
+    await expect(cs.updateGood(9, 7, { netWeight: 10.101 })).rejects.toMatchObject({ status: 400 });
+    expect(db.query).not.toHaveBeenCalled();
+  });
+  it('определяет конфликт между чтением версии и записью', async () => {
+    const version = '2027-01-01T10:00:00.123456Z';
+    store.goodById.mockResolvedValue({ id: 7, source: 'loyalpro', updated_at: version });
+    db.query.mockResolvedValueOnce({ rowCount: 0 });
+    await expect(cs.updateGood(9, 7, { salePrice: 1, expectedUpdatedAt: version })).rejects.toMatchObject({ status: 409, code: 'stale' });
+    const [sql, params] = db.query.mock.calls[0];
+    expect(sql).toContain('WHERE salon_id = $1 AND id = $2 AND updated_at = $4::timestamptz');
+    expect(params).toEqual([9, 7, 1, version]);
+  });
+  it('отклоняет неверный формат версии', async () => {
+    await expect(cs.updateGood(9, 7, { article: '007', expectedUpdatedAt: 'не дата' })).rejects.toMatchObject({ status: 400 });
+    expect(db.query).not.toHaveBeenCalled();
+  });
+  it('у зеркала нельзя перезаписать артикул, реквизиты чека, массу и желаемый остаток', async () => {
+    store.goodById.mockResolvedValue({ id: 7, source: 'yclients' });
+    await cs.updateGood(9, 7, { article: '002', desiredAmount: 10, receiptTitle: 'Чек', netWeight: 5, grossWeight: 8 });
+    expect(db.query).not.toHaveBeenCalled();
   });
 });
 

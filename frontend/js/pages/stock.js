@@ -214,6 +214,15 @@ function stockRenderFilters() {
     _stock.dictionaries.storages.map((s) => `<option value="${Number(s.id)}">${stockEsc(s.title)}</option>`).join('');
   stockEl('stockStorage').value = selectedStorage;
   const cats = _stock.categories;
+  for (const row of _stock.dictionaries.localCategories || []) {
+    if (!row.archived || stockEl('stockActive').value !== '1') {
+      _stock.localCategories.set(row.path, row.path);
+      cats.set(row.path, row.path);
+    } else {
+      _stock.localCategories.delete(row.path);
+      cats.delete(row.path);
+    }
+  }
   for (const path of _stock.dictionaries.categories || [])
     for (let i = 0; i < (path || []).length; i++)
       cats.set(
@@ -236,7 +245,7 @@ function stockRenderFilters() {
       .join('');
   stockEl('stockCategory').value = selectedCategory;
 }
-async function stockLoadGoods() {
+async function stockLoadGoods({ keepPage = false } = {}) {
   const request = ++_stock.goodsRequest,
     f = stockFilters();
   _stock.goodsLoading = true;
@@ -255,7 +264,7 @@ async function stockLoadGoods() {
     const data = await stockApi('/goods?' + params);
     if (request !== _stock.goodsRequest) return;
     _stock.goods = data.goods || [];
-    _stock.catalogPage = 1;
+    if (!keepPage) _stock.catalogPage = 1;
     _stock.selectedGoods.clear();
     _stock.goodsLoading = false;
     stockSetGoodsExportDisabled(false);
@@ -280,3 +289,5 @@ function stockSetGoodsExportDisabled(disabled) {
   const button = tools && typeof tools.querySelector === 'function' ? tools.querySelector('[data-static-onclick="s274"]') : null;
   if (button) button.disabled = !!disabled;
 }
+
+stockEl('stockPurchaseReport')?.addEventListener('click', () => stockOpenReplenishment());
