@@ -71,7 +71,10 @@ function jrVhRender() {
   const v = journal.visits;
   if (!v?.data) return;
   const body = jrSectionBody();
-  body.innerHTML = jrVhHtml(v.data, v.filter);
+  body.innerHTML = '<div id="jrVisitHistory"></div>' + jrVhHtml(v.data, v.filter);
+  if (v.data.clientId && v.canOpenHistory && typeof mountVisitHistory === 'function') {
+    mountVisitHistory(jrEl('jrVisitHistory'), v.data.clientId);
+  }
   jrEl('jrVhFilter').onchange = e => { v.filter = e.target.value; jrVhRender(); };
   if (jrEl('jrVhBack')) jrEl('jrVhBack').onclick = () => jrSectionActive() ? jrSectionClose() : jrOpen(v.fromId);
   const guarded = fn => () => {
@@ -94,18 +97,20 @@ function jrVhRender() {
 // Embedded navigation retains the form session; standalone navigation keeps its guard.
 async function jrOpenVisits(r) {
   const phone = String(r?.clientPhone || '').replace(/\D/g, '');
+  const canOpenHistory = !!r?.ycClientId && jrCanOpenClientCard(r);
+  const query = canOpenHistory ? { ycClientId: r.ycClientId } : { phone };
   const embedded = !!jrEl('jrModalBody')?.querySelector?.('.jr-booking-layout') && typeof document?.createElement === 'function';
   if (!embedded) {
     const kind = journal.session?.edit ? jrUnsavedKind() : null;
     if (kind) return jrAskClose(kind);
     const request = ++journal.modalRequest;
     journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null;
-    journal.visits = { fromId: r?.id ?? null, phone, clientName: r?.clientName || '', filter: 'all', expanded: new Set(), data: null };
+    journal.visits = { canOpenHistory, fromId: r?.id ?? null, phone, clientName: r?.clientName || '', filter: 'all', expanded: new Set(), data: null };
     jrShowModal('История посещений', true);
     jrEl('jrModal').className = 'jr-dialog jr-dialog-wide jr-dialog-visits';
-    if (!phone) { jrEl('jrModalBody').innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — историю показать нельзя.</p>'; return false; }
+    if (!phone && !canOpenHistory) { jrEl('jrModalBody').innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — историю показать нельзя.</p>'; return false; }
     try {
-      const data = await jrApi('clients/visits?' + new URLSearchParams({ phone }));
+      const data = await jrApi('clients/visits?' + new URLSearchParams(query));
       if (request !== journal.modalRequest) return false;
       journal.visits.data = data; jrVhRender(); return true;
     } catch (e) {
@@ -117,10 +122,10 @@ async function jrOpenVisits(r) {
   const section = jrSectionOpen('История посещений', 'jr-dialog-visits');
   if (!section) return false;
   const request = section.request;
-  journal.visits = { fromId: r?.id ?? null, phone, clientName: r?.clientName || '', filter: 'all', expanded: new Set(), data: null, section };
-  if (!phone) { section.page.innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — историю показать нельзя.</p>'; return false; }
+  journal.visits = { canOpenHistory, fromId: r?.id ?? null, phone, clientName: r?.clientName || '', filter: 'all', expanded: new Set(), data: null, section };
+  if (!phone && !canOpenHistory) { section.page.innerHTML = '<p class="jr-hint">Телефон клиента неизвестен — историю показать нельзя.</p>'; return false; }
   try {
-    const data = await jrApi('clients/visits?' + new URLSearchParams({ phone }));
+    const data = await jrApi('clients/visits?' + new URLSearchParams(query));
     if (request !== journal.sectionRequest || journal.section !== section) return false;
     journal.visits.data = data;
     jrVhRender();

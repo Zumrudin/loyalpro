@@ -11,6 +11,7 @@ function createContext(api) {
   const elements = new Map();
   const document = {
     getElementById(id) {
+      if (id === 'cdGiftCertificates') return null; // Optional module is not mounted in this fixture.
       if (!elements.has(id)) elements.set(id, htmlElement());
       return elements.get(id);
     },

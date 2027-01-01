@@ -31,6 +31,17 @@ router.get('/', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
 });
 
+router.get('/:id/visit-history', auth, requireRole('owner', 'admin'), async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const history = require('../services/client-visit-history');
+    res.json(await history.load(req.user, req.params.id, req.query.page, req.query.recordId));
+  } catch (e) {
+    if (e instanceof JournalError) return res.status(e.status).json({ error: e.message });
+    res.status(503).json({ error: 'Не удалось загрузить историю посещений.' });
+  }
+});
+
 router.get('/:id', auth, async (req, res) => {
   try {
     const client = await db.oneOrNone(

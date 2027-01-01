@@ -3,6 +3,7 @@
 // ============================================================
 
 async function runMigrations(client) {
+  await client.query(VISIT_ARCHIVE_DDL);
   await client.query(LOCAL_CLIENT_PROFILE_DDL);
   await client.query(`CREATE TABLE IF NOT EXISTS patient_card_comments (
     id BIGSERIAL PRIMARY KEY, salon_id INTEGER NOT NULL REFERENCES salons(id),
@@ -4670,3 +4671,13 @@ CREATE TABLE IF NOT EXISTS notification_source_history (
   summary JSONB NOT NULL DEFAULT '{}'::jsonb, UNIQUE(salon_id,source_version)
 );`;
 module.exports.NOTIFICATION_SOURCE_DDL = NOTIFICATION_SOURCE_DDL;
+
+const VISIT_ARCHIVE_DDL = `CREATE TABLE IF NOT EXISTS visit_archive (
+  salon_id INTEGER NOT NULL REFERENCES salons(id), company_id BIGINT NOT NULL,
+  yclients_record_id BIGINT NOT NULL, yclients_client_id BIGINT, visit_at TIMESTAMPTZ NOT NULL,
+  entry JSONB NOT NULL, published BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY(salon_id,company_id,yclients_record_id)
+);
+CREATE INDEX IF NOT EXISTS visit_archive_client_history
+  ON visit_archive(salon_id,company_id,yclients_client_id,visit_at DESC,yclients_record_id DESC) WHERE published`;
+module.exports.VISIT_ARCHIVE_DDL = VISIT_ARCHIVE_DDL;

@@ -208,7 +208,11 @@ async function load(salonId, query = {}) {
     laid.length ? db.any(CONSUMABLES_SQL, [salonId, laid.map(r => Number(r.id))]) : Promise.resolve([]),
     db.any(STOCK_PURCHASES_SQL, [salonId, client?.id != null ? Number(client.id) : null, yc]),
   ]);
-  return build({ records: laid, ops, consumables, stockPurchases, outboxOf, salonName: String(salon?.name || '') });
+  const result = build({ records: laid, ops, consumables, stockPurchases, outboxOf, salonName: String(salon?.name || '') });
+  if (query.ycClientId && Number(client?.yclients_client_id) === Number(query.ycClientId)) {
+    result.clientId = Number(client.id);
+  }
+  return result;
 }
 
 module.exports = { load, build, paidDelta, dropUnlinkedTwins, RECORDS_BY_ID_SQL, RECORDS_BY_PHONE_SQL, OPS_SQL, CONSUMABLES_SQL, STOCK_PURCHASES_SQL, CAP };

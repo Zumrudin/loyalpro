@@ -174,6 +174,7 @@ async function openCD(id) {
         <div class="sc"><div class="sl">Потрачено</div><div class="sv" style="font-size:20px">${parseFloat(c.total_spent||0).toLocaleString('ru')} ₽</div></div>
         <div class="sc"><div class="sl">Визитов</div><div class="sv" style="font-size:20px">${Number(c.visits_count)||0}</div></div>
       </div>
+      <div id="cdVisitHistory"></div>
       ${cardBlock}
       ${typeof certificatesPage !== 'undefined' && certificatesPage.canView() ? '<section class="card" id="cdGiftCertificates"></section>' : ''}
       <div class="card pf-client" id="cdPaperFolder">${cdPaperFolderHtml(c.id, c.paper_folder)}</div>
@@ -195,6 +196,7 @@ async function openCD(id) {
       <div id="cardTxnsBlock_${cId(c.id)}"></div>
       <div id="cdPurchases_${cId(c.id)}"></div><div id="edClientBlock_${cId(c.id)}"></div>`;
 
+    if (typeof mountVisitHistory === 'function') mountVisitHistory(document.getElementById('cdVisitHistory'), c.id);
     cdBindPaperFolder(c.id);
     cBindProfileEditor(document.getElementById('cmBody'), c, profilePermissions, () => openCD(id));
     openModal('clientModal');
