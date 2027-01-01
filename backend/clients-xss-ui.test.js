@@ -90,7 +90,7 @@ test('openCD encodes stored HTML and other dynamic fields instead of creating ma
   expect(html).toContain('Операция &amp; проверка');
   expect(elements.get('cmTitle').textContent).toBe('<b>Клиент</b>');
   const editor = elements.get('cdProfile').children[0];
-  expect(editor.children[0].children[0].value).toBe('<b>Клиент</b>');
+  expect(editor.children[0].children[1].value).toBe('<b>Клиент</b>');
   expect(context.__injected).toBeUndefined();
   expect(context.openModal).toHaveBeenCalledWith('clientModal');
 });

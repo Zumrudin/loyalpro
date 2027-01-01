@@ -220,50 +220,74 @@ async function openCD(id, { isCurrent, section = 'profile' } = {}) {
     const { client: c, history, profilePermissions } = await api('GET', '/api/clients/' + id);
     if (!canRender()) return;
     title.textContent = c.name || 'Карточка пациента';
+    const icon = key => typeof jrIcon === 'function' ? jrIcon(key) : '';
     const sections = [
-      ['profile', 'Данные пациента', `<div class="cd-profile">
+      ['profile', 'Карточка клиента', `<div class="cd-profile">
         <div id="cdProfile"></div>
         <aside class="cd-profile-summary">
-          <div class="cd-avatar" id="cdAvatar" aria-hidden="true">${esc(avi(c.name))}</div>
-          <span class="badge ${LVL_B[c.loyalty_level] || 'bgr'}">${LVL_L[c.loyalty_level] || 'Уровень не назначен'}</span>
+          <div class="cd-avatar" aria-hidden="true">${icon('user')}</div>
+          <div id="cdCommentsHome"><div id="cdComments"></div></div>
         </aside>
-      </div>`],
-      ['loyalty', 'Лояльность', cdLoyaltyHtml(c, history)],
-      ['purchases', 'Покупки', `<div id="cdPurchases_${id}"></div>`],
+      </div>`, 'user'],
+      ['stats', 'Статистика', `<h3>Статистика</h3><dl class="cd-stats">
+        <dt>Визитов</dt><dd>${Number(c.visits_count)||0}</dd>
+        <dt>Последний визит</dt><dd>${c.last_visit_at ? new Date(c.last_visit_at).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'}) : '—'}</dd>
+        <dt>Потрачено</dt><dd>${Number(c.total_spent||0).toLocaleString('ru')} ₽</dd>
+        <dt>Уровень лояльности</dt><dd>${LVL_L[c.loyalty_level] || '—'}</dd>
+        <dt>Бонусы</dt><dd>${Number(c.bonus_balance||0).toLocaleString('ru')}</dd>
+      </dl>`, 'list'],
+      ['loyalty', 'Лояльность', cdLoyaltyHtml(c, history), 'loyalty'],
+      ['comments', 'История комментариев', '<div id="cdCommentsFull"></div>', 'chat'],
+      ['purchases', 'Покупки', `<div id="cdPurchases_${id}"></div>`, 'box'],
       ['documents', 'Документы', `<div class="card pf-client" id="cdPaperFolder">${cdPaperFolderHtml(id, c.paper_folder)}</div>
-        <div id="edClientBlock_${cId(c.id)}"></div>`],
+        <div id="edClientBlock_${cId(c.id)}"></div>`, 'folder'],
     ];
     if (typeof mountVisitHistory === 'function' && typeof ME !== 'undefined' && ['owner', 'admin'].includes(ME?.role) &&
       (typeof _navAllowed !== 'function' || _navAllowed('clients'))) {
-      sections.splice(1, 0, ['visits', 'История посещений', '<div id="cdVisitHistory"></div>']);
+      sections.splice(1, 0, ['visits', 'История посещений', '<div id="cdVisitHistory"></div>', 'clock']);
+    }
+    if (profilePermissions?.viewPrescription) {
+      sections.push(['sheets', 'Лист назначения', '<div id="cdSheets"></div>', 'file']);
     }
     if (typeof certificatesPage !== 'undefined' && certificatesPage.canView()) {
-      sections.push(['certificates', 'Сертификаты', '<div class="card" id="cdGiftCertificates"></div>']);
+      sections.push(['certificates', 'Сертификаты', '<div class="card" id="cdGiftCertificates"></div>', 'card']);
     }
     if (!sections.some(([key]) => key === section)) section = 'profile';
+    const control = ([key, label, , symbol]) => `<button type="button" data-cd-section="${key}" aria-pressed="${key === section}" aria-controls="cd-panel-${key}">${icon(symbol)}<span>${label}</span></button>`;
+    const tools = [['sheets','Лист назначения','file'], ['medical','Медкарта','medcard'], ['visits','История посещений','clock'],
+      ['loyalty','Лояльность','loyalty'], ['accounts','Счета клиента','wallet'], ['comments','История комментариев','file']];
     body.innerHTML = `
       <nav class="cd-nav" aria-label="Разделы карточки">
-        ${sections.map(([key, label]) => `<button type="button" data-cd-section="${key}" aria-pressed="${key === section}" aria-controls="cd-panel-${key}">${label}</button>`).join('')}
+        <div class="cd-links">${sections.map(control).join('')}</div>
+        <div class="cd-tools">${tools.map(([key,label,symbol]) => {
+          const item = sections.find(s => s[0] === key);
+          return item ? control(item) : `<button type="button" disabled title="Раздел недоступен">${icon(symbol)}<span>${label}</span></button>`;
+        }).join('')}</div>
       </nav>
       <div class="cd-content">
         ${sections.map(([key, label, content]) => `<section id="cd-panel-${key}" aria-label="${label}" data-cd-panel="${key}"${key === section ? '' : ' hidden'}>${content}</section>`).join('')}
       </div>`;
     const buttons = body.querySelectorAll('[data-cd-section]');
     const panels = body.querySelectorAll('[data-cd-panel]');
-    buttons.forEach(button => {
-      button.onclick = () => {
-        buttons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
-        panels.forEach(panel => { panel.hidden = panel.dataset.cdPanel !== button.dataset.cdSection; });
-        if (button.dataset.cdSection === 'visits') expandVisits();
-        body.querySelector('.cd-content').scrollTop = 0;
-      };
-    });
+    const comments = document.getElementById('cdComments');
+    if (comments && typeof mountClientComments === 'function') mountClientComments(comments, id, profilePermissions || {});
+    function selectSection(key) {
+      buttons.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.cdSection === key)));
+      panels.forEach(panel => { panel.hidden = panel.dataset.cdPanel !== key; });
+      const link = body.querySelector('.cd-links [aria-pressed="true"]');
+      link?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (key === 'visits') expandVisits();
+      if (key === 'sheets') cdLoadSheets(document.getElementById('cdSheets'), id);
+      if (comments && (key === 'comments' || key === 'profile')) {
+        document.getElementById(key === 'comments' ? 'cdCommentsFull' : 'cdCommentsHome').append(comments);
+      }
+      body.querySelector('.cd-content').scrollTop = 0;
+    }
+    buttons.forEach(button => { button.onclick = () => selectSection(button.dataset.cdSection); });
 
     cBindProfileEditor(document.getElementById('cdProfile'), c, profilePermissions, () => {
       if (!active()) return;
       title.textContent = c.name || 'Карточка пациента';
-      const avatar = document.getElementById('cdAvatar');
-      if (avatar) avatar.textContent = avi(c.name);
     }, { expanded: true });
 
     const visits = document.getElementById('cdVisitHistory');
@@ -273,8 +297,8 @@ async function openCD(id, { isCurrent, section = 'profile' } = {}) {
     }
     if (visits) {
       mountVisitHistory(visits, id);
-      if (section === 'visits') expandVisits();
     }
+    if (section !== 'profile') selectSection(section);
     cdBindPaperFolder(c.id);
     const certificates = document.getElementById('cdGiftCertificates');
     if (certificates) certificatesPage.mountClient(certificates, () => id);
@@ -521,26 +545,37 @@ function cBindProfileEditor(host, client, rights, saved, { expanded = false } = 
     summary.textContent = 'Изменить данные клиента';
     editor.append(summary);
   }
-  const labels = [['name', 'ФИО', 'text', client.name], ['phone', 'Телефон с кодом страны', 'tel', client.phone]];
-  if (expanded) {
-    const birthday = client.birthday && new Date(client.birthday);
-    labels.push(
-      ['email', 'Электронная почта', 'email', client.email],
-      ['birthday', 'Дата рождения', 'text', birthday && Number.isFinite(birthday.getTime())
-        ? birthday.toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow' }) : ''],
-      ['contract', 'Номер договора', 'text', client.yclients_data?.custom_fields?.['nomer-dogovra']],
-      ['note', 'Примечание', 'textarea', client.yclients_data?.comment],
-    );
-    if (client.yclients_card_number || client.yclients_card_id) {
-      labels.push(['card', 'Карта лояльности', 'text', client.yclients_card_number || client.yclients_card_id]);
-    }
-  }
+  const labels = expanded ? cProfileFields(client) : [
+    ['name', 'ФИО', 'text', client.name],
+    ['phone', 'Телефон с кодом страны', 'tel', client.phone],
+  ];
   const fields = {};
   for (const [key, title, type, value] of labels) {
     const editable = (key === 'name' || key === 'phone') && rights?.[key];
     if (!expanded && !editable) continue;
-    const label = document.createElement('label');
-    label.textContent = title;
+    const grouped = expanded && (key === 'birthday' || key === 'category');
+    const label = document.createElement(grouped ? 'div' : 'label');
+    if (expanded) {
+      label.className = 'cd-profile-field cd-field-' + key;
+      const caption = document.createElement('span');
+      caption.className = 'cd-profile-label';
+      caption.textContent = title;
+      label.append(caption);
+    } else {
+      label.textContent = title;
+    }
+    if (grouped) {
+      const group = document.createElement('div');
+      group.className = 'cd-field-values';
+      for (const part of value.length ? value : ['—']) {
+        const span = document.createElement('span');
+        span.textContent = part;
+        group.append(span);
+      }
+      label.append(group);
+      editor.append(label);
+      continue;
+    }
     const input = document.createElement(type === 'textarea' ? 'textarea' : 'input');
     if (type !== 'textarea') input.type = type;
     input.value = String(value ?? '');
@@ -592,4 +627,67 @@ function cBindProfileEditor(host, client, rights, saved, { expanded = false } = 
     finally { save.disabled = false; }
   };
   return editor;
+}
+
+function cProfileFields(client) {
+  const yc = client.yclients_data || {};
+  const categories = Array.isArray(yc.categories)
+    ? yc.categories.map(category => category?.title).filter(title => typeof title === 'string' && title.trim())
+    : [];
+  const birthDate = client.birthday || yc.birth_date;
+  const birthday = birthDate && new Date(birthDate);
+  const sex = ['Неизвестно', 'Мужской', 'Женский'];
+  const importance = ['Без класса важности', 'Бронза', 'Серебро', 'Золото'];
+  return [
+    ['name', 'Имя', 'text', client.name],
+    ['patronymic', 'Отчество', 'text', yc.patronymic],
+    ['surname', 'Фамилия', 'text', yc.surname],
+    ['phone', 'Сотовый', 'tel', client.phone],
+    ['additionalPhone', 'Дополнительный телефон', 'tel', yc.additional_phone || yc.phone2],
+    ['email', 'E-mail', 'email', client.email || yc.email],
+    ['category', 'Категория', 'text', categories],
+    ['sex', 'Пол', 'text', yc.sex || sex[yc.sex_id]],
+    ['importance', 'Важность', 'text', yc.importance || importance[yc.importance_id]],
+    ['discount', 'Скидка', 'text', yc.discount === 0 || yc.discount ? String(yc.discount) + ' %' : ''],
+    ['card', 'Номер карты', 'text', client.yclients_card_number || yc.card],
+    ['birthday', 'Дата рождения', 'text', birthday && Number.isFinite(birthday.getTime())
+      ? new Intl.DateTimeFormat('ru-RU', {day:'numeric', month:'long', year:'numeric', timeZone:'Europe/Moscow'})
+          .formatToParts(birthday).filter(part => part.type !== 'literal').map(part => part.value)
+        : ['—','—','—']],
+    ['contract', 'Номер договора', 'text', yc.custom_fields?.['nomer-dogovra']],
+    ['note', 'Примечание', 'textarea', yc.comment],
+  ];
+}
+
+// Client-level list, independent of the currently selected journal appointment.
+async function cdLoadSheets(host, clientId, page = 1) {
+  if (!host || host.dataset.loading) return;
+  host.dataset.loading = 'true';
+  host.innerHTML = '<p role="status">Загружаем назначения…</p>';
+  try {
+    const { rows, total } = await api('GET', '/api/home-care?' + new URLSearchParams({ client_id: clientId, page, limit: 20 }));
+    if (!host.isConnected) return;
+    const date = value => value ? new Date(value).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow' }) : '—';
+    host.innerHTML = '<h3>Лист назначения</h3>' + (rows.map(row => `
+      <article class="cd-sheet">
+        <div><strong>${date(row.created_at)} · ${esc(row.specialist_name || 'Специалист не указан')}</strong>
+        <p>${row.start_date ? 'Курс с ' + date(row.start_date) : ''}${row.end_date ? ' по ' + date(row.end_date) : ''}</p>
+        <p>${esc(row.notes || '')}</p></div>
+        <button type="button" class="btn btn-sec" data-preview="${cId(row.id)}">Просмотр</button>
+        <button type="button" class="btn btn-sec" data-pdf="${cId(row.id)}">PDF</button>
+      </article>`).join('') || '<p class="empty">Назначений пока нет.</p>') +
+      `<div class="cd-pages">${page > 1 ? '<button class="btn btn-sec" data-step="-1">Новее</button>' : ''}
+      ${page * 20 < total ? '<button class="btn btn-sec" data-step="1">Старее</button>' : ''}</div>`;
+    host.onclick = event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const { preview, pdf, step } = button.dataset;
+      if (preview) hcPrintById(cId(preview));
+      if (pdf) hcDownloadPdf(cId(pdf));
+      if (step) cdLoadSheets(host, clientId, page + Number(step));
+    };
+  } catch (e) {
+    host.innerHTML = '<p role="alert">Не удалось загрузить назначения.</p><button class="btn btn-sec">Повторить</button>';
+    host.querySelector('button').onclick = () => cdLoadSheets(host, clientId, page);
+  } finally { delete host.dataset.loading; }
 }

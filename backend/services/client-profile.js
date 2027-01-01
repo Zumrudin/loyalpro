@@ -8,6 +8,9 @@ const { parsePhoneNumberFromString } = require('../../frontend/vendor/libphonenu
 async function permissions(user) {
   const access = await getAppointmentAccess(user);
   return {
+    viewPrescription: access.viewPrescription,
+    addHistoryComment: access.addHistoryComment,
+    deleteOwnHistoryComment: access.deleteOwnHistoryComment,
     name: ['owner','admin','admin_cashier'].includes(user.role) && access.editClientName,
     phone: ['owner','admin'].includes(user.role) && access.viewPhone && access.editClientPhone,
   };

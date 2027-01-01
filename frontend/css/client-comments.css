@@ -1,0 +1,106 @@
+.cd-comments {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+  text-align: left;
+}
+
+.cd-comments-title {
+  color: var(--t1);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.cd-comments-list {
+  max-height: 28rem;
+  overflow: auto;
+  border: 1px solid var(--bd);
+  border-radius: var(--r);
+  background: var(--card);
+}
+
+.cd-comments-list:empty,
+.cd-comments-status:empty,
+.cd-comments [hidden] {
+  display: none;
+}
+
+.cd-comments-list:focus-visible {
+  outline: 2px solid var(--t2);
+  outline-offset: 2px;
+}
+
+.cd-comments-item {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.cd-comments-item + .cd-comments-item {
+  border-top: 1px solid var(--bd);
+}
+
+.cd-comments-author {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.cd-comments-author time {
+  display: block;
+  margin-top: 2px;
+  color: var(--t2);
+  font-size: 12px;
+}
+
+.cd-comments-avatar {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--as);
+  color: var(--t1);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.cd-comments-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.cd-comments-empty,
+.cd-comments-status {
+  color: var(--t2);
+  font-size: 13px;
+}
+
+.cd-comments-empty {
+  padding: 14px;
+}
+
+.cd-comments-form,
+.cd-comments-form label {
+  display: grid;
+  gap: 6px;
+}
+
+.cd-comments-form label {
+  color: var(--t2);
+  font-size: 13px;
+}
+
+.cd-comments-form textarea {
+  background: var(--card);
+  resize: vertical;
+}
+
+.cd-comments button {
+  justify-self: start;
+  min-height: 24px;
+}

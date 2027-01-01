@@ -66,13 +66,13 @@ test('the card opens straight into its profile while the loyalty history is load
   assert.match(body.innerHTML, /data-cd-panel="loyalty" hidden/);
   const editor = profile.children[0];
   assert.equal(editor.tagName, 'div');
-  const inputs = editor.children.filter(field => field.tagName === 'label').map(field => field.children[0]);
+  const inputs = editor.children.filter(field => field.tagName === 'label').map(field => field.children[1]);
   assert.equal(inputs[0].value, 'Тестовый пациент');
-  assert.equal(inputs[1].type, 'tel');
-  assert.equal(inputs[1].readOnly, true);
+  assert.equal(inputs[3].type, 'tel');
+  assert.equal(inputs[3].readOnly, true);
 
   inputs[0].value = 'Обновлённое имя';
-  inputs[1].value = 'Попытка правки без права';
+  inputs[3].value = 'Попытка правки без права';
   await editor.children.find(child => child.tagName === 'button').onclick();
   assert.equal(title.textContent, 'Обновлённое имя');
   assert.equal(writes.length, 1);
@@ -93,18 +93,34 @@ test('the card displays profile metadata as read-only when editing is unavailabl
   const { context } = setup();
   const editor = context.cBindProfileEditor(node('section'), {
     id: 1, name: 'Тестовый пациент', email: 'test@example.invalid', birthday: '2000-02-29',
-    yclients_data: { comment: 'Тестовая строка\nВторая строка', custom_fields: { 'nomer-dogovra': 'ТЕСТ-ДОГОВОР' } },
+    yclients_data: {
+      comment: 'Тестовая строка\nВторая строка', custom_fields: { 'nomer-dogovra': 'ТЕСТ-ДОГОВОР' },
+      categories: [{ title: 'Тестовая категория' }, { title: 'Другая категория' }],
+      discount: 0, sex_id: 2, importance_id: 0, surname: 'Тестовая фамилия',
+    },
     yclients_card_number: 'ТЕСТ-КАРТА',
   }, {}, () => {}, { expanded: true });
 
-  assert.ok(editor.children.every(label => label.tagName === 'label' && label.children[0].readOnly));
-  const fields = Object.fromEntries(editor.children.map(label => [label.textContent, label.children[0]]));
-  assert.equal(fields['Электронная почта'].value, 'test@example.invalid');
-  assert.equal(fields['Дата рождения'].value, '29.02.2000');
+  assert.ok(editor.children.every(label => label.tagName === 'div' || label.children[1].readOnly));
+  const fields = Object.fromEntries(editor.children.map(label => [label.children[0].textContent, label.children[1]]));
+  assert.deepEqual(Object.keys(fields), [
+    'Имя', 'Отчество', 'Фамилия', 'Сотовый', 'Дополнительный телефон', 'E-mail', 'Категория',
+    'Пол', 'Важность', 'Скидка', 'Номер карты', 'Дата рождения', 'Номер договора', 'Примечание',
+  ]);
+  assert.equal(fields['Имя'].value, 'Тестовый пациент');
+  assert.equal(fields['Отчество'].value, '');
+  assert.equal(fields['Фамилия'].value, 'Тестовая фамилия');
+  assert.equal(fields['Дополнительный телефон'].value, '');
+  assert.equal(fields['E-mail'].value, 'test@example.invalid');
+  assert.deepEqual(fields['Категория'].children.map(part => part.textContent), ['Тестовая категория', 'Другая категория']);
+  assert.equal(fields['Пол'].value, 'Женский');
+  assert.equal(fields['Важность'].value, 'Без класса важности');
+  assert.equal(fields['Скидка'].value, '0 %');
+  assert.deepEqual(fields['Дата рождения'].children.map(part => part.textContent), ['29', 'февраля', '2000']);
   assert.equal(fields['Номер договора'].value, 'ТЕСТ-ДОГОВОР');
   assert.equal(fields['Примечание'].tagName, 'textarea');
   assert.equal(fields['Примечание'].value, 'Тестовая строка\nВторая строка');
-  assert.equal(fields['Карта лояльности'].value, 'ТЕСТ-КАРТА');
+  assert.equal(fields['Номер карты'].value, 'ТЕСТ-КАРТА');
 });
 
 test('a late or failed card request cannot overwrite another card or reopen a closed one', async () => {
@@ -159,4 +175,36 @@ test('sync refreshes loyalty only while its originating card remains open', asyn
   requests.get(path).resolve({ ok: true, transactionsImported: 0 });
   await third;
   assert.deepEqual(refreshed, [[1, 'loyalty']]);
+});
+
+test('card actions use profile permissions and keep unavailable journal tools disabled', async () => {
+  for (const viewPrescription of [true, false]) {
+    const fixture = setup();
+    const opened = fixture.context.openCD(8);
+    respond(fixture, 8, 'Тест', { viewPrescription });
+    await opened;
+    const html = fixture.body.innerHTML;
+    assert.equal(html.includes('data-cd-section="sheets"'), viewPrescription);
+    assert.match(html, /disabled[^>]*><span>Медкарта/);
+    assert.match(html, /disabled[^>]*><span>Счета клиента/);
+    assert.match(html, /id="cdCommentsHome"/);
+    assert.match(html, /data-cd-panel="comments" hidden/);
+  }
+});
+
+test('sheets fetch the current client only and ignore a disconnected host', async () => {
+  const { context, requests } = setup();
+  context.URLSearchParams = URLSearchParams;
+  const host = { isConnected: true, dataset: {} };
+  const load = context.cdLoadSheets(host, 8);
+  requests.get('/api/home-care?client_id=8&page=1&limit=20').resolve({rows:[{ id:12 }],total:21});
+  await load;
+  assert.match(host.innerHTML, /data-preview="12"/);
+  assert.match(host.innerHTML, /data-pdf="12"/);
+  assert.match(host.innerHTML, /data-step="1"/);
+  const next = context.cdLoadSheets(host, 8, 2);
+  host.isConnected = false;
+  requests.get('/api/home-care?client_id=8&page=2&limit=20').resolve({rows:[{id:15}],total:21});
+  await next;
+  assert.doesNotMatch(host.innerHTML, /data-preview="15"/);
 });

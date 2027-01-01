@@ -7,10 +7,11 @@ const profile = require('./services/client-profile');
 const user = role => ({role,salonId:3,userId:2});
 beforeEach(() => { jest.resetAllMocks(); db.oneOrNone.mockResolvedValue(null); });
 test('role defaults and explicit grants respect the phone role limit',async () => {
-  expect(await profile.permissions(user('admin'))).toEqual({name:true,phone:true});
-  expect(await profile.permissions(user('admin_cashier'))).toEqual({name:true,phone:false});
+  expect(await profile.permissions(user('admin'))).toEqual({name:true,phone:true,viewPrescription:true,addHistoryComment:true,deleteOwnHistoryComment:true});
+  expect(await profile.permissions(user('admin_cashier'))).toMatchObject({name:true,phone:false});
   expect(access.selectedActions('specialist',{appointment_actions:['editClientName','editClientPhone']})).toEqual([]);
   db.oneOrNone.mockResolvedValue({appointment_actions:['editClientPhone','viewPhone']});
+  expect(await profile.permissions(user('admin'))).toMatchObject({viewPrescription:false,addHistoryComment:false,deleteOwnHistoryComment:false});
   await expect(profile.update(user('admin_cashier'),9,{phone:{}})).rejects.toMatchObject({status:403});
   expect(withTransaction).not.toHaveBeenCalled();
 });
