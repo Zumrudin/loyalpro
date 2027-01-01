@@ -23,7 +23,7 @@ function actionFor(method, path) {
   return 'view';
 }
 function restrictedRead(path) {
-  return ['/operations','/operations/export.csv','/accounts','/references','/recipients','/filter-options','/cashboxes'].includes(path) ||
+  return ['/reports/journal-details','/operations','/operations/export.csv','/accounts','/references','/recipients','/filter-options','/cashboxes'].includes(path) ||
     /^\/operations\/\d+$/.test(path) || /^\/cashboxes\/-?\d+\/activity$/.test(path) ||
     /^\/reports\/(?:options|drilldown(?:\/export\.xlsx)?|(?:documents|period|pnl|day|day-summary|day-visits)(?:\/export\.(?:csv|xlsx))?)$/.test(path) ||
     /^\/exchange\/(?:operations\/)?export\.xlsx$/.test(path);

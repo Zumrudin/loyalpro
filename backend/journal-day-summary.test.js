@@ -76,6 +76,9 @@ test('load overlays local create/edit data and returns the exact summary contrac
     loyaltyAmount: 20.2, abonementRefunds: 0, goodsAmount: 75.55, pendingCount: 2,
   });
   expect(db.oneOrNone).toHaveBeenCalledWith(summary.SUMMARY_SQL, [7, '2030-04-01']);
+  const details = await summary.load(7,'2030-04-01',null,{key:'bookedAmount',limit:25,offset:0});
+  expect(details).toMatchObject({total:3, contributionTotal:125.3});
+  expect(details.rows.map(r => r.contribution)).toEqual([120,0.3,5]);
 });
 
 test('single read-only query scopes finance, records, and outbox by salon and date', async () => {

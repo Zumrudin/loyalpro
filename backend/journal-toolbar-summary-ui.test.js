@@ -66,3 +66,19 @@ test('summary errors render a retry action and do not turn unknown values into z
   expect(h.get('jrSummaryPopup').innerHTML).toContain('0 ₽');
   expect(h.get('jrSummaryPopup').innerHTML).toContain('—');
 });
+
+test('day links follow view and reports grants, including zero and scoped rows', () => {
+  const h = harness();
+  const data = {date:'2027-01-01', cash:0, total:0, bookedAmount:20, completedAmount:0, loyaltyAmount:0};
+  const render = () => { h.context.jrSummaryRender(data); return h.get('jrSummaryPopup').innerHTML; };
+  expect(render()).not.toContain('href=');
+  h.context.finCan = action => action === 'view';
+  expect(render()).toContain('#finance/operations/day/2027-01-01/cash"');
+  expect(render()).not.toContain('/bookedAmount');
+  h.context.finCan = () => true;
+  h.context.window.financeGrants = {accountRestricted:true};
+  expect(render()).not.toContain('/loyaltyAmount');
+  data.scoped = true;
+  expect(render().match(/href=/g)).toHaveLength(2);
+  expect(render()).toContain('/completedAmount');
+});

@@ -97,7 +97,8 @@ const socket = process.env.FINANCE_TEST_SOCKET;
         INSERT INTO finance_refunds VALUES(1,81,83,23500),(1,82,84,14000)`);
       const sale=await r.day(1,f());
       expect(sale.summary).toMatchObject({income:16600,expense:15,net:16585});
-      expect(sale.journalDaily.total).toBe(54085);
+      // The journal reports receipts only. The 15 expense stays in the financial summary above.
+      expect(sale.journalDaily.total).toBe(54100);
       expect(sale.metrics.cash).toBe(16600);
       expect((await r.period(1,f({kind:'abonement_sale'}))).summary.income).toBe(16500);
       const later=await r.day(1,f({from:'2026-12-02',to:'2026-12-02'}));
@@ -274,4 +275,49 @@ const socket = process.env.FINANCE_TEST_SOCKET;
     } finally {await client.query('ROLLBACK');}
   });
 
+  test('journal detail preserves Moscow day, original signs, scoped visits and all loyalty sources', async () => {
+    const summary = require('./services/journal/day-summary');
+    const date = '2027-01-01';
+    await client.query('BEGIN');
+    try {
+      await client.query(`INSERT INTO finance_operations(id,salon_id,op_date,kind,method,amount,status,yclients_record_id) VALUES
+        (851,1,'2027-01-01','visit_payment','cash',700,'confirmed',811),
+        (852,1,'2027-01-01','goods_sale','card',100,'confirmed',null),
+        (853,1,'2027-01-01','visit_payment','card',200,'confirmed',null),
+        (854,1,'2027-01-01','other_income','other',50,'confirmed',null),
+        (855,1,'2027-01-01','bonus_redemption','bonus',-70,'confirmed',811),
+        (856,1,'2027-01-01','payment_reversal','bonus',10,'confirmed',811),
+        (857,1,'2027-01-01','manual_expense','cash',-500,'confirmed',null),
+        (858,2,'2027-01-01','visit_payment','cash',999,'confirmed',null),
+        (859,1,'2026-12-31','abonement_sale','card',200,'confirmed',null),
+        (860,1,'2027-01-01','payment_reversal','card',-200,'confirmed',null),
+        (861,1,'2027-01-01','visit_payment','cash',888,'queued',null);
+        INSERT INTO finance_refunds VALUES(1,859,860,200);
+        INSERT INTO abonement_visit_uses(salon_id,record_id,amount,visit_at) VALUES
+        (1,812,150,'2026-12-31T21:00Z'),(1,813,999,'2027-01-01T21:00Z'),(2,814,999,'2026-12-31T21:00Z');
+        INSERT INTO records(id,salon_id,yclients_record_id,visit_date,raw_payload) VALUES
+        (811,1,811,'2027-01-01','{"id":811,"staff_id":1,"datetime":"2026-12-31T21:01Z","attendance":1,"services":[{"cost":600,"cost_to_pay":500}]}'),
+        (812,1,812,'2027-01-01','{"id":812,"staff_id":2,"datetime":"2027-01-01T11:00","attendance":-1,"services":[{"cost":250}]}'),
+        (813,1,813,'2027-01-01','{"id":813,"staff_id":1,"datetime":"2027-01-01T11:00","deleted":true,"services":[{"cost":300}]}')`);
+      const totals = await summary.load(1,date);
+      expect(totals).toMatchObject({total:1050,cash:700,cashless:300,otherAmount:50,goodsAmount:100,
+        abonementRefunds:200,loyaltyAmount:250,completedAmount:500,bookedAmount:750});
+      const {daily, operations} = require('./services/journal/day-filters');
+      for (const [key, condition] of Object.entries(operations)) {
+        const sql = `SELECT SUM(f.amount) AS amount FROM finance_operations f WHERE f.salon_id=$1
+          AND f.op_date=$2 AND ${daily} AND (${condition})`;
+        const {amount} = await db.oneOrNone(sql,[1,date]);
+        expect(Number(amount)*(key==='abonementRefunds' ? -1 : 1)).toBe(totals[key]);
+      }
+      for (const key of ['bookedAmount','completedAmount','loyaltyAmount']) {
+        const details = await summary.load(1,date,null,{key,limit:25,offset:0});
+        expect(details.contributionTotal).toBe(totals[key]);
+        if (key === 'loyaltyAmount') expect(details.rows.map(r => r.contribution)).toEqual(expect.arrayContaining([70,-10,150,40]));
+      }
+      const page = await summary.load(1,date,null,{key:'bookedAmount',limit:1,offset:1});
+      expect(page).toMatchObject({total:2,contributionTotal:750,rows:[{contribution:250}]});
+      const scoped = await summary.load(1,date,{staff:id=>id===1},{key:'bookedAmount',limit:25,offset:0});
+      expect(scoped).toMatchObject({scoped:true,total:1,contributionTotal:500});
+    } finally { await client.query('ROLLBACK'); }
+  });
 });

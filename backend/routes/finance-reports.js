@@ -95,6 +95,28 @@ const visitData = async (req, exportAll = false) => {
     exportAll
   });
 };
+router.get('/reports/journal-details', wrap(async (req, res) => {
+  const {date, summaryKey: key, limit, offset} = req.query;
+  if (!date || !['bookedAmount','completedAmount','loyaltyAmount'].includes(key)) {
+    throw new reports.ReportInputError('Укажите день и показатель журнала.');
+  }
+  const f = reports.filters({from: date, to: date, limit, offset});
+  const cutoff = require('../services/finance-access-policy').historyCutoff(req.financeAccess);
+  const denied = () => { throw new reports.ReportInputError('Нет доступа к детализации за этот день.', 403); };
+  if (cutoff && date < cutoff || req.financeAccess?.accounts != null && key === 'loyaltyAmount') denied();
+  const access = await require('../services/journal-access').getJournalAccess(req.user);
+  if (!access?.showStats) denied();
+  let scope;
+  try {
+    scope = await require('../services/journal/scope').resolve(req.user.salonId, access);
+  } catch (e) {
+    if (e.status === 403) denied();
+    throw e;
+  }
+  if (!scope.date(date) || scope.ids && key === 'loyaltyAmount') denied();
+  const summary = require('../services/journal/day-summary');
+  res.json(await summary.load(req.user.salonId, date, scope.ids ? scope : null, {key, limit:f.limit, offset:f.offset}));
+}));
 router.get('/reports/day-visits', wrap(async (req, res) => res.json(await visitData(req))));
 router.get('/reports/day-visits/export.xlsx', wrap(async (req, res) => {
   const d = await visitData(req, true);

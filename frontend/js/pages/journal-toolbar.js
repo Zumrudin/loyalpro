@@ -135,7 +135,7 @@ function jrToolbarPopupToggle(kind, button) {
   journal.toolbarPopupButton = button;
   journal.toolbarPopupId = popup.id;
   button?.setAttribute('aria-expanded', 'true');
-  const first = kind === 'sale' ? `[data-jr-sale="${jrFirstSale()}"]` : 'input,button';
+  const first = kind === 'sale' ? `[data-jr-sale="${jrFirstSale()}"]` : 'input,button,a[href]';
   popup.querySelector(first)?.focus();
 }
 function jrToolbarScaleRender(popup) {
@@ -174,7 +174,7 @@ function jrToolbarMobileTools(popup) {
         journal.toolbarPopupButton = sliders;
         sliders?.setAttribute('aria-expanded', 'true');
         const current = document.getElementById(journal.toolbarPopupId);
-        if (!current?.querySelector('input,button')) sliders?.focus?.();
+        if (!current?.querySelector('input,button,a[href]')) sliders?.focus?.();
       }
     };
   });
@@ -186,21 +186,33 @@ function jrSummaryRender(data) {
   if (data.loading) { popup.innerHTML = '<p>Загрузка сводки…</p>'; if (total) total.textContent = '—'; return; }
   if (data.error) { popup.innerHTML = `<p class="jr-summary-error">${jrToolbarEscape(data.error)}</p><button type="button" class="btn btn-sec jr-summary-retry" data-summary-retry>Повторить</button>`; popup.querySelector('[data-summary-retry]').onclick = () => jrSummaryLoad(data.date); if (total) total.textContent = '—'; return; }
   const services = [
-    ['Выполнено на сумму', data.completedAmount, 'Стоимость услуг в визитах со статусом «Клиент пришёл».'],
-    ['Записей на сумму', data.bookedAmount, 'Сумма к оплате по всем неудалённым записям дня, включая неявки.'],
+    ['completedAmount', 'Выполнено на сумму', data.completedAmount, 'Стоимость услуг в визитах со статусом «Клиент пришёл».'],
+    ['bookedAmount', 'Записей на сумму', data.bookedAmount, 'Сумма к оплате по всем неудалённым записям дня, включая неявки.'],
   ];
   const rows = data.scoped ? services : [
-    ['Поступили в кассу', data.total, 'Поступления за день с учётом товаров. Возвраты абонементов показаны отдельно.'],
-    ['Оплата наличными', data.cash, 'Подтверждённые оплаты наличными. Возвраты абонементов показаны отдельно.'],
-    ['Оплата безналичными', data.cashless, 'Подтверждённые безналичные оплаты. Возвраты абонементов показаны отдельно.'],
+    ['total', 'Поступили в кассу', data.total, 'Поступления за день с учётом товаров. Возвраты абонементов показаны отдельно.'],
+    ['cash', 'Оплата наличными', data.cash, 'Подтверждённые оплаты наличными. Возвраты абонементов показаны отдельно.'],
+    ['cashless', 'Оплата безналичными', data.cashless, 'Подтверждённые безналичные оплаты. Возвраты абонементов показаны отдельно.'],
     ...services,
-    ['Лояльность на сумму', data.loyaltyAmount, 'Стоимость услуг, оплаченных абонементами, учитывается на дату визита. Списанные бонусы учитываются за вычетом возвратов.'],
-    ['Возвраты абонементов', data.abonementRefunds ?? 0, 'Справочно. Возвраты уменьшают доход исходной продажи в финансовых отчётах.'],
-    ['Товаров на сумму', data.goodsAmount, 'Подтверждённые продажи товаров; входят в общую сумму поступлений.'],
+    ['loyaltyAmount', 'Лояльность на сумму', data.loyaltyAmount, 'Стоимость услуг, оплаченных абонементами, учитывается на дату визита. Списанные бонусы учитываются за вычетом возвратов.'],
+    ['abonementRefunds', 'Возвраты абонементов', data.abonementRefunds ?? 0, 'Справочно. Возвраты уменьшают доход исходной продажи в финансовых отчётах.'],
+    ['goodsAmount', 'Товаров на сумму', data.goodsAmount, 'Подтверждённые продажи товаров; входят в общую сумму поступлений.'],
   ];
-  if (!data.scoped && data.otherAmount !== null && data.otherAmount !== undefined && Number.isFinite(Number(data.otherAmount)) && Number(data.otherAmount) !== 0) rows.push(['Прочие поступления', data.otherAmount, 'Денежные операции с прочим способом оплаты; входят в поступления.']);
+  if (!data.scoped && data.otherAmount !== null && data.otherAmount !== undefined && Number.isFinite(Number(data.otherAmount)) && Number(data.otherAmount) !== 0) rows.push(['otherAmount', 'Прочие поступления', data.otherAmount, 'Денежные операции с прочим способом оплаты; входят в поступления.']);
   const clients = data.clientCount === null || data.clientCount === undefined || data.clientCount === '' ? null : (Number.isFinite(Number(data.clientCount)) ? Math.max(0, Number(data.clientCount)) : null);
-  popup.innerHTML = `<strong>${jrToolbarDate(data.date || 'За день')}</strong>${clients == null ? '' : `<span class="jr-summary-clients">${clients} клиентов</span>`}${data.scoped ? '<small>Только доступные сотрудники</small>' : ''}${rows.map(([label, value, hint]) => `<div><span>${label} <i class="jr-summary-info" title="${jrToolbarEscape(hint)}" aria-label="${jrToolbarEscape(hint)}">i</i></span><b>${jrToolbarMoney(value)}</b></div>`).join('')}${data.scoped ? '' : `<div class="jr-summary-total"><span>Всего за день</span><b>${jrToolbarMoney(data.total)}</b></div>`}${!data.scoped && Number(data.pendingCount) > 0 ? `<small class="jr-summary-pending">Ожидают подтверждения: ${Math.max(0, Number(data.pendingCount))}</small>` : ''}`;
+  function row([key, label, value, hint], footer = false) {
+    const report = ['bookedAmount','completedAmount','loyaltyAmount'].includes(key);
+    const enabled = typeof finCan === 'function' && finCan(report ? 'reports' : 'view')
+      && !(key === 'loyaltyAmount' && window.financeGrants?.accountRestricted)
+      && /^\d{4}-\d{2}-\d{2}$/.test(data.date) && jrToolbarMoney(value) !== '—';
+    const title = enabled ? `<a href="#finance/operations/day/${data.date}/${key}">${label}</a>` : label;
+    const info = hint ? ` <i class="jr-summary-info" title="${jrToolbarEscape(hint)}" aria-label="${jrToolbarEscape(hint)}">i</i>` : '';
+    return `<div class="${footer ? 'jr-summary-total' : ''} ${enabled ? 'jr-summary-link' : ''}"><span>${title}${info}</span><b>${jrToolbarMoney(value)}</b></div>`;
+  }
+  popup.innerHTML = `<strong>${jrToolbarDate(data.date || 'За день')}</strong>${clients == null ? '' : `<span class="jr-summary-clients">${clients} клиентов</span>`}${data.scoped ? '<small>Только доступные сотрудники</small>' : ''}${rows.map(item => row(item)).join('')}${data.scoped ? '' : row(['total', 'Всего за день', data.total], true)}${!data.scoped && Number(data.pendingCount) > 0 ? `<small class="jr-summary-pending">Ожидают подтверждения: ${Math.max(0, Number(data.pendingCount))}</small>` : ''}`;
+  popup.querySelectorAll('.jr-summary-link a').forEach(link => {
+    link.onclick = () => jrToolbarPopupClose(false);
+  });
   if (total) total.textContent = jrToolbarMoney(data.scoped ? data.bookedAmount : data.total).replace(/\s₽$/, '');
 }
 function jrToolbarMoney(value) {

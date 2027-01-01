@@ -41,7 +41,7 @@ function financeWorkspaceNav(page) {
     nextPanel.hidden = isJournal;
     panel.replaceWith(nextPanel);
     panel = nextPanel;
-    if (isJournal) return;
+    if (isJournal || key === 'journal-details') return;
     if (key === 'cashboxes') return window.loadFinanceCashboxes(panel);
     if (key === 'articles' || key === 'counterparties') return finDirectoryOpen(key);
     if (key === 'import' || key === 'files') return fnExchangeRender(key);
@@ -54,7 +54,44 @@ function financeWorkspaceNav(page) {
   const labels = { operations:'Журнал', import:'Импорт из Excel', files:'Выгрузки Excel', report:'Отчёт за период',
     pnl:'P&L', 'day-report':'Касса за день', receipt:'Нефискальный чек' };
   const sections = Object.keys(financeMenuGroups);
-  window.financeShowRoute = async function(arg) {
+  let dayOpen = false;
+  window.financeShowRoute = async function(arg, initial = false) {
+    const day = finDayRoute(arg);
+    const leaving = dayOpen && !day;
+    if (day || leaving) {
+      ++finState.req;
+      dayOpen = !!day;
+      finState.summaryKey = day && !day.error && !day.report ? day.key : '';
+      page.classList.toggle('fin-day-open', !!finState.summaryKey);
+      exportButton.hidden = !!finState.summaryKey;
+      const banner = document.getElementById('finDayFilter');
+      banner.hidden = !finState.summaryKey;
+      if (day) {
+        document.querySelectorAll('.tn[data-finance-tab]').forEach(item => {
+          const active = item.dataset.financeTab === (finCan('view') ? 'operations' : 'report');
+          item.classList.toggle('active',active);
+          if (active) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
+        });
+        _navAfterHighlight();
+        navigation.hidden = true;
+        if (day.error) {
+          select('journal-details');
+          panel.textContent = day.error;
+          return;
+        }
+        finResetDayFilters(day.date);
+        if (day.report) {
+          select('journal-details');
+          return finJournalDetails(panel, day);
+        }
+        select('operations');
+        banner.innerHTML = finDayHeader(day);
+        banner.hidden = false;
+        return finFetch();
+      }
+      finState.offset = 0;
+      if (!initial) finLoadList();
+    }
     const file = /^export\/([1-9]\d{0,14})$/.exec(arg || '');
     const requested = file ? 'files' : arg || 'operations';
     const group = sections.find(g => (g === requested || financeMenuGroups[g].includes(requested)) && financeMenuVisible(g))
@@ -137,4 +174,81 @@ function finDirectoryFilter(filters, label) {
     select.value = value;
   }
   finReadFilters(true);
+}
+
+const FIN_DAY_LABELS = {
+  total:'Поступили в кассу', cash:'Оплата наличными', cashless:'Оплата безналичными',
+  otherAmount:'Прочие поступления', goodsAmount:'Товаров на сумму', abonementRefunds:'Возвраты абонементов',
+  bookedAmount:'Записей на сумму', completedAmount:'Выполнено на сумму', loyaltyAmount:'Лояльность на сумму'
+};
+function finDayRoute(arg) {
+  if (!/^operations\/day(?:\/|$)/.test(arg)) return null;
+  const match = /^operations\/day\/(\d{4}-\d{2}-\d{2})\/([a-zA-Z]+)$/.exec(arg);
+  if (!match || !Object.hasOwn(FIN_DAY_LABELS, match[2]) || !Number.isFinite(Date.parse(match[1])) ||
+      new Date(match[1]).toISOString().slice(0,10) !== match[1]) return {error:'Некорректная ссылка на сводку.'};
+  const [,date,key] = match;
+  const report = ['bookedAmount','completedAmount','loyaltyAmount'].includes(key);
+  if (!finCan(report ? 'reports' : 'view') || key === 'loyaltyAmount' && window.financeGrants?.accountRestricted)
+    return {error:'Нет доступа к детализации.'};
+  return {date,key,report};
+}
+
+function finDayMoney(value) {
+  return Number(value).toLocaleString('ru-RU',{maximumFractionDigits:2}) + ' ₽';
+}
+
+function finDayHeader(day) {
+  const method = {cash:'Наличные', cashless:'Карта', otherAmount:'Другое'}[day.key];
+  return `<strong>${FIN_DAY_LABELS[day.key]}</strong>
+    ${method ? `<span>Способ оплаты · ${method}</span>` : ''}
+    <label>С <input type="date" readonly value="${day.date}"></label>
+    <label>По <input type="date" readonly value="${day.date}"></label>
+    ${day.report ? '' : '<span>Проведено</span>'}
+    ${finCan('view') ? '<a href="#finance/operations">Снять фильтр сводки</a>' : ''}`;
+}
+
+function finResetDayFilters(date) {
+  clearTimeout(finState.clientTimer);
+  clearTimeout(finState.optionsTimer);
+  finState.clientSearchReq = (finState.clientSearchReq || 0) + 1;
+  ++finState.optionsReq;
+  const form = document.getElementById('finFilterForm');
+  form.reset();
+  for (const select of form.querySelectorAll('select')) select.selectedIndex = 0;
+  document.getElementById('finClientChoices').hidden = true;
+  for (const key of ['flow','kind','method','account','status','clientSearch','q','articleId','counterpartyId',
+    'staffId','documentNumber','goodId','serviceId','clientId','clientName']) finState[key] = '';
+  Object.assign(finState, {from:date, to:date, offset:0, cancellation:'active', draftClient:null, preset:'custom'});
+  for (const id of ['finFrom','finTo']) document.getElementById(id).value = date;
+  document.getElementById('finPageSize').value = finState.limit;
+  for (const id of ['finBody','finFound','finChips','finPager','finTiles']) document.getElementById(id).replaceChildren();
+  document.getElementById('finOpening').hidden = true;
+}
+
+async function finJournalDetails(panel, day, offset = 0) {
+  const request = ++finState.req;
+  const limit = 25;
+  panel.innerHTML = `<h1 class="bc-head-title">Финансовые операции</h1>
+    <div class="fin-day-filter">${finDayHeader(day)}</div><p role="status">Загрузка…</p>`;
+  const status = panel.querySelector('p');
+  try {
+    const query = new URLSearchParams({date:day.date, summaryKey:day.key, limit, offset});
+    const data = await api('GET', '/api/finance/reports/journal-details?' + query);
+    if (!panel.isConnected || request !== finState.req) return;
+    status.textContent = `${data.scoped ? 'Только доступные сотрудники · ' : ''}Найдено: ${data.total} · Итого по сводке: ${finDayMoney(data.contributionTotal)}`;
+    const sources = {bonus_redemption:'Списание бонусов', payment_reversal:'Возврат бонусов',
+      difference:'Расчётная разница по услугам', pass:'Оплата абонементом'};
+    const attendance = {'-1':'Неявка', 0:'Ожидание', 1:'Клиент пришёл', 2:'Подтверждено'};
+    panel.insertAdjacentHTML('beforeend', `<div class="card fin-day-rows">${data.rows.map(row =>
+      `<div><time>${finEsc(row.time || '—')}</time><span>${finEsc(sources[row.source] || attendance[row.attendance])}
+      <small>${finEsc((row.services || []).join(', '))}</small></span><b>${finDayMoney(row.contribution)}</b></div>`
+    ).join('') || '<p>За этот день нет данных</p>'}</div>
+    <div class="fin-pager"><button class="btn btn-sec" ${offset ? '' : 'disabled'}>← Назад</button>
+    <button class="btn btn-sec" ${offset + limit >= data.total ? 'disabled' : ''}>Вперёд →</button></div>`);
+    panel.querySelectorAll('.fin-pager button').forEach((button,i) => {
+      button.onclick = () => finJournalDetails(panel, day, offset + (i ? limit : -limit));
+    });
+  } catch (e) {
+    if (panel.isConnected && request === finState.req) status.textContent = e.message || 'Не удалось загрузить детализацию.';
+  }
 }

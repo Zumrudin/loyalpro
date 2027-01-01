@@ -10,6 +10,7 @@ const { isCalendarDate } = require('../utils/period');
 const { KINDS, METHODS, STATUSES } = require('../services/finance-ops');
 const bonusLedger = require('../services/bonus-ledger');
 const read = require('../services/finance-read');
+const dayFilters = require('../services/journal/day-filters');
 const { FinanceInputError, positiveId, isCustomArticleId } = require('../services/finance-manual');
 const cashboxes = require('../services/finance-cashboxes');
 const policy = require('../services/finance-access-policy');
@@ -58,6 +59,11 @@ const shortText = (v, label, max = 100) => { const s = one(v, label); if (s.leng
 // Разбор и проверка фильтров. Бросает FinanceQueryError (-> 400).
 function parseFilters(query, { now = new Date() } = {}) {
   const q = query || {};
+  const summaryKey = one(q.summaryKey, 'summaryKey');
+  if (q.summaryKey !== undefined && (!Object.hasOwn(dayFilters.operations, summaryKey) ||
+      !isCalendarDate(q.from) || q.from !== q.to || Object.keys(q).some(k => !['from','to','summaryKey','limit','offset'].includes(k)))) {
+    bad('Выберите один день и показатель сводки без дополнительных фильтров.');
+  }
   let from = one(q.from, 'from'), to = one(q.to, 'to');
   const today = todayMsk(now);
   if (!from && !to) { to = today; from = today.slice(0, 8) + '01'; }
@@ -88,7 +94,7 @@ function parseFilters(query, { now = new Date() } = {}) {
   const cancellation = one(q.cancellation, 'cancellation') || 'all';
   if (!['all', 'active', 'cancelled'].includes(cancellation)) bad('Некорректный фильтр отмены.');
   return {
-    from, to, kind: enumList(q.kind, KINDS, 'kind'), method: enumList(q.method, METHODS, 'method'),
+    ...(summaryKey ? {summaryKey} : {}), from, to, kind: enumList(q.kind, KINDS, 'kind'), method: enumList(q.method, METHODS, 'method'),
     status: enumList(q.status, STATUSES, 'status'), clientId: posInt(q.clientId, 'clientId'),
     account, q: search, limit, offset, articleId, cancellation, flow,
     documentNumber: shortText(q.documentNumber, 'documentNumber'), clientSearch: shortText(q.clientSearch, 'clientSearch'),
@@ -101,6 +107,7 @@ function parseFilters(query, { now = new Date() } = {}) {
 function buildWhere(salonId, f) {
   const params = [salonId, f.from, f.to];
   const w = ['f.salon_id=$1', 'f.op_date BETWEEN $2::date AND $3::date'];
+  if (f.summaryKey) w.push(dayFilters.daily, dayFilters.operations[f.summaryKey]);
   // Keep historical audit rows in storage, but show the canonical external
   // operation once. Manual documents and journal operations retain their history.
   w.push(`NOT EXISTS (SELECT 1 FROM finance_operations canonical
@@ -165,7 +172,8 @@ function buildWhere(salonId, f) {
 
 const FROM_SQL = read.FROM_SQL;
 const LIVE = `'queued','sending','confirmed'`;
-const SUMMARY_SQL = `SELECT
+const summarySql = contribution => `SELECT
+  ${contribution ? `COALESCE(SUM(${contribution}),0) AS contribution_total,` : ''}
   ${read.branchBalanceSql('$1', 'NOW()', '9223372036854775807::bigint')} AS branch_balance,
   COALESCE(SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND analytic.amount>0 THEN analytic.amount END),0) AS income,
   COALESCE(-SUM(CASE WHEN f.transfer_id IS NULL AND f.method<>'bonus' AND f.status='confirmed' AND analytic.amount<0 THEN analytic.amount END),0) AS expense,
@@ -218,11 +226,18 @@ function mapSummary(s) {
 
 async function list(salonId, f) {
   const { where, params } = buildWhere(salonId, f);
+  const sign = f.summaryKey === 'abonementRefunds' ? -1 : 1;
+  const contribution = f.summaryKey ? (sign === -1 ? '-f.amount' : 'f.amount') : null;
   const [sum, rows] = await Promise.all([
-    db.oneOrNone(`${SUMMARY_SQL} WHERE ${where}`, params),
+    db.oneOrNone(`${summarySql(contribution)} WHERE ${where}`, params),
     db.any(`${ROW_SQL} WHERE ${where} ORDER BY f.occurred_at DESC, f.id DESC LIMIT ${f.limit} OFFSET ${f.offset}`, params),
   ]);
   const result = { rows: rows.map(mapRow), total: Number(sum?.total) || 0, summary: mapSummary(sum || {}) };
+  if (f.summaryKey) {
+    result.contributionTotal = money(sum?.contribution_total);
+    result.scoped = policy.scoped(f.access);
+    result.rows.forEach((row,i) => { row.contribution = sign * money(rows[i].original_amount); });
+  }
   if (f.access && (f.access.accounts !== null || f.access.historyDays !== null)) {
     result.summary.branchBalance = null;
     for (const row of result.rows) {
@@ -251,9 +266,10 @@ function csvCell(v) {
   if ((/^\s*[=+\-@]/.test(s) || /^[\t\r\n]/.test(s)) && !/^[+-]?\d+(?:[.,]\d+)?$/.test(s)) s = "'" + s;
   return /[";\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
-function toCsv(rows) {
+function toCsv(rows, detail = false) {
   const head = ['Дата', 'Время', 'Тип', 'Способ', 'Касса', 'Клиент', 'Телефон', 'Визит YClients', 'Сумма', 'Статус', 'Источник', 'Кто', 'Описание',
     '№ документа', 'Получатель/Плательщик', 'Статья платежа', 'Комментарий', 'Сотрудник', 'Услуга/Товар', 'Остаток в кассе'];
+  if (detail) head.push('Вклад в сводку');
   const lines = [head.map(csvCell).join(';')];
   for (const r of rows) {
     const t = r.occurredAt ? new Date(r.occurredAt) : null;
@@ -262,7 +278,7 @@ function toCsv(rows) {
       r.clientName || '', r.clientPhone || '', r.yclientsRecordId || '', String(r.amount).replace('.', ','),
       STATUS_RU[r.status] || r.status, ORIGIN_RU[r.origin] || r.origin, r.userName || '', r.title || '',
       r.documentNumber || '', r.recipientName || '', r.articleTitle || '', [r.comment, r.passRefund ? 'Возврат абонемента '+r.passRefund+' ₽ (справочно)' : ''].filter(Boolean).join(' · '), r.staffName || '',
-      (r.items || []).map(i => i.title).join(', '), r.balanceComplete ? r.balance : 'Нет данных'].map((v, i) => (i === 8 ? String(v) : csvCell(v))).join(';'));
+      (r.items || []).map(i => i.title).join(', '), r.balanceComplete ? r.balance : 'Нет данных', ...(detail ? [String(r.contribution).replace('.', ',')] : [])].map((v, i) => (i === 8 ? String(v) : csvCell(v))).join(';'));
   }
   return '﻿' + lines.join('\r\n') + '\r\n';
 }
@@ -316,11 +332,12 @@ router.get('/operations', handle(async (req, res) => {
 
 router.get('/operations/export.csv', handle(async (req, res) => {
   const f = { ...parseFilters(req.query), limit: EXPORT_LIMIT, offset: 0, access:req.financeAccess };
+  if (f.summaryKey && f.access && !policy.can(f.access, 'view')) return res.status(403).json({error:'Нет доступа к операциям.'});
   const { rows, total } = await list(req.user.salonId, f);
   if (total > EXPORT_LIMIT) return res.status(422).json({ error: `Для выгрузки выберите не более ${EXPORT_LIMIT} операций. Сократите период или уточните фильтры.`, code: 'export_limit', limit: EXPORT_LIMIT, total });
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="finance-${f.from}_${f.to}.csv"`);
-  res.send(toCsv(rows));
+  res.send(toCsv(rows, !!f.summaryKey));
 }));
 
 router.patch('/operations/:id/sale', handle(async (req,res) => {
@@ -414,4 +431,4 @@ router.get('/bonus-discrepancies', handle(async (req, res) => {
 }));
 
 module.exports = router;
-module.exports._test = { parseFilters, buildWhere, toCsv, csvCell, mapRow, SUMMARY_SQL, ROW_SQL, MAX_LIMIT, MAX_PERIOD_DAYS };
+module.exports._test = { parseFilters, buildWhere, toCsv, csvCell, mapRow, list, SUMMARY_SQL: summarySql(null), ROW_SQL, MAX_LIMIT, MAX_PERIOD_DAYS };

@@ -98,6 +98,21 @@ isolated('finance read SQL on isolated PostgreSQL', () => {
       summary: (await client.query(`${SUMMARY_SQL} WHERE ${where}`, params)).rows[0] };
   };
 
+  test('day ledger keeps offset-independent totals, zero-sum rows and account restrictions', async () => {
+    const {db} = require('./db');
+    db.oneOrNone = async (sql, args) => (await client.query(sql,args)).rows[0];
+    db.any = async (sql, args) => (await client.query(sql,args)).rows;
+    const {list} = require('./routes/finance')._test;
+    const day = '2026-11-20';
+    await client.query(`UPDATE finance_operations SET account_id=11 WHERE salon_id=1 AND id=1;
+      INSERT INTO finance_operations(salon_id,occurred_at,op_date,kind,method,amount,status,account_id)
+      VALUES (1,'2026-11-20T14:00:00+03','2026-11-20','payment_reversal','cash',-100,'confirmed',22)`);
+    const f = parseFilters({from:day,to:day,summaryKey:'cash',limit:'1',offset:'1'});
+    expect(await list(1,f)).toMatchObject({total:2,contributionTotal:0,rows:[{contribution:100}]});
+    const access = {granted:true,accounts:[22],historyDays:null};
+    expect(await list(1,{...f,offset:0,access})).toMatchObject({scoped:true,total:1,contributionTotal:-100,rows:[{contribution:-100}]});
+  });
+
   test('full and partial pass refunds reduce only their own original payment, even across months',async()=>{
     await client.query(`UPDATE finance_operations SET kind='abonement_sale',origin='loyalpro',stock_document_id=31 WHERE id=1;
       INSERT INTO finance_operations(id,salon_id,op_date,kind,method,amount,status,origin) VALUES

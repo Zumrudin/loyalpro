@@ -1613,3 +1613,10 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
 @media (max-width:650px){
   #jrModal.jr-dialog-payment :is(.jr-pay-certificates,#jrCertificateUndoReview) .btn{min-height:44px}
 }
+
+.jr-summary-link{position:relative;cursor:pointer}
+.jr-summary-link a{color:inherit;text-decoration:none}
+.jr-summary-link a::after{content:"";position:absolute;inset:0}
+.jr-summary-link .jr-summary-info{position:relative;z-index:1;cursor:help}
+.jr-summary-link:hover,.jr-summary-link:focus-within{background:var(--bg);color:var(--accent)}
+.jr-summary-link a:focus-visible::after{outline:2px solid currentColor;outline-offset:-2px}

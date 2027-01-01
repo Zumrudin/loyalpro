@@ -168,3 +168,13 @@ html[data-theme="dark"]:not([data-skin="ivory"]) #page-finance{--t3:#9ba6b2;colo
 .fin-evotor-row { align-items: flex-end; margin-top: 12px; }
 .fin-evotor-row label { display: grid; flex: 1 1 220px; min-width: 0; gap: 5px; font-size: 14px; }
 .fin-evotor-row :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; }
+
+#page-finance.fin-day-open :is(#finFilterForm,#finTiles,#finDisc,#finOpening),
+#page-finance:not(.fin-day-open) #finDayFilter,.fin-day-filter[hidden]{display:none!important}
+.fin-day-filter{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0;padding:14px;border:1px solid var(--bd);border-radius:12px}
+.fin-day-filter label{display:flex;align-items:center;gap:6px}
+.fin-day-filter input{width:140px;padding:6px;color:inherit;background:transparent;border:1px solid var(--bd);border-radius:6px}
+.fin-day-filter a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+.fin-day-rows>div{display:grid;grid-template-columns:auto 1fr auto;gap:12px;padding:12px;border-bottom:1px solid var(--bd)}
+.fin-day-rows small{display:block;color:var(--t3);overflow-wrap:anywhere}
+.fin-day-rows b{white-space:nowrap}

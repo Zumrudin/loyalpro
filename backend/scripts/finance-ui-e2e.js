@@ -24,6 +24,8 @@ async function main() {
   const errors = [], reads = [], writes = [], exports = [];
   const downloadDir = fs.mkdtempSync('/tmp/finance-download-');
   let rejectPayment = false, paymentDelay = 0, rejectList = false, role = 'owner', employeeAccess = null;
+  const dayTotals = {total:1050, cash:700, cashless:300, otherAmount:50, goodsAmount:100,
+    loyaltyAmount:250, abonementRefunds:200, completedAmount:500, bookedAmount:750};
   const articles = [{ id: 'materials', title: 'Закупка материалов', direction: 'expense' }];
   const accounts = [{ id:1,title:'Тестовая касса',method:'cash' },{ id:-2,title:'Синтетический счёт',method:'card' }];
   try {
@@ -43,6 +45,15 @@ async function main() {
       const send = (data, status = 200) => request.respond({ status, contentType: 'application/json', body: JSON.stringify(data) });
       if (request.method() !== 'GET') writes.push({ path: url.pathname, body: JSON.parse(request.postData() || '{}') });
       if (url.pathname === '/api/auth/me') return send({ id: 1, name: 'Тестовый сотрудник', role, salon_id:1 });
+      if (url.pathname === '/api/journal/day') return send({date:url.searchParams.get('date'), staff:[], records:[], unsent:0});
+      if (url.pathname === '/api/journal/day-summary') return send({date:url.searchParams.get('date'),...dayTotals});
+      if (url.pathname === '/api/finance/reports/journal-details') {
+        reads.push(url.search);
+        const key = url.searchParams.get('summaryKey');
+        const contribution = dayTotals[key];
+        return send({total:1, contributionTotal:contribution, rows:[{time:'10:00',
+          source:key === 'loyaltyAmount' ? 'pass' : 'visit',attendance:1,contribution}]});
+      }
       if (url.pathname === '/api/finance/access') return send(employeeAccess || { granted:false,actions:[] });
       if (url.pathname === '/api/finance/references') return send({ articles, accounts });
       if (url.pathname === '/api/finance/accounts') return send({ accounts });
@@ -85,6 +96,13 @@ async function main() {
       }
       if (url.pathname === '/api/finance/operations') {
         reads.push(url.search);
+        if (url.searchParams.has('summaryKey')) {
+          const key = url.searchParams.get('summaryKey');
+          const contribution = dayTotals[key];
+          if (url.searchParams.get('from') === '2026-12-31') await new Promise(resolve=>setTimeout(resolve,300));
+          return send({total:1, contributionTotal:contribution,
+            rows:[{id:1,date:url.searchParams.get('from'),kind:'visit_payment',method:'cash',amount:contribution,contribution,status:'confirmed'}]});
+        }
         if (rejectList) return send({ error: 'Синтетическая ошибка загрузки' }, 503);
         const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 25);
         return send({ total: 26, summary: { income: 260, expense: 0 }, rows: Array.from({ length: Math.min(limit, 26 - offset) }, (_, i) => ({
@@ -99,6 +117,65 @@ async function main() {
       }
       return send({});
     });
+    if (process.argv.includes('--day-summary')) {
+      const date = '2027-01-01';
+      for (const width of [1440,390]) {
+        await page.setViewport({width,height:900});
+        await page.goto(origin + '/#journal', {waitUntil:'networkidle0'});
+        await page.evaluate(async date => { jrEl('jrDate').value = date; await loadJournal(); }, date);
+        for (const key of ['cash','total','cashless','otherAmount','goodsAmount','abonementRefunds','bookedAmount','completedAmount','loyaltyAmount','footer']) {
+          const metric = key === 'footer' ? 'total' : key;
+          const link = (key === 'footer' ? '.jr-summary-total' : '#jrSummaryPopup') + ' a[href="#finance/operations/day/'+date+'/'+metric+'"]';
+          await page.waitForSelector(link);
+          if (width === 390) { await page.click('#jrStatusBtn'); await page.click('[data-jr-tool=jrSummaryBtn]'); }
+          else await page.click('#jrSummaryBtn');
+          await page.waitForSelector(link,{visible:true});
+          const count = reads.length;
+          if (key === 'cash') { await page.focus(link); await page.keyboard.press('Enter'); }
+          else if (key === 'total') await page.click('.jr-summary-link b');
+          else await page.click(link);
+          const report = ['bookedAmount','completedAmount','loyaltyAmount'].includes(key);
+          await page.waitForSelector(report ? '.fin-day-rows' : '#finBody .fin-row',{visible:true,timeout:4000});
+          const text = await page.$eval(report ? '#finWorkspacePanel [role=status]' : '#finFound',el=>el.textContent.replace(/\s/g,''));
+          assert.ok(text.endsWith(dayTotals[metric]+'₽'),metric);
+          assert.equal(reads.length,count+1);
+          const q = new URLSearchParams(reads.at(-1));
+          assert.equal(q.get('summaryKey'),metric);
+          assert.equal(q.get(report ? 'date' : 'from'),date);
+          if (!report) assert.equal(q.get('to'),date);
+          await page.goBack();
+          await page.waitForSelector(width === 390 ? '#jrStatusBtn' : '#jrSummaryBtn',{visible:true});
+          assert.equal(await page.$eval('#jrDate',el=>el.value),date);
+        }
+      }
+      await page.goto(origin + '/#finance/operations/day/2027-01-01/cash');
+      await page.reload({waitUntil:'networkidle0'});
+      await page.waitForSelector('#finDayFilter a',{visible:true});
+      await page.click('#finDayFilter a');
+      await page.waitForSelector('#finApply',{visible:true});
+      await page.waitForFunction(()=>finState.total===26);
+      assert.equal(new URLSearchParams(reads.at(-1)).has('summaryKey'),false);
+      await page.evaluate(()=>location.hash='finance/operations/day/2026-12-31/cash');
+      await page.waitForFunction(()=>finState.from==='2026-12-31');
+      await page.evaluate(()=>location.hash='finance/operations/day/2027-01-01/cashless');
+      await page.waitForFunction(()=>document.querySelector('#finFound').textContent.includes('300'));
+      await new Promise(resolve=>setTimeout(resolve,400));
+      assert.ok(await page.$eval('#finFound',el=>el.textContent.includes('300')));
+      const count = reads.length;
+      await page.evaluate(()=>location.hash='finance/operations/day/2027-02-31/cash');
+      await page.waitForFunction(()=>document.querySelector('#finWorkspacePanel').textContent.includes('Некорректная'));
+      assert.equal(reads.length,count);
+      role = 'admin_cashier';
+      employeeAccess = {granted:true,actions:['view']};
+      await page.reload({waitUntil:'networkidle0'});
+      await page.evaluate(()=>location.hash='finance/operations/day/2027-01-01/bookedAmount');
+      await page.waitForFunction(()=>document.querySelector('#finWorkspacePanel').textContent.includes('Нет доступа'));
+      assert.equal(reads.length,count);
+      assert.deepEqual(errors,[]);
+      assert.deepEqual(writes,[]);
+      console.log('PASS day summary links, keyboard, history, reload, reset and invalid dates, 390/1440');
+      return;
+    }
     await page.goto(origin + '/#finance', { waitUntil: 'networkidle0' });
     await page.waitForSelector('#finBody .fin-row');
     assert.equal(await page.$$eval('#finBody tr', rows => rows.length), 25);

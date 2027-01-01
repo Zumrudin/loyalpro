@@ -58,6 +58,11 @@ function finPresetRange(p, now = new Date()) {
 const finRu = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return m ? `${m[3]}.${m[2]}.${m[1]}` : '—'; };
 const finNum = n => Math.abs(Number(n) || 0).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
 function finAmount(r) {
+  if (r.contribution != null) {
+    const original = r.originalAmount ?? r.amount;
+    return `<strong>${finDayMoney(r.contribution)}</strong>` +
+      (original !== r.contribution ? `<br><span class="fin-sub">Операция ${finDayMoney(original)}</span>` : '');
+  }
   const v = Number(r.amount) || 0;
   if (r.passRefund && r.kind === 'payment_reversal')
     return `<span>Возврат ${finNum(r.passRefund)} ₽</span><br><span class="fin-sub">Справочно</span>`;
@@ -83,6 +88,7 @@ function finBuild() {
       <div class="fin-head-actions"><button class="btn btn-sec btn-sm" type="button" id="finExport">Скачать CSV</button>
       <button class="btn btn-pri" type="button" id="finNewPayment">＋ Новый платёж</button><button class="btn btn-sec" type="button" id="finTransfer">Перевод</button></div>
     </div>
+    <div id="finDayFilter" class="fin-day-filter" hidden></div>
     <form class="fin-filter-form" id="finFilterForm">
       <div class="fin-filters">
         <label class="fin-date"><span>С</span><input type="date" id="finFrom" aria-label="С"></label>
@@ -213,7 +219,8 @@ function finReadFilters(reset) {
 }
 function finQuery(extra) {
   const p = new URLSearchParams({ from: finState.from, to: finState.to });
-  for (const k of ['flow', 'kind', 'method', 'account', 'status', 'q', 'clientId', 'clientSearch', 'cancellation', 'articleId', 'counterpartyId', 'staffId', 'documentNumber', 'goodId', 'serviceId']) if (finState[k] && (k !== 'clientSearch' || !finState.clientId)) p.set(k, finState[k]);
+  if (finState.summaryKey) p.set('summaryKey', finState.summaryKey);
+  else for (const k of ['flow', 'kind', 'method', 'account', 'status', 'q', 'clientId', 'clientSearch', 'cancellation', 'articleId', 'counterpartyId', 'staffId', 'documentNumber', 'goodId', 'serviceId']) if (finState[k] && (k !== 'clientSearch' || !finState.clientId)) p.set(k, finState[k]);
   for (const [k, v] of Object.entries(extra || {})) p.set(k, v);
   return p;
 }
@@ -221,7 +228,12 @@ function finQuery(extra) {
 async function loadFinance() {
   if (!finState.built) finState.built = finBuild();
   if (!finState.built) return;
-  window.financeShowRoute?.(location.hash.split('/').slice(1).join('/'));
+  const arg = location.hash.split('/').slice(1).join('/');
+  window.financeShowRoute?.(arg, true);
+  if (!finDayRoute(arg)) finLoadList();
+}
+
+function finLoadList() {
   if (!finState.from) { const r = finPresetRange(finState.preset === 'custom' ? 'month' : finState.preset); finState.from = r.from; finState.to = r.to; }
   document.getElementById('finFrom').value = finState.from;
   document.getElementById('finTo').value = finState.to;
@@ -275,7 +287,10 @@ async function finFetch() {
     if (my !== finState.req) return;   // ответ устаревшего запроса
     finState.total = d.total || 0;
     document.getElementById('finFound').textContent = `Найдено: ${finState.total}`;
-    finRenderTiles(d.summary || {});
+    if (finState.summaryKey) {
+      document.getElementById('finFound').textContent =
+        `${d.scoped ? 'Только доступные операции · ' : ''}Найдено: ${finState.total} · Итого по сводке: ${finDayMoney(d.contributionTotal)}`;
+    } else finRenderTiles(d.summary || {});
     finRenderRows(d.rows || []);
     finRenderPager();
     finRenderChips();

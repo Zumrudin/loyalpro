@@ -319,3 +319,55 @@ test('external expense kind is accepted and exported with a Russian label', () =
     status: 'confirmed', origin: 'yclients', documentNumber: '9901', recipientName: 'Synthetic supplier', articleTitle: 'Закупка материалов' }]);
   expect(csv).toContain('Прочий расход'); expect(csv).toContain('Synthetic supplier'); expect(csv).toContain('-50');
 });
+
+describe('journal day filters', () => {
+  const day = '2027-01-01';
+  const query = {from:day, to:day, summaryKey:'cash'};
+  test.each([{summaryKey:'constructor'}, {summaryKey:'bookedAmount'}, {to:'2027-01-02'}, {method:'cash'}, {from:''}])('rejects invalid combination %j', async patch => {
+    expect((await call('GET','/operations',{query:{...query,...patch}})).status).toBe(400);
+    expect(db.any).not.toHaveBeenCalled();
+  });
+  test('uses original signed value for refund contribution, including CSV', async () => {
+    db.oneOrNone.mockResolvedValue({total:2, contribution_total:'240.50'});
+    db.any.mockResolvedValue([{id:1,kind:'payment_reversal',amount:0,original_amount:'-40.50'}]);
+    const q = {...query,summaryKey:'abonementRefunds',limit:'1',offset:'1'};
+    const result = await call('GET','/operations',{query:q});
+    expect(result.body).toMatchObject({total:2,contributionTotal:240.5,rows:[{amount:0,contribution:40.5}]});
+    expect(db.any.mock.calls[0][1]).toEqual([3,day,day]);
+    const csv = await call('GET','/operations/export.csv',{query:q});
+    expect(csv.text).toContain('Вклад в сводку');
+    expect(csv.text).toContain(';40,5');
+  });
+  test('summary CSV requires both view and export', async () => {
+    const user = {role:'admin',salonId:3,userId:4};
+    for (const actions of [['view'],['export']]) {
+      db.oneOrNone.mockResolvedValueOnce({policy:{actions}});
+      expect((await call('GET','/operations/export.csv',{user,query})).status).toBe(403);
+    }
+    expect(db.any).not.toHaveBeenCalled();
+  });
+  test('journal detail applies both grants and journal history', async () => {
+    const user = {role:'admin',salonId:3,userId:4};
+    const args = {user,query:{date:day,summaryKey:'bookedAmount'}};
+    for (const [actions, journal] of [[['view'],null],[['reports'],{showStats:false}],[['reports'],{showStats:true,historyDays:0}]]) {
+      db.oneOrNone.mockResolvedValueOnce({policy:{actions}});
+      if (journal) db.oneOrNone.mockResolvedValueOnce({journal_policy:{...require('./services/journal-access').defaults('admin'),...journal}});
+      const response = await call('GET','/reports/journal-details',{...args,query:{...args.query,date:'2001-01-01'}});
+      expect(response.status).toBe(403);
+    }
+    db.oneOrNone.mockResolvedValueOnce({policy:{actions:['reports'],accounts:[1]}});
+    expect((await call('GET','/reports/journal-details',{user,query:{date:day,summaryKey:'loyaltyAmount'}})).status).toBe(403);
+  });
+  test('owner detail validates date, pagination and only returns projected rows', async () => {
+    const url = '/reports/journal-details';
+    const q = {date:day,summaryKey:'completedAmount'};
+    for (const patch of [{date:'2027-02-29'},{limit:'0'},{summaryKey:'cash'}]) {
+      expect((await call('GET',url,{query:{...q,...patch}})).status).toBe(400);
+    }
+    db.oneOrNone.mockResolvedValueOnce({records:[{id:1,datetime:day+'T10:00',attendance:1,services:[{cost:14}]}]});
+    const result = await call('GET',url,{query:q});
+    expect(result.body).toMatchObject({total:1,contributionTotal:14});
+    expect(result.body.rows[0]).toEqual({time:'10:00',attendance:1,source:'visit',services:[],contribution:14});
+    expect(db.oneOrNone.mock.calls.at(-1)[1]).toEqual([3,day]);
+  });
+});
