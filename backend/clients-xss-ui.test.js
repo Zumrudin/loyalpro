@@ -4,21 +4,32 @@ const fs = require('fs');
 const vm = require('vm');
 
 function htmlElement() {
-  return { innerHTML: '', textContent: '', value: '', style: {}, addEventListener() {} };
+  const classes = new Set();
+  return {
+    innerHTML: '', textContent: '', value: '', style: {}, children: [],
+    classList: { add: name => classes.add(name), contains: name => classes.has(name) },
+    prepend(child) { this.children.unshift(child); },
+    append(...children) { this.children.push(...children); },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
 }
 
 function createContext(api) {
   const elements = new Map();
   const document = {
     getElementById(id) {
-      if (id === 'cdGiftCertificates') return null; // Optional module is not mounted in this fixture.
+      if (['cdGiftCertificates', 'cdVisitHistory'].includes(id)) return null;
       if (!elements.has(id)) elements.set(id, htmlElement());
       return elements.get(id);
     },
     createElement() {
       let value = '';
       return {
+        ...htmlElement(),
         set textContent(next) { value = String(next ?? ''); },
+        get textContent() { return value; },
         get innerHTML() {
           return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -30,7 +41,7 @@ function createContext(api) {
     document,
     api,
     notify: jest.fn(),
-    openModal: jest.fn(),
+    openModal: jest.fn(id => document.getElementById(id).classList.add('open')),
     closeModal: jest.fn(),
     fireConfetti: jest.fn(),
     avc: () => '#000000',
@@ -75,9 +86,11 @@ test('openCD encodes stored HTML and other dynamic fields instead of creating ma
   expect(html).toContain('&lt;svg onload=');
   expect(html).not.toContain('<img src=x');
   expect(html).not.toContain('<svg onload=');
-  expect(html).toContain('&lt;b&gt;Клиент&lt;/b&gt;');
+  expect(html).not.toContain('<b>Клиент</b>');
   expect(html).toContain('Операция &amp; проверка');
   expect(elements.get('cmTitle').textContent).toBe('<b>Клиент</b>');
+  const editor = elements.get('cdProfile').children[0];
+  expect(editor.children[0].children[0].value).toBe('<b>Клиент</b>');
   expect(context.__injected).toBeUndefined();
   expect(context.openModal).toHaveBeenCalledWith('clientModal');
 });

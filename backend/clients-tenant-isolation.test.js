@@ -22,7 +22,7 @@ const profile = require('./services/client-profile');
 async function invoke(path, method = 'GET', extra = {}) {
   const req = { method, url: path.replace(':id', '10'), query: {}, body: {},
     user: { salonId: 1, userId: 7, role: 'owner' }, ...extra };
-  const res = { status: jest.fn(() => res) };
+  const res = { status: jest.fn(() => res), set: jest.fn() };
   await new Promise((resolve, reject) => {
     res.json = jest.fn(resolve);
     router(req, res, err => reject(err || new Error('Missing route')));
@@ -100,3 +100,35 @@ test.each(['owner', 'admin', 'admin_cashier', 'specialist', 'unknown'])(
     }
   },
 );
+
+describe('POST /resolve-phone', () => {
+  const local = '0'.repeat(10);
+  const lookup = (phone, role = 'owner') => invoke('/resolve-phone', 'POST', {
+    body: { phone, salonId: 99 }, user: { role, salonId: 3 },
+  });
+
+  test('matches full domestic variants in the authenticated salon only', async () => {
+    db.any.mockResolvedValue([{ id: 8 }]);
+    const { res } = await lookup('+7 (' + local + ')', 'admin');
+    const [sql, params] = db.any.mock.calls[0];
+    expect(sql).toMatch(/FROM clients WHERE salon_id = \$1/);
+    expect(sql).toContain('LIMIT 2');
+    expect(params).toEqual([3, ['7' + local, '8' + local, local]]);
+    expect(res.json).toHaveBeenCalledWith({ clientId: 8 });
+  });
+  test('no match or duplicate returns no id, foreign country code is preserved', async () => {
+    for (const rows of [[], [{ id: 8 }, { id: 9 }]]) {
+      db.any.mockResolvedValue(rows);
+      const { res } = await lookup('+44' + local);
+      expect(res.json).toHaveBeenCalledWith({ clientId: null });
+      expect(db.any).toHaveBeenLastCalledWith(expect.any(String), [3, ['44' + local]]);
+    }
+  });
+  test('rejects invalid input and roles without access before reading clients', async () => {
+    expect((await lookup('invalid')).res.status).toHaveBeenCalledWith(400);
+    for (const role of ['admin_cashier', 'specialist']) {
+      expect((await lookup(local, role)).res.status).toHaveBeenCalledWith(403);
+    }
+    expect(db.any).not.toHaveBeenCalled();
+  });
+});

@@ -105,122 +105,207 @@ async function loadClients() {
 }
 
 // ── Карточка клиента ───────────────────────────────────────────
-async function openCD(id) {
+let cdRequest = 0;
+
+function cdBonusHistory(history, local = []) {
+  const lctRows = local.map(t => ({
+    created_at:    t.txn_date || t.created_at,
+    amount:        parseFloat(t.amount || 0),
+    description:   t.title || (parseFloat(t.amount || 0) >= 0 ? 'Начисление' : 'Списание'),
+    balance_after: t.balance_after,
+    _src: 'card'
+  }));
+  const bonusRows = (history || []).map(t => ({
+    created_at:    t.created_at,
+    amount:        parseFloat(t.amount || 0),
+    description:   t.description || t.type,
+    balance_after: t.balance_after,
+    _src: 'bonus'
+  }));
+
+  const allTxns = lctRows.length > 0
+    ? [...lctRows, ...bonusRows.filter(b => !lctRows.some(l =>
+        Math.abs(new Date(l.created_at) - new Date(b.created_at)) < 86400000 &&
+        Math.abs(l.amount - b.amount) < 0.01
+      ))]
+    : bonusRows;
+
+  allTxns.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+  const rows = allTxns.slice(0, 50).map(t => `
+    <tr>
+      <td style="color:var(--t3)">${t.created_at ? new Date(t.created_at).toLocaleDateString('ru', {day:'numeric',month:'short',year:'2-digit'}) : '—'}</td>
+      <td style="color:${t.amount > 0 ? 'var(--a)' : 'var(--danger)'};font-weight:600">${t.amount > 0 ? '+' : ''}${parseFloat(t.amount).toLocaleString('ru')}</td>
+      <td style="color:var(--t2);font-size:12px">${esc(t.description || '—')}</td>
+      <td style="font-weight:600">${t.balance_after != null ? parseFloat(t.balance_after).toLocaleString('ru') : '—'}</td>
+    </tr>`).join('');
+
+  return `<div class="cd-history-head">
+      <h3>История операций</h3>
+      <span>${allTxns.length} операций</span>
+    </div>
+    ${rows?`<div class="cd-history-table"><table><thead><tr><th>Дата</th><th>Сумма</th><th>Описание</th><th>Баланс</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">Нет операций</div>'}`;
+}
+
+function cdLoyaltyHtml(c, history) {
+  const cardBlock = c.yclients_card_id
+    ? `<div class="cd-loyalty-card">
+         <div>
+           <div style="font-size:12px;color:var(--t3)">Карта YClients</div>
+           <div style="font-size:13px;font-weight:600">№${esc(String(c.yclients_card_number||c.yclients_card_id))} · Баланс: <span style="color:var(--a)">${parseFloat(c.yclients_card_balance||0).toLocaleString('ru')} бонусов</span></div>
+         </div>
+         <button class="btn btn-sec btn-sm" id="syncCardBtn_${cId(c.id)}" ${UIEvents.attrs("click","clients-3",[UIEvents.value(cId(c.id))])}>
+           🔄 Синхронизировать карту
+         </button>
+       </div>`
+    : `<div class="cd-loyalty-card">
+         Карта лояльности YClients не привязана.
+         <button class="btn btn-sec btn-sm" id="syncCardBtn_${cId(c.id)}" ${UIEvents.attrs("click","clients-4",[UIEvents.value(cId(c.id))])}>Найти и привязать</button>
+       </div>`;
+
+  return `<div class="cd-summary">
+      <div class="sc"><div class="sl">Бонусы (наша БД)</div><div class="sv" style="font-size:20px;color:var(--a)">${Number(c.bonus_balance||0).toLocaleString('ru')}</div></div>
+      <div class="sc"><div class="sl">Потрачено</div><div class="sv" style="font-size:20px">${parseFloat(c.total_spent||0).toLocaleString('ru')} ₽</div></div>
+      <div class="sc"><div class="sl">Визитов</div><div class="sv" style="font-size:20px">${Number(c.visits_count)||0}</div></div>
+    </div>
+    ${cardBlock}
+    <div class="div"></div>
+    <div class="fg"><label class="fl">Ручная корректировка</label>
+      <div class="cd-quick-bonus">
+        <input type="number" id="qAmt" min="1" step="1" max="2147483647" placeholder="Бонусы" aria-label="Количество бонусов">
+        <input type="text" id="qCmt" placeholder="Причина" aria-label="Причина корректировки">
+        <button class="btn btn-pri btn-sm" data-bonus-submit ${UIEvents.attrs("click","clients-5",[UIEvents.value(cId(c.id))])}>+ Начислить</button>
+        <button class="btn btn-sec btn-sm btn-dng" data-bonus-submit ${UIEvents.attrs("click","clients-6",[UIEvents.value(cId(c.id))])}>− Списать</button>
+      </div>
+    </div>
+    <div class="div"></div>
+    <div id="cdBonusHistory">${cdBonusHistory(history)}</div>
+    <div id="cardTxnsBlock_${cId(c.id)}"></div>`;
+}
+
+async function openCD(id, { isCurrent, section = 'profile' } = {}) {
+  id = cId(id);
+  if (!id || isCurrent?.() === false) return;
+  const modal = document.getElementById('clientModal');
+  const title = document.getElementById('cmTitle');
+  const body = document.getElementById('cmBody');
+  const request = ++cdRequest;
+  const active = () => request === cdRequest && modal.classList.contains('open');
+  const canRender = () => {
+    if (!active()) return false;
+    if (isCurrent?.() !== false) return true;
+    closeModal('clientModal');
+    return false;
+  };
+  title.textContent = 'Карточка пациента';
+  body.innerHTML = '<p class="cd-loading" role="status">Загружаем карточку…</p>';
+  openModal('clientModal');
+  modal.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      closeModal('clientModal');
+    }
+    if (event.key !== 'Tab') return;
+    const controls = [...modal.querySelectorAll('button, input, textarea, select, summary, a[href], [tabindex]')]
+      .filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+    const first = controls[0], last = controls.at(-1);
+    if (document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
+  modal.querySelector('.mc')?.focus();
+  const transactions = api('GET', '/api/clients/' + id + '/card-transactions').catch(() => null);
   try {
-    const [{client:c, history, records, profilePermissions}, cardTxnsResp] = await Promise.all([
-      api('GET', '/api/clients/' + id),
-      api('GET', '/api/clients/' + id + '/card-transactions').catch(() => ({local:[], yclients:[]})),
-    ]);
-    document.getElementById('cmTitle').textContent = c.name;
+    const { client: c, history, profilePermissions } = await api('GET', '/api/clients/' + id);
+    if (!canRender()) return;
+    title.textContent = c.name || 'Карточка пациента';
+    const sections = [
+      ['profile', 'Данные пациента', `<div class="cd-profile">
+        <div id="cdProfile"></div>
+        <aside class="cd-profile-summary">
+          <div class="cd-avatar" id="cdAvatar" aria-hidden="true">${esc(avi(c.name))}</div>
+          <span class="badge ${LVL_B[c.loyalty_level] || 'bgr'}">${LVL_L[c.loyalty_level] || 'Уровень не назначен'}</span>
+        </aside>
+      </div>`],
+      ['loyalty', 'Лояльность', cdLoyaltyHtml(c, history)],
+      ['purchases', 'Покупки', `<div id="cdPurchases_${id}"></div>`],
+      ['documents', 'Документы', `<div class="card pf-client" id="cdPaperFolder">${cdPaperFolderHtml(id, c.paper_folder)}</div>
+        <div id="edClientBlock_${cId(c.id)}"></div>`],
+    ];
+    if (typeof mountVisitHistory === 'function' && typeof ME !== 'undefined' && ['owner', 'admin'].includes(ME?.role) &&
+      (typeof _navAllowed !== 'function' || _navAllowed('clients'))) {
+      sections.splice(1, 0, ['visits', 'История посещений', '<div id="cdVisitHistory"></div>']);
+    }
+    if (typeof certificatesPage !== 'undefined' && certificatesPage.canView()) {
+      sections.push(['certificates', 'Сертификаты', '<div class="card" id="cdGiftCertificates"></div>']);
+    }
+    if (!sections.some(([key]) => key === section)) section = 'profile';
+    body.innerHTML = `
+      <nav class="cd-nav" aria-label="Разделы карточки">
+        ${sections.map(([key, label]) => `<button type="button" data-cd-section="${key}" aria-pressed="${key === section}" aria-controls="cd-panel-${key}">${label}</button>`).join('')}
+      </nav>
+      <div class="cd-content">
+        ${sections.map(([key, label, content]) => `<section id="cd-panel-${key}" aria-label="${label}" data-cd-panel="${key}"${key === section ? '' : ' hidden'}>${content}</section>`).join('')}
+      </div>`;
+    const buttons = body.querySelectorAll('[data-cd-section]');
+    const panels = body.querySelectorAll('[data-cd-panel]');
+    buttons.forEach(button => {
+      button.onclick = () => {
+        buttons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+        panels.forEach(panel => { panel.hidden = panel.dataset.cdPanel !== button.dataset.cdSection; });
+        if (button.dataset.cdSection === 'visits') expandVisits();
+        body.querySelector('.cd-content').scrollTop = 0;
+      };
+    });
 
-    const lctRows = (cardTxnsResp.local || []).map(t => ({
-      created_at:    t.txn_date || t.created_at,
-      amount:        parseFloat(t.amount || 0),
-      description:   t.title || (parseFloat(t.amount || 0) >= 0 ? 'Начисление' : 'Списание'),
-      balance_after: t.balance_after,
-      _src: 'card'
-    }));
-    const bonusRows = (history || []).map(t => ({
-      created_at:    t.created_at,
-      amount:        parseFloat(t.amount || 0),
-      description:   t.description || t.type,
-      balance_after: t.balance_after,
-      _src: 'bonus'
-    }));
+    cBindProfileEditor(document.getElementById('cdProfile'), c, profilePermissions, () => {
+      if (!active()) return;
+      title.textContent = c.name || 'Карточка пациента';
+      const avatar = document.getElementById('cdAvatar');
+      if (avatar) avatar.textContent = avi(c.name);
+    }, { expanded: true });
 
-    const allTxns = lctRows.length > 0
-      ? [...lctRows, ...bonusRows.filter(b => !lctRows.some(l =>
-          Math.abs(new Date(l.created_at) - new Date(b.created_at)) < 86400000 &&
-          Math.abs(l.amount - b.amount) < 0.01
-        ))]
-      : bonusRows;
-
-    allTxns.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-    const rows = allTxns.slice(0, 50).map(t => `
-      <tr>
-        <td style="color:var(--t3)">${t.created_at ? new Date(t.created_at).toLocaleDateString('ru', {day:'numeric',month:'short',year:'2-digit'}) : '—'}</td>
-        <td style="color:${t.amount > 0 ? 'var(--a)' : 'var(--danger)'};font-weight:600">${t.amount > 0 ? '+' : ''}${parseFloat(t.amount).toLocaleString('ru')}</td>
-        <td style="color:var(--t2);font-size:12px">${esc(t.description || '—')}</td>
-        <td style="font-weight:600">${t.balance_after != null ? parseFloat(t.balance_after).toLocaleString('ru') : '—'}</td>
-      </tr>`).join('');
-
-    const cardBlock = c.yclients_card_id
-      ? `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--as);border-radius:8px;margin-bottom:14px">
-           <div>
-             <div style="font-size:12px;color:var(--t3)">Карта YClients</div>
-             <div style="font-size:13px;font-weight:600">№${esc(String(c.yclients_card_number||c.yclients_card_id))} · Баланс: <span style="color:var(--a)">${parseFloat(c.yclients_card_balance||0).toLocaleString('ru')} бонусов</span></div>
-           </div>
-           <button class="btn btn-sec btn-sm" id="syncCardBtn_${cId(c.id)}" ${UIEvents.attrs("click","clients-3",[UIEvents.value(cId(c.id))])}>
-             🔄 Синхронизировать карту
-           </button>
-         </div>`
-      : `<div style="padding:10px 12px;background:var(--bg);border-radius:8px;margin-bottom:14px;font-size:12.5px;color:var(--t3)">
-           Карта лояльности YClients не привязана.
-           <button class="btn btn-sec btn-sm" style="margin-left:8px" ${UIEvents.attrs("click","clients-4",[UIEvents.value(cId(c.id))])}>Найти и привязать</button>
-         </div>`;
-
-    document.getElementById('cmBody').innerHTML = `
-      <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
-        <div class="av" style="width:48px;height:48px;font-size:15px;background:${avc(c.name)};color:#fff">${esc(avi(c.name))}</div>
-        <div>
-          <div style="font-size:17px;font-weight:700">${esc(c.name)}</div>
-          <div style="color:var(--t2);font-size:13px">${esc(c.phone||'—')}${c.email?' · '+esc(c.email):''}</div>
-        </div>
-        <span class="badge ${LVL_B[c.loyalty_level]||'bgr'}" style="margin-left:auto">${LVL_L[c.loyalty_level]||'—'}</span>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:14px">
-        <div class="sc"><div class="sl">Бонусы (наша БД)</div><div class="sv" style="font-size:20px;color:var(--a)">${Number(c.bonus_balance||0).toLocaleString('ru')}</div></div>
-        <div class="sc"><div class="sl">Потрачено</div><div class="sv" style="font-size:20px">${parseFloat(c.total_spent||0).toLocaleString('ru')} ₽</div></div>
-        <div class="sc"><div class="sl">Визитов</div><div class="sv" style="font-size:20px">${Number(c.visits_count)||0}</div></div>
-      </div>
-      <div id="cdVisitHistory"></div>
-      ${cardBlock}
-      ${typeof certificatesPage !== 'undefined' && certificatesPage.canView() ? '<section class="card" id="cdGiftCertificates"></section>' : ''}
-      <div class="card pf-client" id="cdPaperFolder">${cdPaperFolderHtml(c.id, c.paper_folder)}</div>
-      <div class="div"></div>
-      <div class="fg"><label class="fl">Ручная корректировка</label>
-        <div style="display:flex;gap:7px">
-          <input type="number" id="qAmt" min="1" step="1" max="2147483647" placeholder="Бонусы" style="flex:1">
-          <input type="text" id="qCmt" placeholder="Причина" style="flex:1">
-          <button class="btn btn-pri btn-sm" data-bonus-submit ${UIEvents.attrs("click","clients-5",[UIEvents.value(cId(c.id))])}>+ Начислить</button>
-          <button class="btn btn-sec btn-sm btn-dng" data-bonus-submit ${UIEvents.attrs("click","clients-6",[UIEvents.value(cId(c.id))])}>− Списать</button>
-        </div>
-      </div>
-      <div class="div"></div>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-        <div style="font-size:13px;font-weight:700">История операций</div>
-        <span style="font-size:11px;color:var(--t3)">${allTxns.length} операций</span>
-      </div>
-      ${rows?`<div style="max-height:280px;overflow-y:auto"><table><thead><tr><th>Дата</th><th>Сумма</th><th>Описание</th><th>Баланс</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<div class="empty">Нет операций</div>'}
-      <div id="cardTxnsBlock_${cId(c.id)}"></div>
-      <div id="cdPurchases_${cId(c.id)}"></div><div id="edClientBlock_${cId(c.id)}"></div>`;
-
-    if (typeof mountVisitHistory === 'function') mountVisitHistory(document.getElementById('cdVisitHistory'), c.id);
+    const visits = document.getElementById('cdVisitHistory');
+    function expandVisits() {
+      const historyPanel = visits?.querySelector('details');
+      if (historyPanel) historyPanel.open = true;
+    }
+    if (visits) {
+      mountVisitHistory(visits, id);
+      if (section === 'visits') expandVisits();
+    }
     cdBindPaperFolder(c.id);
-    cBindProfileEditor(document.getElementById('cmBody'), c, profilePermissions, () => openCD(id));
-    openModal('clientModal');
     const certificates = document.getElementById('cdGiftCertificates');
-    if (certificates) certificatesPage.mountClient(certificates, () => c.id);
-    cdLoadPurchases(c.id);
-    // «Документы» (edocs.js): блок рисуется, только если модуль включён в салоне.
+    if (certificates) certificatesPage.mountClient(certificates, () => id);
+    cdLoadPurchases(id);
     if (typeof edRenderClientBlock === 'function') edRenderClientBlock(c.id);
-  } catch(e) { notify(e.message, 'err'); }
+    transactions.then(result => {
+      if (active() && result?.local?.length) document.getElementById('cdBonusHistory').innerHTML = cdBonusHistory(history, result.local);
+    });
+  } catch(e) {
+    if (!canRender()) return;
+    body.innerHTML = '<p class="cd-loading" role="alert">Карточку загрузить не удалось.</p>';
+    notify(e.message, 'err');
+  }
 }
 
 async function doSyncCard(clientId) {
   const btn = document.getElementById(`syncCardBtn_${clientId}`);
+  const label = btn?.innerHTML;
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Загрузка...'; }
   try {
     const r = await api('POST', `/api/clients/${clientId}/sync-card`);
     if (r.ok) {
       notify(`✓ Карта синхронизирована. Баланс: ${parseFloat(r.balance || 0).toLocaleString('ru')} бонусов. Транзакций загружено: ${r.transactionsImported}`, 'ok');
-      setTimeout(() => openCD(clientId), 500);
+      if (btn && document.getElementById(btn.id) === btn && document.getElementById('clientModal').classList.contains('open')) {
+        openCD(clientId, { section: 'loyalty' });
+      }
     } else {
       notify(r.message || 'Карта не найдена у клиента', 'err');
     }
   } catch(e) { notify('Ошибка синхронизации: ' + e.message, 'err'); }
-  finally { if (btn) { btn.disabled = false; btn.innerHTML = '🔄 Синхронизировать карту'; } }
+  finally { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
 }
 
 async function loadCardTxns(clientId) {
@@ -426,51 +511,85 @@ async function cdReturnPaperFolder(id, button) {
   finally { button.disabled = false; }
 }
 
-function cBindProfileEditor(host, client, rights, saved) {
-  if (!host || !client.id || !rights || !(rights.name || rights.phone)) return;
-  const details = document.createElement('details');
-  const summary = document.createElement('summary');
-  summary.textContent = 'Изменить данные клиента';
-  details.append(summary);
+function cBindProfileEditor(host, client, rights, saved, { expanded = false } = {}) {
+  const canEdit = rights?.name || rights?.phone;
+  if (!host || !client.id || (!expanded && !canEdit)) return;
+  const editor = document.createElement(expanded ? 'div' : 'details');
+  editor.className = expanded ? 'cd-profile-fields' : 'jr-fields';
+  if (!expanded) {
+    const summary = document.createElement('summary');
+    summary.textContent = 'Изменить данные клиента';
+    editor.append(summary);
+  }
+  const labels = [['name', 'ФИО', 'text', client.name], ['phone', 'Телефон с кодом страны', 'tel', client.phone]];
+  if (expanded) {
+    const birthday = client.birthday && new Date(client.birthday);
+    labels.push(
+      ['email', 'Электронная почта', 'email', client.email],
+      ['birthday', 'Дата рождения', 'text', birthday && Number.isFinite(birthday.getTime())
+        ? birthday.toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow' }) : ''],
+      ['contract', 'Номер договора', 'text', client.yclients_data?.custom_fields?.['nomer-dogovra']],
+      ['note', 'Примечание', 'textarea', client.yclients_data?.comment],
+    );
+    if (client.yclients_card_number || client.yclients_card_id) {
+      labels.push(['card', 'Карта лояльности', 'text', client.yclients_card_number || client.yclients_card_id]);
+    }
+  }
   const fields = {};
-  for (const [key,title] of [['name','ФИО'], ['phone','Телефон с кодом страны']]) {
-    if (!rights[key]) continue;
+  for (const [key, title, type, value] of labels) {
+    const editable = (key === 'name' || key === 'phone') && rights?.[key];
+    if (!expanded && !editable) continue;
     const label = document.createElement('label');
     label.textContent = title;
-    const input = document.createElement('input');
-    input.type = key === 'phone' ? 'tel' : 'text';
-    input.maxLength = key === 'phone' ? 24 : 120;
-    input.value = client[key] || '';
-    fields[key] = input;
+    const input = document.createElement(type === 'textarea' ? 'textarea' : 'input');
+    if (type !== 'textarea') input.type = type;
+    input.value = String(value ?? '');
+    if (editable) {
+      input.maxLength = key === 'phone' ? 24 : 120;
+      fields[key] = input;
+    } else {
+      input.readOnly = true;
+      input.placeholder = '—';
+    }
     label.append(input);
-    details.append(label);
+    editor.append(label);
   }
+  host.prepend(editor);
+  if (!canEdit) return editor;
+
   const save = document.createElement('button');
   save.type = 'button';
-  save.className = 'btn btn-sec';
-  save.textContent = 'Сохранить данные клиента';
+  save.className = expanded ? 'btn btn-pri' : 'btn btn-sec';
+  save.textContent = expanded ? 'Сохранить' : 'Сохранить данные клиента';
   const status = document.createElement('p');
   status.setAttribute('role','status');
-  details.className = 'jr-fields';
-  details.append(save, status);
-  host.prepend(details);
+  editor.append(save, status);
   save.onclick = async () => {
     const patch = {};
     for (const [key,input] of Object.entries(fields)) {
       const previous = client[key] || '';
       if (previous !== input.value.trim()) patch[key] = {previous, value:input.value.trim()};
     }
-    if (!Object.keys(patch).length) { details.open = false; return; }
+    status.textContent = '';
+    if (!Object.keys(patch).length) {
+      if (!expanded) editor.open = false;
+      return;
+    }
     save.disabled = true;
     try {
       const result = await api('PATCH', '/api/clients/' + client.id + '/profile', patch);
-      if (details.isConnected) {
-        Object.assign(client,result);
-        details.open = false;
+      if (editor.isConnected) {
+        Object.assign(client, result);
+        if (expanded) {
+          for (const key of Object.keys(patch)) fields[key].value = client[key] || '';
+          status.textContent = 'Данные сохранены';
+        } else {
+          editor.open = false;
+        }
         saved(result);
       }
     } catch (e) { status.textContent = e.message; }
     finally { save.disabled = false; }
   };
-  return details;
+  return editor;
 }

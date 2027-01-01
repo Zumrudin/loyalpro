@@ -16,6 +16,7 @@ const accessTickets = require('../services/access-tickets');
 const { messagePreview, isGroupKey, recipientParams, DIALOG_KEY_SQL } = require('../services/chat');
 const { createLogger } = require('../logger');
 const logger = createLogger('Chat');
+const { clientPhoneVariants } = require('../utils/client-phone');
 const { safeErrorCode } = require('../utils/safe-error');
 const path = require('path');
 const fs = require('fs');
@@ -145,7 +146,7 @@ router.get('/dialogs', adminOnly, async (req, res) => {
         ORDER BY dialog_key, msg_ts DESC NULLS LAST, id DESC
       ),
       agg AS (
-        SELECT dialog_key, COUNT(*) AS cnt,
+        SELECT dialog_key, COUNT(*) AS cnt, MAX(NULLIF(phone, '')) AS dialog_phone,
                array_agg(DISTINCT channel) AS channels
         FROM msgs GROUP BY dialog_key
       ),
@@ -159,7 +160,7 @@ router.get('/dialogs', adminOnly, async (req, res) => {
              m.text AS last_text, m.msg_ts AS last_ts, m.channel AS last_channel,
              i.in_channel, i.in_sender, i.in_phone, i.in_chat_id, i.client_id,
              cl.name AS client_name,
-             a.cnt AS messages_count, a.channels,
+             a.cnt AS messages_count, a.channels, a.dialog_phone,
              ad.status AS agent_status, ad.escalated_reason,
              fu.fu_status, fu.fu_stage
       FROM last_msg m
@@ -173,12 +174,16 @@ router.get('/dialogs', adminOnly, async (req, res) => {
 
     const dialogs = rows.map(r => {
       const isGroup = isGroupKey(r.dialog_key);
+      // A numeric chat_id may look like a phone. Only link numbers stored in messages.
+      const phone = r.in_phone || (!isGroup && r.dialog_phone) || null;
       return {
         key:           r.dialog_key,
         isGroup,
         channel:       r.in_channel || r.last_channel,
         senderName:    r.in_sender,
-        phone:         r.in_phone || (!isGroup && /^\d+$/.test(r.dialog_key) ? r.dialog_key : null),
+        hasClientPhone: !isGroup && ['owner', 'admin'].includes(req.user.role) &&
+          clientPhoneVariants(phone).length > 0,
+        phone:         phone || (!isGroup && /^\d+$/.test(r.dialog_key) ? r.dialog_key : null),
         chatId:        r.in_chat_id || null,
         lastDirection: r.last_direction,
         lastText:      messagePreview({ msg_type: r.last_msg_type, text: r.last_text }),

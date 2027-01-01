@@ -1,0 +1,26 @@
+.chat-client-phone {
+  max-width: 100%;
+  min-height: 24px;
+  overflow: hidden;
+  padding: 1px 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--t1);
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+  text-overflow: ellipsis;
+  text-underline-offset: .15em;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.chat-client-phone:hover {
+  background: var(--as);
+}
+
+.chat-client-phone:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}

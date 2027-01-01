@@ -8,6 +8,7 @@ let _chatPollTimer = null;
 let _chatWaitFilter = 'all';   // chat-wait-status.js: 'all'|'waiting'|'operator'|'no_response'
 let _chatLoadSeq = 0;
 let _chatDialogsReqSeq = 0;
+let _chatClientOpenSeq = 0;
 let _chatDialogsAbort = null;
 
 const CHAT_FETCH_TIMEOUT_MS = 15000;
@@ -79,6 +80,40 @@ function _chatTitle(d) {
   return d.phone || d.key;
 }
 
+function _chatCanOpenClient(d) {
+  return d?.hasClientPhone === true && !d.isGroup && !!d.phone &&
+    typeof ME !== 'undefined' && ['owner', 'admin'].includes(ME?.role);
+}
+
+function _chatContactHtml(d, text) {
+  const escaped = _chatEsc(text);
+  if (!_chatCanOpenClient(d) || text !== d.phone) return escaped;
+  return `<button type="button" class="chat-client-phone" data-chat-client-phone aria-label="Открыть карточку клиента: ${escaped}">${escaped}</button>`;
+}
+
+async function _chatOpenClientCard(key, phone) {
+  const matches = () => {
+    const dialog = _chatDialogs.find(d => d.key === key);
+    return _chatCanOpenClient(dialog) && dialog.phone === phone;
+  };
+  if (!matches() || document.body.dataset.page !== 'chat') return;
+  const seq = ++_chatClientOpenSeq;
+  const isCurrent = () => seq === _chatClientOpenSeq && document.body.dataset.page === 'chat' && matches();
+  try {
+    const { clientId } = await api('POST', '/api/clients/resolve-phone', { phone });
+    if (!isCurrent()) return;
+    if (clientId === null) {
+      notify('Не удалось однозначно найти карточку клиента по этому номеру', 'err');
+    } else if (Number.isSafeInteger(clientId) && clientId > 0) {
+      await openCD(clientId, { isCurrent });
+    } else {
+      notify('Не удалось открыть карточку клиента', 'err');
+    }
+  } catch {
+    if (isCurrent()) notify('Не удалось открыть карточку клиента', 'err');
+  }
+}
+
 // ── Масштаб шрифта переписки (кнопки A−/A+, сохраняется в localStorage) ──
 const CHAT_FS_MIN = 13, CHAT_FS_MAX = 26, CHAT_FS_DEF = 15;
 function _chatFsRead() {
@@ -120,6 +155,7 @@ function _chatSetHash(key) {
 
 // Закрыть переписку и вернуться к списку (кнопка «‹ К чатам» и «Назад» браузера).
 function chatCloseDialog(opts) {
+  _chatClientOpenSeq++;
   _chatActiveKey = null;
   _chatMsgs = [];
   _chatShowPane(false);
@@ -174,6 +210,7 @@ async function _chatFetchJson(path, { signal } = {}) {
 // Вход на страницу: первичная загрузка + запуск живого обновления.
 async function loadChat() {
   const loadSeq = ++_chatLoadSeq;
+  _chatClientOpenSeq++;
   _chatFsApply(_chatFsRead());
   _chatShowPane(!!_chatActiveKey);
   // Администратор-кассир видит чат, но не управляет настройками ИИ-агента.
@@ -239,8 +276,14 @@ async function refreshChatDialogs(silent) {
   try {
     const data = await _chatFetchJson('/api/chat/dialogs', { signal: ctrl.signal });
     if (reqSeq !== _chatDialogsReqSeq) return false;
+    const activeKey = _chatActiveKey;
+    const previous = activeKey && _chatDialogs.find(d => d.key === activeKey);
     _chatDialogs = data.dialogs || [];
     renderChatDialogs();
+    const active = activeKey && _chatDialogs.find(d => d.key === activeKey);
+    if (silent && activeKey && (previous?.phone !== active?.phone || previous?.hasClientPhone !== active?.hasClientPhone)) {
+      renderChatHeader(activeKey);
+    }
     return true;
   } catch (e) {
     if (reqSeq !== _chatDialogsReqSeq) return false;
@@ -339,11 +382,11 @@ function renderChatDialogs() {
         <div class="chat-avatar ${ch.cls}" title="${_chatEsc(ch.label)}">${initial}</div>
         <div class="chat-dialog-body">
           <div class="chat-dialog-top">
-            <span class="chat-dialog-name">${_chatEsc(title)}</span>
+            <span class="chat-dialog-name">${_chatContactHtml(d, title)}</span>
             ${waitBadge}
             <span class="chat-dialog-time">${_chatTime(d.lastTs)}</span>
           </div>
-          ${phone ? `<div class="chat-dialog-phone">${_chatEsc(phone)}</div>` : ''}
+          ${phone ? `<div class="chat-dialog-phone">${_chatContactHtml(d, phone)}</div>` : ''}
           <div class="chat-dialog-preview">${d.lastDirection === 'outgoing' ? '↩ ' : ''}${_chatEsc(d.lastText)}</div>
         </div>
       </div>`;
@@ -354,7 +397,10 @@ function renderChatDialogs() {
   listEl.innerHTML = html;
   listEl.onclick = (e) => {
     const el = e.target.closest('.chat-dialog');
-    if (el && el.dataset.key != null) openChatDialog(el.dataset.key);
+    if (!el || el.dataset.key == null) return;
+    const phone = e.target.closest('[data-chat-client-phone]');
+    if (phone) return _chatOpenClientCard(el.dataset.key, phone.textContent);
+    openChatDialog(el.dataset.key);
   };
 }
 
@@ -365,6 +411,7 @@ function onChatSearch(v) {
 }
 
 async function openChatDialog(key, opts) {
+  _chatClientOpenSeq++;
   _chatActiveKey = key;
   _chatShowPane(true);                 // на телефоне переписка занимает весь экран
   if (!(opts && opts.fromHash)) _chatSetHash(key);
@@ -508,9 +555,6 @@ function chatResolveOptimistic(id, state, err) {
 async function renderChatHeader(key) {
   const headEl = document.getElementById('chat-header');
   if (!headEl) return;
-  const d = _chatDialogs.find(x => x.key === key);
-  const name = d ? _chatTitle(d) : key;
-  const phone = d ? (d.phone || '') : '';
   let status = 'bot';
   try {
     const data = await api('GET', '/api/chat/dialogs/' + encodeURIComponent(key) + '/agent');
@@ -518,6 +562,9 @@ async function renderChatHeader(key) {
   } catch (e) { console.error('chat agent status:', e); }
 
   if (_chatActiveKey !== key) return;   // диалог переключили, пока грузился статус — чужую шапку не рисуем
+  const d = _chatDialogs.find(x => x.key === key);
+  const name = d ? _chatTitle(d) : key;
+  const phone = d?.phone && d.phone !== name ? d.phone : '';
   const escalated = status === 'escalated';
   // На телефоне подпись короткая: полная занимала две строки и выдавливала
   // переписку вниз (шапка и так уже съедает экран кнопкой возврата).
@@ -529,17 +576,22 @@ async function renderChatHeader(key) {
 
   const html =
     '<div class="chat-header-info">' +
-      '<div class="chat-header-name">' + _chatEsc(name) + '</div>' +
-      (phone ? '<div class="chat-header-phone">' + _chatEsc(phone) + '</div>' : '') +
+      '<div class="chat-header-name">' + _chatContactHtml(d, name) + '</div>' +
+      (phone ? '<div class="chat-header-phone">' + _chatContactHtml(d, phone) + '</div>' : '') +
     '</div>' +
     '<div class="chat-agent-banner' + (escalated ? ' chat-agent-escalated' : '') + '">' +
       '<span class="chat-agent-state">' + _chatEsc(label) + '</span>' +
       '<button class="btn-pri chat-agent-toggle">' + _chatEsc(btnLabel) + '</button>' +
     '</div>';
-  if (headEl._lastHtml === html) return;   // без изменений — не перерисовываем (не сбрасываем кнопку)
+  if (headEl._lastHtml === html && headEl._lastKey === key) return;
   headEl._lastHtml = html;
+  headEl._lastKey = key;
   headEl.innerHTML = html;
   headEl.classList.add('active');
+  headEl.onclick = (e) => {
+    const button = e.target.closest('[data-chat-client-phone]');
+    if (button && _chatActiveKey === key) return _chatOpenClientCard(key, button.textContent);
+  };
   const btn = headEl.querySelector('.chat-agent-toggle');
   if (btn) btn.onclick = () => toggleAgent(key, nextStatus);
 }

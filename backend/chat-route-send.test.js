@@ -122,3 +122,21 @@ test('manual send failures do not expose provider errors, recipient or message t
   expect(JSON.stringify(mockLogger)).not.toContain('synthetic-recipient');
   expect(JSON.stringify(mockLogger)).not.toContain('synthetic-message-content');
 });
+
+test('card links require a stored personal phone and access to client details', async () => {
+  const handler = router.stack.find(l => l.route?.path === '/dialogs').route.stack.at(-1).handle;
+  const phone = '7' + '0'.repeat(10);
+  const rows = [
+    { dialog_key: phone, dialog_phone: phone },
+    { dialog_key: phone, in_chat_id: phone },
+    { dialog_key: 'g:-1', in_phone: phone, dialog_phone: phone },
+  ];
+  for (const role of ['admin', 'owner', 'admin_cashier']) {
+    mockDb.query.mockResolvedValueOnce({ rows });
+    const res = { json: jest.fn() };
+    await handler({ user: { salonId: 3, role } }, res);
+    const { dialogs } = res.json.mock.calls[0][0];
+    expect(dialogs.map(d => d.hasClientPhone)).toEqual([role !== 'admin_cashier', false, false]);
+    expect(dialogs[0].phone).toBe(phone);
+  }
+});

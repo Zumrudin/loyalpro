@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const { pool, db } = require('../db');
 const { auth, requireRole } = require('../middleware/auth');
+const { clientPhoneVariants } = require('../utils/client-phone');
 const profile = require('../services/client-profile');
 const { JournalError } = require('../services/journal/model');
 const paperFolders = require('../services/paper-folders');
@@ -29,6 +30,23 @@ router.get('/', auth, async (req, res) => {
     for (const client of clients) delete client.local_profile;
     res.json({ clients, total: parseInt(total), page });
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
+});
+
+// Read-only lookup. Keep the phone out of URLs and never guess between duplicates.
+router.post('/resolve-phone', auth, requireRole('owner', 'admin'), async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const variants = clientPhoneVariants(req.body?.phone);
+  if (!variants.length) return res.status(400).json({ error: 'Проверьте номер телефона.' });
+  try {
+    const matches = await db.any(
+      `SELECT id FROM clients WHERE salon_id = $1
+         AND regexp_replace(phone, '[^0-9]', '', 'g') = ANY($2::text[]) LIMIT 2`,
+      [req.user.salonId, variants]
+    );
+    res.json({ clientId: matches.length === 1 ? matches[0].id : null });
+  } catch {
+    res.status(503).json({ error: 'Не удалось найти карточку клиента.' });
+  }
 });
 
 router.get('/:id/visit-history', auth, requireRole('owner', 'admin'), async (req, res) => {
