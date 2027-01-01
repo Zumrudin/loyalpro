@@ -1,7 +1,8 @@
 'use strict';
 
 const { db } = require('../../../db');
-const { ycGetBookTimes, ycGetStaffSeances, ycGetStaffSchedule } = require('../../yclients-booking');
+const shifts = require('../journal-schedule');
+const { ycGetBookTimes } = require('../../yclients-booking');
 const settings = require('../../agent-settings');
 const svcFilter = require('../service-filter');
 const staffGuard = require('../staff-service-guard');
@@ -332,10 +333,13 @@ async function computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart
   // отдаёт старты под одну услугу — считаем по графику с длиной всей записи.
   if (serviceId && !rec && !effective) {
     const times = await ycGetBookTimes(salon, staffId, date, [serviceId]);
-    const slots = (Array.isArray(times) ? times : []).map(t => ({
-      time: t.time, datetime: t.datetime, seance_length: t.seance_length,
-    }));
-    if (slots.length) {
+    if (Array.isArray(times) && times.length) {
+      // If the journal rules out every online start, do not switch to a
+      // less restrictive fallback and generate other starts for this day.
+      const slots = shifts.filterBookTimes(salon, staffId, date, times).map(t => ({
+        time: t.time, datetime: t.datetime, seance_length: t.seance_length,
+      }));
+      if (!slots.length) return { slots, source: 'booking' };
       const out = dropDisallowedStarts({ slots, source: 'booking' }, date, nowMs);
       // Занятость для ранжирования здесь взять неоткуда: онлайн-запись отдаёт
       // только свободные старты. Тянем сетку смены ОТДЕЛЬНО — это один лишний
@@ -349,7 +353,7 @@ async function computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart
       let busy = [];
       let busyKnown = false;
       try {
-        const seances = await ycGetStaffSeances(salon, staffId, date);
+        const seances = await shifts.getStaffSeances(salon, staffId, date);
         // ПУСТАЯ сетка — это не «день полностью свободен», а отсутствие информации:
         // так выглядит и день, в который мастер не работает, и молчание API. При этом
         // онлайн-запись выше уже отдала реальные слоты, то есть мастер работает —
@@ -366,7 +370,7 @@ async function computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart
   // Этот график знает только занятость кресла мастера и слеп к аппаратам,
   // поэтому вычитаем время, когда занято оборудование услуги: иначе предложим
   // окно, на котором создание записи упрётся в save_if_busy:false.
-  const seances = await ycGetStaffSeances(salon, staffId, date);
+  const seances = await shifts.getStaffSeances(salon, staffId, date);
   let ranges = seancesToRanges(seances);
   let equipmentBusy = false;
   // Длительность услуги: старт годится, только если услуга влезает целиком до
@@ -504,7 +508,7 @@ async function findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart) 
   const end = addDays(date, SCHEDULE_HORIZON_DAYS);
   let checkedUntil = date;
   try {
-    const rows = await ycGetStaffSchedule(salon, staffId, addDays(date, 1), end);
+    const rows = await shifts.getStaffSchedule(salon, staffId, addDays(date, 1), end);
     const days = new Map(rows.map(row => [row.date, row]));
     while (checkedUntil < end) {
       const next = addDays(checkedUntil, 1);
@@ -534,7 +538,7 @@ async function findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart) 
 // «это время только что заняли» (инцидент 2026-07-31).
 async function describeStaffSchedule(salon, staffId, date) {
   try {
-    const rows = await ycGetStaffSchedule(salon, staffId, date, addDays(date, SCHEDULE_HORIZON_DAYS));
+    const rows = await shifts.getStaffSchedule(salon, staffId, date, addDays(date, SCHEDULE_HORIZON_DAYS));
     return staffSchedule.summarizeWorkingDays(rows, { date });
   } catch (_) {
     return { unknown: true };
@@ -544,8 +548,8 @@ async function describeStaffSchedule(salon, staffId, date) {
 // Салон с токенами YClients. Обе ветки run() ходят в БД ПОСЛЕ своих проверок
 // (filtered/staff_mismatch отвечают, не дёргая базу), поэтому запрос нельзя поднять
 // выше ветвления — но и копировать его дважды незачем.
-async function loadSalon(salonId) {
-  return db.one(`SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token FROM salons WHERE id=$1`, [salonId]);
+async function loadSalon(salonId, date) {
+  return shifts.loadSalon(db.one, salonId, date, addDays(date, SCHEDULE_HORIZON_DAYS));
 }
 
 // Пациент мастера не называл → окна считаем у ВСЕХ исполнителей услуги, а выбор
@@ -635,7 +639,7 @@ async function run(salonId, input, ctx = {}) {
   const dayPart = (input && input.day_part) || inferredDayPart || undefined;
   const nowMs = (ctx && ctx.nowMs) || Date.now();
   const rec = resolveRecordContext(input, ctx, serviceId);
-  if (!date) return { error: 'Нужна date (YYYY-MM-DD).' };
+  if (!shifts.validDate(date)) return { error: 'Нужна date (YYYY-MM-DD).' };
   // Услуга обязательна: без неё неизвестна длительность, и старты считались бы
   // «хотя бы на один шаг» — сеткой 30 мин. Инцидент 2026-07-31: так предложили
   // 11:30 перед чужой записью в 12:00, а записывали 60-минутную процедуру →
@@ -672,7 +676,7 @@ async function run(salonId, input, ctx = {}) {
         if (!candidates.length) return { ...recordStaffMismatch(perf), staff_options: [] };
       }
     }
-    const salon = await loadSalon(salonId);
+    const salon = await loadSalon(salonId, date);
     if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
     const { options, reachable, checked, total } = await computeStaffOptions(salon, filter, candidates, serviceId, date, nowMs, dayPart, rec);
     if (options.length) {
@@ -742,7 +746,7 @@ async function run(salonId, input, ctx = {}) {
       }
     }
   }
-  const salon = await loadSalon(salonId);
+  const salon = await loadSalon(salonId, date);
   if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
   try {
     const out = await computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart, rec);

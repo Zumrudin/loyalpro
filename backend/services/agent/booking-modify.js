@@ -1,6 +1,7 @@
 'use strict';
 
 const { pool } = require('../../db');
+const { allowsVisit } = require('./journal-schedule');
 const config = require('../../config');
 const { ycGetRecord, ycUpdateRecord } = require('../yclients-records');
 const { ycGetServiceMeta, ycGetServiceCatalog, ycGet } = require('../yclients');
@@ -244,9 +245,17 @@ async function rescheduleBookingRecord(salonId, {
     return { ok: true, already: true, record_id: rec.id, datetime };
   }
 
+  let allowed;
+  try {
+    allowed = await allowsVisit(pool, salonId, { staffYcId: staffYcId || rec.staff_id, datetime, seanceLength: keepLength });
+  } catch (_) {
+    return { ok: false, error: 'Не удалось проверить график мастера. Перенос не выполнен.' };
+  }
+
   // Лимит запросов YClients (429) повторяем: инцидент 2026-09-19 — два переноса
   // подряд упали на «Превышен лимит… через 0 секунд» без единого повтора.
   try {
+    if (!allowed) throw new Error('Выбранное время недоступно');
     await withRateLimitRetry(() => ycUpdateRecord(authSalonFor(salon), recordId, {
       staff_id: staffYcId || rec.staff_id,
       services: serviceIds(rec),

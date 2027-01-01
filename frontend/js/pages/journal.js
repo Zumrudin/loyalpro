@@ -47,6 +47,9 @@ function jrLineEditable(field, record) {
 }
 function jrCanUseClientTools() { return jrCapability('canUseClientTools'); }
 function jrCanManageSchedule() {
+  if (typeof document !== 'undefined' && document.body?.dataset?.page === 'work-schedule') {
+    return journal.scheduleForm?.context?.gridEdit === true && ['owner','admin','admin_cashier','specialist'].includes(jrRole());
+  }
   const rights = journal.data?.journalAccess;
   if (journal.denied || journal.data?.capabilities?.canManageSchedule === false) return false;
   return rights ? rights.editSchedule === true && ['owner','admin','admin_cashier','specialist'].includes(jrRole())

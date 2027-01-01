@@ -81,6 +81,8 @@ function navGrpToggle(btn) {
 // где человек находится.
 function _navAfterHighlight() {
   document.querySelectorAll('.tn.active').forEach(n => {
+    const staffMenu = n.closest('.staff-submenu');
+    if (staffMenu) staffMenu.open = true;
     const grp = n.closest('.nav-grp');
     if (grp && !grp.classList.contains('open')) {
       grp.classList.add('open');
@@ -95,6 +97,7 @@ function _navAfterHighlight() {
   const grp = act?.closest('.nav-grp')?.querySelector('.nav-grp-t')?.textContent || '';
   const parts = ['PERI'];
   if (grp) parts.push(grp);
+  if (act?.closest('.staff-submenu')) parts.push('Сотрудники');
   if (act) parts.push(act.textContent.trim());
   if (_navPage === 'medical-cert') parts.push('Генератор справки');
   crumb.textContent = parts.join(' / ');
@@ -172,6 +175,7 @@ function navTo(p, opts) {
   if (p === 'certificates') loadCertificates();
   if (p === 'abonements') loadAbonements();
   if (p === 'service-catalog') loadServiceCatalog();
+  if (p === 'work-schedule') _navLoadPromise = Promise.resolve(WorkSchedule.open(opts.scheduleDate));
   if (p === 'journal') _navLoadPromise = Promise.resolve(loadJournal());
   if (p === 'records')         { setDefDates(); loadRecords(1); }
   if (p === 'staff-analytics') loadStaffAnalytics();

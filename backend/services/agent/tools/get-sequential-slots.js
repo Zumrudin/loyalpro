@@ -1,7 +1,7 @@
 'use strict';
 
 const { db } = require('../../../db');
-const { ycGetStaffSeances, ycGetStaffSchedule } = require('../../yclients-booking');
+const shifts = require('../journal-schedule');
 const staffSchedule = require('../staff-schedule');
 const settings = require('../../agent-settings');
 const svcFilter = require('../service-filter');
@@ -106,7 +106,7 @@ async function run(salonId, input, ctx = {}) {
   const preferredId = input && input.preferred_staff_yc_id ? String(input.preferred_staff_yc_id) : null;  // falsy 0 = «нет предпочтения» — реальных yc_id 0 не бывает
   const anchor = parseAnchor(input && input.first_booked_datetime);  // первая услуга уже забронирована — не двигаем её
   const nowMs = (ctx && ctx.nowMs) || Date.now();
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || items.length < 2) {
+  if (!shifts.validDate(date) || items.length < 2) {
     return { error: 'Нужны date (YYYY-MM-DD) и минимум две услуги в services.' };
   }
   // Половина дня — тот же приём, что в get_available_slots (инцидент 2026-09-19,
@@ -124,9 +124,7 @@ async function run(salonId, input, ctx = {}) {
   const inDayPart = (startMin) => !dayParts.length
     || dayParts.some((p) => startMin >= p.from && startMin < p.to);
 
-  const salon = await db.oneOrNone(
-    `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-       FROM salons WHERE id=$1`, [salonId]);
+  const salon = await shifts.loadSalon(db.oneOrNone, salonId, date, addDays(date, SCHEDULE_HORIZON_DAYS));
   if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
 
   // Исполнители — только из каталога (per-staff привязка, общий /services урезан).
@@ -202,7 +200,7 @@ async function run(salonId, input, ctx = {}) {
     const k = `${staffYcId}|${day}`;
     if (!seancesCache.has(k)) {
       let s = [];
-      try { s = await ycGetStaffSeances(salon, staffYcId, day); } catch (_) { s = []; scheduleFailures++; }
+      try { s = await shifts.getStaffSeances(salon, staffYcId, day); } catch (_) { s = []; scheduleFailures++; }
       seancesRaw.set(k, Array.isArray(s) ? s : []);
       seancesCache.set(k, seancesToRanges(s));
     }
@@ -486,7 +484,7 @@ async function run(salonId, input, ctx = {}) {
     if (Array.isArray(ranges) && !ranges.length) {
       let sched = { unknown: true };
       try {
-        const rows = await ycGetStaffSchedule(salon, preferredUniversal.yc_id, date, addDays(date, SCHEDULE_HORIZON_DAYS));
+        const rows = await shifts.getStaffSchedule(salon, preferredUniversal.yc_id, date, addDays(date, SCHEDULE_HORIZON_DAYS));
         sched = staffSchedule.summarizeWorkingDays(rows, { date });
       } catch (_) { sched = { unknown: true }; }
       if (!sched.unknown && !sched.working) {

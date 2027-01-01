@@ -13,6 +13,7 @@ const clientSummary = require('../services/journal/client-summary');
 const visitHistory = require('../services/journal/visit-history');
 const clientLoyalty = require('../services/journal/client-loyalty');
 const staffSchedule = require('../services/journal/staff-schedule');
+const scheduleGrid = require('../services/journal/schedule-grid');
 const daySummary = require('../services/journal/day-summary');
 const access = require('../services/journal/access');
 const certificateVisit = require('../services/certificate-visit');
@@ -48,6 +49,9 @@ const handle = fn => async (req, res) => {
       result.appointmentAccess = req.appointmentAccess;
       result.journalAccess = req.journalAccess;
       result.capabilities.canManageSchedule = req.journalAccess.editSchedule;
+    }
+    if (/^\/staff-schedule\/?$/i.test(req.path || req.url.split('?')[0]) && req.method === 'GET') {
+      result.capabilities = { canManageSchedule: req.journalAccess.editSchedule };
     }
     res.json(result);
   }
@@ -117,6 +121,8 @@ router.post('/sessions', withPassAccess(async (req, rights) => {
   const session = await paymentSession(req, rights);
   return sessions.enqueue(req.user.salonId, req.user.userId || req.user.id, session, await sessionRights(req, rights, session));
 }));
+router.get('/staff-schedule', handle(req => scheduleGrid.load(req.user.salonId, req.query, req.scope,
+  req.journalAccess.showStats, req.journalAccess.editSchedule)));
 // Saved locally only; explicit dispatch executes the stored full-day snapshot.
 router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
 for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), handle(req =>

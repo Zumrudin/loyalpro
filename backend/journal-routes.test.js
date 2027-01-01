@@ -368,3 +368,28 @@ describe('comment permissions', () => {
     expect(remove).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('schedule grid', () => {
+  const grid = require('./services/journal/schedule-grid');
+  const user = { role: 'specialist', salonId: 3 };
+  const query = { from: '2030-01-01', to: '2030-01-31', salonId: 99 };
+  afterEach(() => jest.restoreAllMocks());
+  test.each([false, true])('read access is independent of editSchedule=%s', async editSchedule => {
+    journalPolicy.getJournalAccess.mockResolvedValueOnce({ ...journalPolicy.defaults('admin'), editSchedule, showStats: false });
+    const baseVersion = 'a'.repeat(54) + '1'.repeat(10);
+    const load = jest.spyOn(grid, 'load').mockResolvedValue({ staff: [{ days: [{ baseVersion }] }] });
+    const result = await call('GET', '/staff-schedule', { user, query });
+    expect(result.status).toBe(200);
+    expect(result.headers['Cache-Control']).toBe('no-store');
+    expect(load).toHaveBeenCalledWith(3, query, expect.objectContaining({ limited: false }), false, editSchedule);
+    expect(result.body.capabilities).toEqual({ canManageSchedule: editSchedule });
+    expect(result.body.staff[0].days[0].baseVersion).toBe(baseVersion);
+  });
+  test('closed journal and anonymous reads cannot access shifts', async () => {
+    journalPolicy.getJournalAccess.mockResolvedValueOnce(journalPolicy.defaults('specialist'));
+    const load = jest.spyOn(grid, 'load');
+    expect((await call('GET', '/staff-schedule', { user, query })).status).toBe(403);
+    expect((await call('GET', '/staff-schedule', { user: null, query })).status).toBe(401);
+    expect(load).not.toHaveBeenCalled();
+  });
+});

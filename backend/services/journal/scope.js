@@ -30,6 +30,7 @@ function authorize(req) {
   req.manageAll = manageAll;
   if (path === '/day-summary' && !p.showStats) deny();
   if (path === '/staff-schedule') {
+    if (method === 'GET') return true;
     if (!p.editSchedule) deny();
     return method === 'POST';
   }

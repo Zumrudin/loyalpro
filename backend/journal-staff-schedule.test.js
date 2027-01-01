@@ -207,3 +207,25 @@ test('confirmed replay returns result without touching external API', async () =
   expect(await svc.mutate(3,4,draft)).toEqual({...result,duplicate:true});
   expect(yc.getStaffSchedule).not.toHaveBeenCalled(); expect(yc.setStaffSchedule).not.toHaveBeenCalled();
 });
+
+test('edit replaces hours and breaks as one versioned shift, rejecting stale forms', () => {
+  const edit = svc.parse({ ...request, action: 'edit', start: '10:00', end: '19:00',
+    baseVersion: draft.baseVersion, breaks: [{ start: '13:00', end: '14:00' }] });
+  expect(svc.applyAction(edit, day).slots).toEqual([{ from: '10:00', to: '13:00' }, { from: '14:00', to: '19:00' }]);
+  expect(() => svc.applyAction(edit, [{ ...day[0], slots: target }])).toThrow(expect.objectContaining({ code: 'schedule_stale' }));
+  expect(() => svc.applyAction(edit, [])).toThrow();
+  expect(() => svc.applyAction({ ...edit, action: 'remove' }, [{ ...day[0], slots: target }])).toThrow();
+});
+test('editing hours cannot remove time occupied by an appointment', async () => {
+  src.records.mockResolvedValue([{ staff_id: staffId, datetime: date + 'T09:30:00+03:00', seance_length: 3600 }]);
+  const edit = svc.parse({ ...request, action: 'edit', baseVersion: draft.baseVersion });
+  await expect(svc.enqueue(3, 4, edit)).rejects.toMatchObject({ code: 'schedule_conflict' });
+  expect(yc.setStaffSchedule).not.toHaveBeenCalled();
+});
+test('edit protects breaks in newly extended hours and rejects unchanged shifts', async () => {
+  const edit = { ...request, action: 'edit', start: '09:00', end: '18:00', baseVersion: draft.baseVersion };
+  expect(() => svc.applyAction(svc.parse(edit), day)).toThrow('не изменились');
+  src.records.mockResolvedValue([{ staff_id: staffId, datetime: date + 'T19:00:00+03:00', seance_length: 1800 }]);
+  const extended = svc.parse({ ...edit, end: '21:00', breaks: [{ start: '19:00', end: '20:00' }] });
+  await expect(svc.enqueue(3, 4, extended)).rejects.toMatchObject({ code: 'schedule_conflict' });
+});

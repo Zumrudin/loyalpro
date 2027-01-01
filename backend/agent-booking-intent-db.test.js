@@ -27,7 +27,9 @@ isolated('booking intent storage on isolated PostgreSQL', () => {
     await pool.query(`CREATE SCHEMA ${schema}`);
     bookingPool.query = pool.query.bind(pool);
     bookingPool.connect = pool.connect.bind(pool);
-    await pool.query('CREATE TABLE salons (id int PRIMARY KEY, yclients_company_id int); INSERT INTO salons VALUES (1, 11), (2, 22)');
+    await pool.query('CREATE TABLE salons (id int PRIMARY KEY, yclients_company_id int, yclients_partner_token text, yclients_user_token text); INSERT INTO salons (id, yclients_company_id) VALUES (1, 11), (2, 22)');
+    await pool.query(`CREATE TABLE journal_outbox (id bigint, salon_id integer, schedule_key text,
+      status text, updated_at timestamptz, overlay jsonb)`);
     // Collect only the deployed event DDL. Other migrations never touch the fixture.
     const ddl = [];
     await runMigrations({ query: async sql => {
@@ -41,6 +43,23 @@ isolated('booking intent storage on isolated PostgreSQL', () => {
 
   const draft = dialogKey => ({ dialogKey, serviceYcId: 7, staffYcId: 8,
     datetime: '2027-01-05T13:00:00+03:00', clientPhone: 'synthetic' });
+
+  test('a local day off blocks only its salon before any pending intent', async () => {
+    const input = { ...draft('closed'), datetime: '2027-01-06T13:00:00+03:00' };
+    await pool.query(`INSERT INTO journal_outbox VALUES (1, 2, '8:2027-01-06', 'queued', now(), $1)`,
+      [{ kind: 'schedule', staffId: 8, date: '2027-01-06', slots: [] }]);
+    const { loadSalon } = require('./services/agent/journal-schedule');
+    const read = async (sql, params) => (await pool.query(sql, params)).rows[0];
+    const local = await loadSalon(read, 2, '2027-01-06', '2027-01-06');
+    expect(local.shifts.get('8:2027-01-06')).toEqual([]);
+    expect((await loadSalon(read, 1, '2027-01-06', '2027-01-06')).shifts).toBeUndefined();
+    expect((await loadSalon(read, 2, '2027-01-07', '2027-01-07')).shifts).toBeUndefined();
+    expect(await createBookingRecord(2, input)).toMatchObject({ created: false, error: expect.stringMatching(/недоступно/) });
+    expect(ycCreateRecord).not.toHaveBeenCalled();
+    expect((await pool.query('SELECT id FROM agent_events WHERE salon_id=$1', [2])).rows).toEqual([]);
+    ycCreateRecord.mockResolvedValueOnce({ id: 330 });
+    expect(await createBookingRecord(1, input)).toMatchObject({ created: true });
+  });
 
   test('the intent is durable while CRM is in flight, with no checked-out transaction', async () => {
     const input = draft('race');
@@ -60,6 +79,12 @@ isolated('booking intent storage on isolated PostgreSQL', () => {
     expect(await createBookingRecord(1, input)).toMatchObject({ duplicate: true, record_id: 501 });
     expect(ycCreateRecord).toHaveBeenCalledTimes(1);
     ycCreateRecord.mockResolvedValueOnce({ id: 502 });
+    const { loadSalon } = require('./services/agent/journal-schedule');
+    const read = async (sql, params) => (await pool.query(sql, params)).rows[0];
+    const local = await loadSalon(read, 2, '2027-01-06', '2027-01-06');
+    expect(local.shifts.get('8:2027-01-06')).toEqual([]);
+    expect((await loadSalon(read, 1, '2027-01-06', '2027-01-06')).shifts).toBeUndefined();
+    expect((await loadSalon(read, 2, '2027-01-07', '2027-01-07')).shifts).toBeUndefined();
     expect(await createBookingRecord(2, input)).toMatchObject({ created: true, record_id: 502 });
     ycGetRecord.mockResolvedValueOnce({ id: 501, deleted: true });
     ycCreateRecord.mockResolvedValueOnce({ id: 503 });

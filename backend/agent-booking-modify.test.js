@@ -85,6 +85,26 @@ describe('cancelBookingRecord', () => {
 });
 
 describe('rescheduleBookingRecord', () => {
+  test('a shortened shift after the offer blocks the full visit before PUT', async () => {
+    const date = '2027-01-05';
+    ycr.ycGetRecord.mockResolvedValue(REC);
+    pool.query.mockImplementation(async (sql, params) => {
+      if (/FROM salons/.test(sql)) return { rows: [SALON_ROW] };
+      if (/FROM journal_outbox/.test(sql)) {
+        expect(params).toEqual([1, '7:' + date]);
+        return { rows: [{ id: 1, schedule_key: '7:' + date, status: 'queued',
+          overlay: { kind: 'schedule', staffId: 7, date, slots: [{ from: '10:00', to: '12:30' }] } }] };
+      }
+      return { rows: [] };
+    });
+    const result = await rescheduleBookingRecord(1, {
+      dialogKey: 'synthetic', recordId: REC.id, expectedYcClientId: REC.client.id,
+      datetime: date + 'T09:00:00Z', seanceLength: 900,
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/недоступно/), record: { seance_length: 3600 } });
+    expect(ycr.ycUpdateRecord).not.toHaveBeenCalled();
+  });
+
   test.each([{ deleted: true }, { attendance: -1 }, { client: null }])
   ('ordinary transfer rejects inactive or unverifiable source: %j', async change => {
     ycr.ycGetRecord.mockResolvedValue({ ...REC, ...change });

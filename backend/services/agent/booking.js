@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const { pool } = require('../../db');
+const { allowsVisit } = require('./journal-schedule');
 const { ycCreateRecord } = require('../yclients-booking');
 const { withRateLimitRetry } = require('../yclients-retry');
 const { ycGetRecord } = require('../yclients-records');
@@ -73,7 +74,8 @@ async function priorBookingAlive(salon, recordId) {
 
 // При отмене между проверкой CRM и повторным захватом блокировки ключ мог
 // перейти другому намерению. Освобождаем только проверенную строку.
-async function reserve(salonId, dialogKey, idem, cancelledId = null) {
+async function reserve(salonId, draft, idem, cancelledId = null) {
+  const { dialogKey } = draft;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -101,6 +103,10 @@ async function reserve(salonId, dialogKey, idem, cancelledId = null) {
         return { salon, prior };
       }
     }
+    if (!await allowsVisit(client, salonId, draft)) {
+      await client.query('ROLLBACK');
+      return { result: { created: false, error: 'Выбранное время недоступно' } };
+    }
     const pending = (await client.query(
       `INSERT INTO agent_events (salon_id, dialog_key, kind, tool_name, idempotency_key)
        VALUES ($1,$2,'booking_pending','create_booking',$3)
@@ -122,7 +128,7 @@ async function createBookingRecord(salonId, draft) {
   const { dialogKey, staffYcId, serviceYcId, datetime, seanceLength, clientPhone, clientName, comment } = draft;
   const idem = buildIdempotencyKey(draft);
   try {
-    let claim = await reserve(salonId, dialogKey, idem);
+    let claim = await reserve(salonId, draft, idem);
     if (claim.prior) {
       const { prior, salon } = claim;
       if (prior.kind !== 'booking_created') return reviewRequired();
@@ -130,7 +136,7 @@ async function createBookingRecord(salonId, draft) {
       const alive = await priorBookingAlive(salon, id);
       if (alive === null) return reviewRequired();
       if (alive) return { created: false, duplicate: true, record_id: id };
-      claim = await reserve(salonId, dialogKey, idem, prior.id);
+      claim = await reserve(salonId, draft, idem, prior.id);
     }
     if (claim.result) return claim.result;
     const { salon, pending } = claim;

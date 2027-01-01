@@ -1,7 +1,7 @@
 'use strict';
 
 const { db } = require('../../../db');
-const { ycGetStaffSeances } = require('../../yclients-booking');
+const shifts = require('../journal-schedule');
 const settings = require('../../agent-settings');
 const svcFilter = require('../service-filter');
 const staffGuard = require('../staff-service-guard');
@@ -51,13 +51,11 @@ async function run(salonId, input, ctx = {}) {
   const date = input && input.date;
   const guests = (input && Array.isArray(input.guests)) ? input.guests : [];
   const nowMs = (ctx && ctx.nowMs) || Date.now();
-  if (!date || guests.length < 2) {
+  if (!shifts.validDate(date) || guests.length < 2) {
     return { error: 'Нужны date (YYYY-MM-DD) и минимум два гостя в guests.' };
   }
 
-  const salon = await db.oneOrNone(
-    `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-       FROM salons WHERE id=$1`, [salonId]);
+  const salon = await shifts.loadSalon(db.oneOrNone, salonId, date, date);
   if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
 
   // Скрытые услуги/пары не подбираем — так же, как в одиночных слотах.
@@ -104,7 +102,7 @@ async function run(salonId, input, ctx = {}) {
   for (const g of guests) {
     let seances;
     try {
-      seances = await ycGetStaffSeances(salon, g.staff_yc_id, date);
+      seances = await shifts.getStaffSeances(salon, g.staff_yc_id, date);
     } catch (e) {
       return { error: `Не удалось получить график мастера: ${e.message}` };
     }

@@ -467,4 +467,4 @@ async function review(salonId, userId, operationId) {
     conn.release(broken);
   }
 }
-module.exports = { day, week, weekStart, detail, slots, mutate, prepare, availability, pending, review, salonFor };
+module.exports = { day, week, weekStart, detail, slots, mutate, prepare, availability, pending, review, salonFor, staffProfile };

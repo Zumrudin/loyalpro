@@ -1,0 +1,177 @@
+body[data-page="work-schedule"] #pgHero { display:none }
+#work-schedule-root {
+  --ws-person:clamp(210px,21vw,305px);
+  --ws-total:108px;
+  --ws-day:49px;
+  --ws-height:76px;
+  --ws-yellow:#ffca0a;
+  --ws-green:#cef4cf;
+  --ws-ink:#14652c;
+  --ws-weekend:#d63e47;
+  --ws-now:#fffbee;
+  container-type:inline-size;
+  background:var(--card);
+  border:1px solid var(--bd);
+  border-radius:var(--r);
+  color:var(--t1);
+  font-size:14px;
+}
+[data-theme="dark"] #work-schedule-root {
+  --ws-green:#184835;
+  --ws-ink:#c1f7cc;
+  --ws-weekend:#ff8b93;
+  --ws-now:#312c1b;
+}
+#work-schedule-root button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  cursor:pointer; padding:0 10px; height:38px; border:1px solid var(--bd);
+  border-radius:9px; background:var(--card); color:inherit; font:inherit; font-weight:500;
+}
+#work-schedule-root button:disabled { opacity:.55; cursor:default }
+#work-schedule-root button:hover:not(:disabled) { box-shadow:inset 0 0 0 1px var(--t2) }
+#work-schedule-root :focus-visible { outline:2px solid var(--info); outline-offset:-2px }
+.ws-heading, .ws-tools, .ws-nav, .ws-views, .ws-state, .ws-legend {
+  display:flex; align-items:center; gap:10px;
+}
+.ws-heading { padding:18px 24px; border-bottom:1px solid var(--bd); justify-content:space-between }
+.ws-heading small { font-size:15px; color:var(--t2); font-weight:600 }
+.ws-heading h1 { margin:12px 0 0; font-size:clamp(28px,3vw,40px); line-height:1.15; font-weight:800; letter-spacing:-.03em }
+#work-schedule-root [data-action="print"] { border:2px solid var(--ws-yellow); font-weight:600; height:42px; padding:0 15px }
+.ws-tools { padding:24px; flex-wrap:wrap }
+.ws-filter, .ws-views { position:relative }
+.ws-filter { width:calc(var(--ws-person) - 10px) }
+#work-schedule-root [data-action="filter"] { border-color:var(--ws-yellow) }
+#work-schedule-root .ws-filtered { background:var(--ws-yellow); color:#262626 }
+.ws-nav { flex:1; white-space:nowrap }
+.ws-period { font-size:18px; font-weight:600; padding:0 8px }
+#work-schedule-root .ws-nav button:not(:last-child) { width:38px; padding:0 }
+.ws-nav [data-action="next"] svg { transform:rotate(180deg) }
+.ws-views { margin-left:auto }
+#work-schedule-root .ws-views button { border-color:transparent; background:var(--bg) }
+#work-schedule-root .ws-views [aria-pressed="true"] { background:var(--t1); color:var(--card) }
+#work-schedule-root [data-action="settings"] { color:var(--t2); background:none; padding:0 6px }
+.ws-panel {
+  position:absolute; right:0; top:calc(100% + 6px); z-index:6; min-width:215px;
+  padding:15px; background:var(--card); border:1px solid var(--bd); border-radius:10px;
+  box-shadow:0 8px 26px #131c321a;
+}
+.ws-filters { left:0; right:auto; width:min(270px,90cqw) }
+.ws-panel label { display:block; font-size:14px }
+.ws-panel label+label { margin-top:12px }
+.ws-filters select {
+  display:block; margin:4px 0 12px; font:inherit; width:100%; padding:8px;
+  border:1px solid var(--bd); color:inherit; border-radius:6px; background:var(--card);
+}
+.ws-state { min-height:200px; justify-content:center; flex-wrap:wrap; color:var(--t2) }
+.ws-result { margin:0 0 0 24px }
+.ws-scroll { overflow:auto; max-height:max(300px,calc(100dvh - 320px)); isolation:isolate; scroll-padding-left:var(--ws-person) }
+.ws-scroll:has(.ws-total) { scroll-padding-left:calc(var(--ws-person) + var(--ws-total)) }
+.ws-scroll table { border-collapse:separate; border-spacing:0; table-layout:fixed; width:100%; font-variant-numeric:tabular-nums }
+#work-schedule-root .ws-scroll :is(th,td) {
+  border:0; border-bottom:1px solid var(--bd); padding:0; background:var(--card);
+  color:inherit; text-align:center; font-size:14px; letter-spacing:normal; text-transform:none; font-weight:500;
+}
+#work-schedule-root .ws-scroll thead th { position:sticky; top:0; z-index:2; height:99px; font-size:16px }
+.ws-scroll [data-date] { width:var(--ws-day) }
+.ws-scroll [data-date]>span { display:inline-block; min-width:36px; border-radius:7px; padding:4px 0 }
+.ws-weekend { color:var(--ws-weekend) }
+.ws-now { background:#ffda46; color:#272727 }
+.ws-scroll small { display:block; font-weight:400; margin-top:2px; font-size:14px }
+.ws-scroll [data-date]>small, .ws-total span { display:flex; align-items:center; justify-content:center; gap:4px; color:var(--t2); font-size:13px }
+.ws-scroll [data-date]>small { margin-top:12px; height:16px }
+.ws-scroll svg { width:15px; height:15px; flex:none }
+#work-schedule-root .ws-scroll tbody :is(th,td) { height:var(--ws-height); border-right:1px solid var(--bd) }
+#work-schedule-root .ws-scroll .ws-person, #work-schedule-root .ws-scroll .ws-total { position:sticky; z-index:1; text-align:left }
+#work-schedule-root .ws-scroll thead :is(.ws-person,.ws-total) { z-index:3 }
+#work-schedule-root .ws-scroll .ws-person { width:var(--ws-person); left:0; padding:0 12px }
+.ws-person b { display:inline-block; padding:1px 7px; border-radius:14px; font-size:13px; font-weight:600; background:var(--ws-yellow); color:#282828 }
+.ws-person>div { display:flex; gap:10px; align-items:center }
+.ws-person span, .ws-person small { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; min-width:0 }
+.ws-person small, .ws-total small { color:var(--t2) }
+.ws-total small::first-letter { text-transform:uppercase }
+.ws-avatar { position:relative; flex:none; width:30px; height:30px; display:grid; place-items:center; color:var(--t2); border:1px solid var(--bd); border-radius:50% }
+.ws-avatar:has(img:not([hidden])) { border-radius:6px }
+.ws-avatar img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover }
+#work-schedule-root .ws-scroll .ws-total { width:var(--ws-total); left:var(--ws-person); padding:0 6px 0 12px }
+.ws-total span { justify-content:flex-start; margin:8px 0 }
+#work-schedule-root .ws-scroll td.ws-today { background:var(--ws-now) }
+#work-schedule-root .ws-scroll td.ws-locked { background:var(--bg); color:var(--t2) }
+#work-schedule-root .ws-scroll button {
+  width:calc(100% - 4px); margin:2px; height:calc(100% - 4px); min-height:calc(var(--ws-height) - 5px);
+  display:flex; flex-direction:column; justify-content:space-between; padding:6px 2px;
+  border:none; border-radius:5px; background:transparent; color:var(--t2); font-size:11px; line-height:1.3;
+}
+#work-schedule-root .ws-scroll .ws-shift { background:var(--ws-green); color:var(--ws-ink) }
+.ws-shift hr { margin:4px 0; border:none; border-top:1px solid currentColor; opacity:.35 }
+.ws-bottom { display:flex; align-items:center; justify-content:space-between; width:100%; padding:0 2px; font-weight:600; color:var(--ws-ink) }
+.ws-result [data-sync] { display:inline-block; width:8px; height:8px; border-radius:50%; background:#b46b00 }
+.ws-bottom [data-sync] { margin-left:auto }
+.ws-result [data-sync="failed"] { background:#cc2f37 }
+.ws-result [data-sync="done"] { background:#198242 }
+.ws-result [data-sync="running"] { background:#396bc5 }
+.ws-legend { flex-wrap:wrap; padding:12px 10px; color:var(--t2); font-size:12px }
+@container (max-width:920px) {
+  .ws-filter { width:auto }
+  .ws-nav { justify-content:center }
+  .ws-tools,.ws-heading { padding:16px }
+  .ws-result { margin-left:8px }
+  .ws-nav,.ws-views { gap:5px }
+  .ws-period { padding:0; font-size:16px }
+  .ws-scroll { --ws-person:185px; --ws-total:96px }
+}
+@container (max-width:760px) {
+  .ws-nav { order:3; flex-basis:100%; justify-content:flex-start }
+  .ws-period { flex:1; text-align:center }
+  .ws-scroll { --ws-person:145px; --ws-total:73px; --ws-height:70px }
+  .ws-avatar,.ws-total svg { display:none }
+  #work-schedule-root .ws-scroll .ws-person, #work-schedule-root .ws-scroll .ws-total { padding:0 6px; font-size:13px }
+  .ws-person small,.ws-total small,.ws-total span { font-size:12px }
+}
+@container (max-width:485px) {
+  .ws-heading h1 { font-size:21px; margin-top:5px }
+  .ws-heading small,.ws-period { font-size:13px }
+  .ws-tools,.ws-heading { padding:12px 8px; gap:8px }
+  .ws-result { margin:0 }
+  #work-schedule-root :is(.ws-tools,.ws-heading) button { font-size:12px; padding:0 6px; gap:3px }
+  .ws-filter svg:last-child,.ws-person b { display:none }
+  .ws-scroll { --ws-person:110px; --ws-total:60px }
+  #work-schedule-root .ws-scroll .ws-total { position:static; font-size:12px }
+  #work-schedule-root .ws-scroll thead .ws-total { position:sticky; left:auto; z-index:2 }
+  .ws-scroll:has(.ws-total) { scroll-padding-left:var(--ws-person) }
+  .ws-period { white-space:normal }
+  .ws-state { padding:12px }
+}
+@page ws-calendar { size:A3 landscape; margin:10mm }
+@media print {
+  body[data-page="work-schedule"] { page:ws-calendar; background:white }
+  body[data-page="work-schedule"] :is(#app,.content,#page-work-schedule,#work-schedule-root,.ws-scroll) {
+    display:block!important; overflow:visible!important; height:auto!important; max-height:none!important;
+    margin:0!important; padding:0!important; container-type:normal; animation:none!important;
+  }
+  body[data-page="work-schedule"]>:not(#app), body[data-page="work-schedule"] #app>:not(.content),
+  body[data-page="work-schedule"] .content>:not(#page-work-schedule), .ws-heading button, .ws-heading small,
+  .ws-tools>:not(.ws-nav), .ws-nav button, .ws-avatar { display:none!important }
+  #work-schedule-root {
+    --ws-person:43mm; --ws-total:23mm; --ws-day:auto; --ws-height:16mm;
+    --t1:black; --t2:#303030; --card:white; --bd:#bbb; --ws-green:#cef4cf; --ws-ink:#134627;
+    print-color-adjust:exact; -webkit-print-color-adjust:exact;
+  }
+  .ws-result { margin:0 }
+  .ws-scroll tr { break-inside:avoid }
+  #work-schedule-root .ws-scroll :is(td,th) { position:static!important; padding:0!important; font-size:9pt!important }
+  #work-schedule-root .ws-scroll button { font-size:7pt; padding:3px 0 }
+  .ws-person small, .ws-total span { font-size:8pt }
+}
+
+.staff-submenu > summary {
+  cursor:pointer; padding:11px 14px 11px 26px; border-radius:8px;
+  color:var(--t1); font-size:14px; white-space:nowrap;
+}
+.staff-submenu > summary:hover { background:var(--bg) }
+.staff-submenu > summary:focus-visible { outline:2px solid var(--a) }
+#mainNav .staff-submenu > .tn, #mnavList .staff-submenu > .tn { margin-left:16px; width:auto }
+html:not([data-skin="ivory"]) #mainNav .staff-submenu { position:relative }
+html:not([data-skin="ivory"]) #mainNav .staff-submenu > summary { color:inherit; padding:8px }
+html:not([data-skin="ivory"]) #mainNav .staff-submenu[open] { background:var(--card); color:var(--t1) }
+html:not([data-skin="ivory"]) #mainNav .staff-submenu[open],
+html:not([data-skin="ivory"]) #mainNav .staff-submenu[open]::details-content { display:flex; align-items:center }

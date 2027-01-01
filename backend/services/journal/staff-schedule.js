@@ -12,7 +12,7 @@ const scheduleOverlay = require('./schedule-overlay');
 const { mergeRanges, subtractRanges } = require('../agent/equipment');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const ACTIONS = new Set(['break', 'add', 'remove']);
+const ACTIONS = new Set(['break', 'add', 'edit', 'remove']);
 const MAX_BREAKS = 20;
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const mins = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
@@ -45,13 +45,17 @@ function parse(body) {
   if (!isObject(body) || !UUID.test(body.sessionId || '')) m.fail('Некорректный ключ формы.');
   if (!ACTIONS.has(body.action)) m.fail('Неизвестное изменение графика.');
   const out = { sessionId: body.sessionId, action: body.action, staffId: m.positiveId(body.staffId), date: m.dateKey(body.date) };
+  if (body.action === 'edit' || body.baseVersion !== undefined) {
+    if (typeof body.baseVersion !== 'string' || !/^[a-f0-9]{64}$/.test(body.baseVersion)) m.fail('Обновите график перед изменением.');
+    out.baseVersion = body.baseVersion;
+  }
   if (body.action !== 'remove') {
     out.start = time(body.start, 'начало');
     out.end = time(body.end, 'окончание');
     if (mins(out.start) >= mins(out.end)) m.fail('Окончание должно быть позже начала.');
   }
-  if (body.action === 'add' && body.breaks !== undefined) out.breaks = addBreaks(body.breaks, out.start, out.end);
-  else if (body.breaks !== undefined) m.fail('Перерывы можно задать только при добавлении рабочего дня.');
+  if (['add', 'edit'].includes(body.action) && body.breaks !== undefined) out.breaks = addBreaks(body.breaks, out.start, out.end);
+  else if (body.breaks !== undefined) m.fail('Перерывы можно задать при добавлении или изменении рабочего дня.');
   return out;
 }
 function rangesOf(schedule, date) {
@@ -85,24 +89,26 @@ function canonicalDay(staffId, date, schedule) {
 function versionOf(day) {
   return m.fingerprint({ staffId: Number(day.staffId), date: day.date, slots: day.slots });
 }
-// A newly added split shift has no base ranges. Treat the span from its first
-// to last work interval as the conflict base so appointments inside a proposed
-// break are protected both when saving locally and immediately before PUT.
-// A legacy add without breaks stays one interval and does not acquire this
-// extra check.
+// Also protect a proposed break in the newly extended part of a shift.
+// The span covers the gaps between target slots, even outside the old hours.
 function conflictBase(baseSlots, targetSlots) {
-  if (baseSlots.length || targetSlots.length < 2) return baseSlots;
-  return [{ from: targetSlots[0].from, to: targetSlots[targetSlots.length - 1].to }];
+  if (targetSlots.length < 2) return baseSlots;
+  return [...baseSlots, { from: targetSlots[0].from, to: targetSlots[targetSlots.length - 1].to }];
 }
 function applyAction(session, schedule) {
   const ranges = rangesOf(schedule, session.date);
   const working = workingOf(schedule, session.date);
+  const baseVersion = versionOf({ staffId: session.staffId, date: session.date, slots: slotsOf(ranges) });
+  if (session.baseVersion && session.baseVersion !== baseVersion) {
+    m.fail('График изменился. Обновите его и проверьте часы.', 409, 'schedule_stale');
+  }
   let target;
   if (session.action === 'remove') {
     if (!working) m.fail('Сотрудник уже не работает в этот день.', 409, 'schedule_stale');
     target = [];
-  } else if (session.action === 'add') {
-    if (working) m.fail('Рабочий день уже добавлен. Обновите журнал.', 409, 'schedule_stale');
+  } else if (session.action === 'add' || session.action === 'edit') {
+    if (session.action === 'edit' && !working) m.fail('Рабочий день уже снят.', 409, 'schedule_stale');
+    if (session.action === 'add' && working) m.fail('Рабочий день уже добавлен. Обновите журнал.', 409, 'schedule_stale');
     const shift = [{ start: mins(session.start), end: mins(session.end) }];
     const breaks = addBreaks(session.breaks, session.start, session.end).map(r => ({ start: mins(r.start), end: mins(r.end) }));
     target = subtractRanges(shift, breaks);
@@ -113,8 +119,11 @@ function applyAction(session, schedule) {
     if (!ranges.some(r => start > r.start && end < r.end)) m.fail('Перерыв должен быть строго внутри одного рабочего интервала.', 409);
     target = subtractRanges(ranges, [{ start, end }]);
   }
-  const base = { staffId: session.staffId, date: session.date, slots: slotsOf(ranges) };
-  return { baseVersion: versionOf(base), slots: slotsOf(target) };
+  const slots = slotsOf(target);
+  if (session.action === 'edit' && versionOf({ staffId: session.staffId, date: session.date, slots }) === baseVersion) {
+    m.fail('Часы и перерывы не изменились.');
+  }
+  return { baseVersion, slots };
 }
 function busyMinutes(value) {
   const match = /^(\d\d):(\d\d)(?::(\d\d))?$/.exec(String(value || ''));

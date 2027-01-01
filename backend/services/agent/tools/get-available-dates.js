@@ -1,7 +1,7 @@
 'use strict';
 
 const { db } = require('../../../db');
-const { ycGetStaffSchedule } = require('../../yclients-booking');
+const shifts = require('../journal-schedule');
 const staffSchedule = require('../staff-schedule');
 
 // Минимум дней от `from`, которые тул проверяет В ЗАПРОСЕ К YCLIENTS ВСЕГДА —
@@ -25,7 +25,7 @@ function addDaysStr(dateStr, days) {
 
 const schema = {
   name: 'get_available_dates',
-  description: 'График работы мастера: в какие дни и часы он работает (реальное расписание из YClients, ' +
+  description: 'График работы мастера: в какие дни и часы он работает (подтверждённые рабочие часы с учётом графика журнала, ' +
     'не зависит от онлайн-записи). Отвечай по этому на вопросы «когда работает / какой график / ' +
     'в какие дни принимает мастер». По умолчанию — ближайшие 14 дней; можно указать date_from/date_to ' +
     '(YYYY-MM-DD). Сначала узнай yc_id мастера через list_staff. ' +
@@ -43,19 +43,21 @@ const schema = {
 };
 
 async function run(salonId, input) {
-  const staffId = input && input.staff_yc_id;
-  if (!staffId) return { error: 'Нужен staff_yc_id (из list_staff).' };
+  const staffId = Number(input && input.staff_yc_id);
+  if (!Number.isSafeInteger(staffId) || staffId <= 0) return { error: 'Нужен staff_yc_id (из list_staff).' };
   const from = (input && input.date_from) || moscowDatePlus(0);
-  const to = (input && input.date_to) || moscowDatePlus(14);
+  if (!shifts.validDate(from)) return { error: 'Нужна корректная дата YYYY-MM-DD.' };
   const floorTo = addDaysStr(from, FLOOR_DAYS);
+  const to = (input && input.date_to) || floorTo;
+  if (!shifts.validDate(to) || to < from) return { error: 'Нужен корректный период YYYY-MM-DD.' };
   const queryTo = to > floorTo ? to : floorTo;  // сам запрос к YClients — не уже пола, даже если модель попросила один день
-  const salon = await db.one(`SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token FROM salons WHERE id=$1`, [salonId]);
+  const salon = await shifts.loadSalon(db.one, salonId, from, queryTo);
   if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
   try {
-    const rows = await ycGetStaffSchedule(salon, staffId, from, queryTo);
+    const rows = await shifts.getStaffSchedule(salon, staffId, from, queryTo);
     const allRows = Array.isArray(rows) ? rows : [];
     const schedule = allRows
-      .filter(r => r && r.is_working && Array.isArray(r.slots) && r.slots.length && r.date <= to)
+      .filter(r => r && r.is_working && Array.isArray(r.slots) && r.slots.length && r.date >= from && r.date <= to)
       .map(r => ({
         date: r.date,
         hours: r.slots.map(s => ({ from: s.from, to: s.to })),
@@ -79,8 +81,8 @@ async function run(salonId, input) {
       }
     }
     return result;
-  } catch (e) {
-    return { error: `Не удалось получить график: ${e.message}` };
+  } catch (_) {
+    return { error: 'Не удалось получить график мастера.' };
   }
 }
 

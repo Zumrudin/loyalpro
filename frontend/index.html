@@ -26,10 +26,11 @@
 <script src="js/core/api.js?v=20261127-finance-sync"></script>
 <script src="js/core/theme.js?v=audit-c7ffdc7"></script>
 <script src="js/core/auth.js?v=20261221-finance-release"></script>
-<script src="js/core/nav.js?v=gift-rights-20261228"></script>
+<script src="js/core/nav.js?v=staff-menu-20270101"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=journal-rights-20261228"></script>
 <link rel="stylesheet" href="css/visit-history.css?v=20270101">
+<link rel="stylesheet" href="css/work-schedule.css?v=staff-menu-20270101">
 <link rel="stylesheet" href="css/journal.css?v=summary-20270101">
 <link rel="stylesheet" href="css/base.css?v=20261201-mobile-journal">
 <link rel="stylesheet" href="css/features.css?v=2026-11-13p">
@@ -193,7 +194,11 @@
       <div class="nav-grp" data-grp="manage">
         <button type="button" class="nav-grp-t" aria-expanded="false" data-static-onclick="s11">Управление</button>
         <div class="nav-grp-b">
-          <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Сотрудники</div>
+          <details class="staff-submenu">
+            <summary>Сотрудники</summary>
+            <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Аналитика</div>
+            <div class="tn" data-p="work-schedule" data-roles="owner,admin,specialist,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">График работы</div>
+          </details>
           <div class="tn" data-p="service-catalog" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Услуги</div>
           <div class="tn" data-p="economics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Экономика</div>
           <div class="tn" data-p="agent-services" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Мила</div>
@@ -307,7 +312,11 @@
       <div class="nav-grp" data-grp="manage">
         <button type="button" class="nav-grp-t" aria-expanded="false" data-static-onclick="s11">Управление</button>
         <div class="nav-grp-b">
-          <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Сотрудники</div>
+          <details class="staff-submenu">
+            <summary>Сотрудники</summary>
+            <div class="tn" data-p="staff-analytics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Аналитика</div>
+            <div class="tn" data-p="work-schedule" data-roles="owner,admin,specialist,admin_cashier" tabindex="0" role="link" data-static-onclick="s10">График работы</div>
+          </details>
           <div class="tn" data-p="service-catalog" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Услуги</div>
           <div class="tn" data-p="economics" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Экономика</div>
           <div class="tn" data-p="agent-services" data-roles="owner,admin" tabindex="0" role="link" data-static-onclick="s10">Мила</div>
@@ -549,6 +558,7 @@
       <div class="svc-layout"><aside id="svcTree" class="svc-tree" aria-label="Категории услуг"></aside><section id="svcList"></section></div>
       <dialog id="svcModal" class="svc-modal"><h2 id="svcModalTitle"></h2><form id="svcForm"><div id="svcModalBody" class="svc-form"></div><p id="svcError" class="svc-error" role="alert"></p><div class="svc-toolbar"><button type="button" class="btn btn-sec" data-static-onclick="s52">Закрыть</button><button type="submit" id="svcSave" class="btn btn-pri">Сохранить</button></div></form></dialog>
     </div>
+    <section class="page" id="page-work-schedule"><div id="work-schedule-root"></div></section>
     <div class="page" id="page-journal">
       <div class="jr-toolbar jr-toolbar-main">
         <button class="btn btn-sec jr-today" data-static-onclick="s53">Сегодня</button>
@@ -571,6 +581,7 @@
           <span class="jr-more-search"><input id="jrSearch" type="search" placeholder="Клиент или услуга" aria-label="Поиск в журнале" data-static-oninput="s64"></span>
           <span class="jr-view-switch" role="group" aria-label="Вид журнала"><button class="btn btn-sec is-active" id="jrViewDay" aria-pressed="true" data-static-onclick="s65">День</button><button class="btn btn-sec" id="jrViewWeek" aria-pressed="false" data-static-onclick="s66">Неделя</button></span>
           <button class="btn btn-sec" data-static-onclick="s67">Обновить</button>
+          <button type="button" class="btn btn-sec" id="jrWorkSchedule">График работы</button>
           <button class="btn btn-sec" id="jrPrint" data-static-onclick="s68" title="Печать журнала дня">Печать</button>
           <button class="btn btn-pri" id="jrNew" disabled data-static-onclick="s69">+ Новая запись</button>
         </div>
@@ -2890,11 +2901,12 @@
 <script src="js/pages/certificates.js?v=sale-cart-20261230"></script>
 <script src="js/pages/abonements.js?v=pass-rights-20261228"></script>
 <script src="js/pages/service-catalog.js?v=20261118-collapsed"></script>
-<script src="js/pages/journal.js?v=archive-grid-20270101"></script>
+<script src="js/pages/journal.js?v=schedule-20270101"></script>
 <script src="js/pages/journal-waitlist.js?v=journal-rights-20261228"></script>
 <script src="js/pages/journal-toolbar.js?v=summary-20270101"></script>
 <script src="js/pages/journal-grid.js?v=archive-grid-20270101"></script>
-<script src="js/pages/journal-staff-menu.js?v=archive-grid-20270101"></script>
+<script src="js/pages/journal-staff-menu.js?v=schedule-20270101"></script>
+<script src="js/pages/work-schedule.js?v=20270101"></script>
 <script src="js/pages/journal-card.js?v=service-duration-20261231"></script>
 <script src="js/pages/journal-prescriptions.js?v=20261223-client-panel"></script>
 <script src="vendor/libphonenumber-1.13.19.js"></script>

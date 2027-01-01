@@ -108,18 +108,19 @@ function jrScheduleAddFields() {
     <section class="jr-schedule-breaks"><div class="jr-schedule-break-head"><span>Перерывы</span><button type="button" class="jr-schedule-break-add" id="jrScheduleBreakAdd">＋ Добавить перерыв</button></div><div class="jr-schedule-break-list" id="jrScheduleBreakList"></div></section>`;
 }
 function jrScheduleOpenForm(context, action, options = {}) {
-  if (!jrCanManageSchedule()) return false;
-  const title = options.title || { break: 'Добавить перерыв', add: 'Добавить рабочий день', remove: 'Убрать рабочий день' }[action];
+  if (!context.gridEdit && !jrCanManageSchedule()) return false;
+  const fullShift = action === 'add' || action === 'edit';
+  const title = options.title || { edit: 'Изменить рабочий день', break: 'Добавить перерыв', add: 'Добавить рабочий день', remove: 'Убрать рабочий день' }[action];
   journal.modalRequest++; journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null;
   jrShowModal(title);
-  if (action === 'add') jrEl('jrModal').classList?.add('jr-dialog-schedule-add');
+  if (fullShift) jrEl('jrModal').classList?.add('jr-dialog-schedule-add');
   journal.scheduleForm = { context, action, sessionId: crypto.randomUUID(), staffOptions: options.staffOptions || null };
   const staffField = options.staffOptions
     ? `<label>Сотрудник<select id="jrScheduleStaff" required><option value="" selected disabled>Выберите сотрудника</option>${options.staffOptions.map(s => `<option value="${Number(s.id)}">${jrEscape(s.name || 'Сотрудник')}</option>`).join('')}</select></label>`
     : `<label>Сотрудник<input id="jrScheduleStaff" value="${jrEscape(context.name)}" readonly></label>`;
-  const times = action === 'remove' ? '' : action === 'add' ? jrScheduleAddFields()
+  const times = action === 'remove' ? '' : fullShift ? jrScheduleAddFields()
     : '<div class="jr-schedule-times"><label>Начало<input type="time" id="jrScheduleStart" required step="300"></label><label>Окончание<input type="time" id="jrScheduleEnd" required step="300"></label></div>';
-  jrEl('jrModalBody').innerHTML = `<form id="jrScheduleForm" class="jr-schedule-form${action==='add'?' jr-schedule-add-form':''}">
+  jrEl('jrModalBody').innerHTML = `<form id="jrScheduleForm" class="jr-schedule-form${fullShift?' jr-schedule-add-form':''}">
     <p class="jr-hint">Изменение сохранится только в журнале. В YClients оно уйдёт через «Отправить в YClients».</p>
     ${staffField}
     <label>Дата<input type="date" id="jrScheduleDate" value="${jrEscape(context.date)}" readonly></label>
@@ -128,7 +129,14 @@ function jrScheduleOpenForm(context, action, options = {}) {
     <div class="jr-actions"><button type="button" class="btn btn-sec" ${UIEvents.attrs("click","journal-staff-menu-2",[])}>Отмена</button><button type="submit" class="btn btn-pri" id="jrScheduleSave">${action==='remove'?'Убрать день':action==='add'?'Добавить':'Сохранить в журнале'}</button></div>
   </form>`;
   jrEl('jrScheduleForm').onsubmit = event => { event.preventDefault(); jrStaffScheduleSave(); };
-  if (action === 'add') jrScheduleBindAddControls();
+  if (fullShift) jrScheduleBindAddControls();
+  if (action === 'edit') {
+    const slots = context.slots;
+    jrEl('jrScheduleStart').value = slots[0].from;
+    jrEl('jrScheduleEnd').value = slots[slots.length - 1].to;
+    jrScheduleBreakRender(slots.slice(1).map((slot, i) => ({ start: slots[i].to, end: slot.from })));
+    jrSchedulePresetSelection();
+  }
 }
 function jrStaffMenuForm(context, action) {
   if (!context || !['break', 'add', 'remove'].includes(action)) return;
@@ -172,7 +180,8 @@ async function jrStaffScheduleSave() {
   const body = {
     sessionId: state.sessionId, action, staffId: context.staffId, date: context.date,
     ...(action === 'remove' ? {} : { start: jrEl('jrScheduleStart').value, end: jrEl('jrScheduleEnd').value }),
-    ...(action === 'add' ? { breaks: jrScheduleBreakValues() } : {}),
+    ...(context.baseVersion ? { baseVersion: context.baseVersion } : {}),
+    ...(action === 'add' || action === 'edit' ? { breaks: jrScheduleBreakValues() } : {}),
   };
   let saved = false;
   await jrWithBusy('Сохраняем…', async () => {
@@ -184,6 +193,7 @@ async function jrStaffScheduleSave() {
         return;
       }
       jrMessage(error.message);
+      if (context.gridEdit && error.code === 'schedule_stale') WorkSchedule.refresh();
       if (error.status >= 400 && error.status < 500 && journal.scheduleForm === state) state.sessionId = crypto.randomUUID();
     }
   });
@@ -191,7 +201,8 @@ async function jrStaffScheduleSave() {
   journal.scheduleForm = null;
   jrMessage(''); jrClose(true);
   notify('График сохранён в журнале.');
-  loadJournal({ silent: true });
+  if (context.gridEdit) WorkSchedule.refresh();
+  else loadJournal({ silent: true });
   return saved;
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -246,4 +257,55 @@ async function jrScheduleChangesOpen() {
       };
     });
   } catch (e) { if (request === journal.modalRequest) jrMessage(e.message); }
+}
+
+// The grid and journal share the same day form and local outbox.
+function workScheduleDay(staff, day, canManageSchedule) {
+  if (day.locked || journal.busy || jrEl('jrModal').open) return;
+  const context = Object.freeze({
+    staffId: Number(staff.id), name: staff.name, date: day.date, slots: day.slots,
+    gridEdit: canManageSchedule === true && day.known && !!day.baseVersion && !['running', 'failed'].includes(day.sync),
+    baseVersion: day.baseVersion,
+  });
+  const working = day.slots.length > 0;
+  jrShowModal(staff.name + ' · ' + day.date.split('-').reverse().join('.'));
+  const summary = document.createElement('p');
+  summary.textContent = !day.known ? 'Нет данных о смене' : !working ? 'Выходной' :
+    day.slots.map(slot => slot.from + ' – ' + slot.to).join(', ');
+  const actions = document.createElement('div');
+  actions.className = 'jr-actions';
+  const button = (text, run, primary = false) => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = primary ? 'btn btn-pri' : 'btn btn-sec';
+    el.textContent = text;
+    el.onclick = run;
+    actions.append(el);
+  };
+  button('Открыть в журнале', async () => {
+    jrClose(true);
+    jrEl('jrDate').value = day.date;
+    jrEl('jrWorkingOnly').checked = false;
+    jrEl('jrSearch').value = '';
+    journal.view = 'day';
+    jrSyncViewButtons();
+    if (!navTo('journal', { reset: true })) return;
+    const request = journal.request;
+    await _navLoadPromise;
+    if (_navPage !== 'journal' || journal.request !== request || journal.data?.date !== day.date) return;
+    jrEl('jrStaffFilter').value = String(context.staffId);
+    jrStaffChanged();
+  });
+  if (context.gridEdit) {
+    if (working) button('Убрать день', () => jrScheduleOpenForm(context, 'remove'));
+    button(working ? 'Изменить смену' : 'Добавить смену', () => jrScheduleOpenForm(context, working ? 'edit' : 'add'), true);
+  }
+  jrEl('jrModalBody').replaceChildren(summary, actions);
+  actions.querySelector('button').focus();
+}
+if (typeof document !== 'undefined') {
+  document.getElementById?.('jrWorkSchedule')?.addEventListener('click', () => {
+    jrToolbarPopupClose();
+    navTo('work-schedule', { reset: true, scheduleDate: jrEl('jrDate').value });
+  });
 }
