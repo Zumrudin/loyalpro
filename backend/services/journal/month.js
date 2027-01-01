@@ -56,7 +56,7 @@ function staffTotals(days) {
   }
   return [...byDate.values()];
 }
-async function month(salonId, monthKey, scope, showStats = true) {
+async function month(salonId, monthKey, scope, showStats = true, includeHistory = false) {
   const r = monthRange(monthKey);
   const neutral = ({ date }) => ({ date, density: null });
   if (!showStats || (scope && !scope.date(r.to))) {
@@ -73,6 +73,14 @@ async function month(salonId, monthKey, scope, showStats = true) {
   const hasScheduleChanges = (pending || []).some(row => row.overlay?.kind === 'schedule');
   const effectiveStaff = ids || hasScheduleChanges
     ? staffTotals(scheduleOverlay.applyMany(staffRows, pending).filter(s => !ids || scope.staff(s.staff_id))) : staff;
+  if (includeHistory) {
+    const counts = await require('./calendar-archive').load(salonId, r.from, r.to, scope, true);
+    for (const row of counts) {
+      const current = records.find(d => d.date === row.date);
+      if (current) current.n = Number(current.n) + Number(row.n);
+      else records.push(row);
+    }
+  }
   const days = monthDays(monthKey, records, effectiveStaff);
   return { month: monthKey, days: days.map(d => scope && !scope.date(d.date) ? neutral(d) : d) };
 }

@@ -71,6 +71,26 @@ async function main() {
     assert.equal(await page.$('.vh-entry'), null);
     await page.evaluate(() => jrOpenVisits({ id: 2, ycClientId: 10 }));
     assert.equal(await page.$('.vh-history'), null);
+    const grid = await browser.newPage();
+    grid.on('pageerror', e => errors.push(e.message));
+    await grid.setContent('<input id="jrWorkingOnly" type="checkbox" checked><select id="jrStaffFilter"></select><input id="jrSearch"><div id="jrGrid"></div><dialog id="jrModal"><div id="jrModalTitle"></div><div id="jrModalBody"></div><div id="jrModalError"></div></dialog>');
+    for (const name of ['core/utils','pages/journal','pages/journal-grid','pages/journal-staff-menu','pages/visit-history']) {
+      await grid.addScriptTag({path:file('js/'+name+'.js')});
+    }
+    await grid.evaluate(() => {
+      Object.assign(window,{ ME:{role:'owner'}, jrStopRecordWatch(){}, jrHideCloseAsk(){},
+        api:async (method,url) => {
+          if (method !== 'GET' || url !== '/api/clients/8/visit-history?recordId=34') throw Error();
+          return {entries:[{recordId:34,source:'YCLIENTS',comment:'Тест',at:'2021-11-03T08:00:00Z'}]};
+        } });
+      journal.data = {date:'2021-11-03',staff:[],archiveStaff:[{id:7,name:'Тест',archiveOnly:true,workRanges:[]}],
+        records:[{id:34,archiveClientId:8,staffId:7,time:'11:00',duration:60,services:[],attendance:1,clientName:'Тест'}]};
+      jrRender();
+    });
+    assert.equal(await grid.$('.jr-resizable,.jr-draggable,[data-staff-action]'),null);
+    await grid.click('[data-archive-client]');
+    await grid.waitForSelector('dialog[open] .vh-entry[open]',{timeout:2000});
+    assert.equal(await grid.$('dialog button'),null);
     assert.deepEqual(errors, []);
     console.log('Visit history UI passed');
   } finally { await browser.close(); }

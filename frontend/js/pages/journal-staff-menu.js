@@ -1,7 +1,7 @@
 // Employee/day schedule menu. Saves a full-day change locally; only explicit
 // «Отправить в YClients» releases it to the integration worker.
 function jrStaffMenuButton(staff, date, label) {
-  if (!jrCanManageSchedule()) return `<span>${jrEscape(label)}</span>`;
+  if (staff.archiveOnly || !jrCanManageSchedule()) return `<span>${jrEscape(label)}</span>`;
   const id = Number(staff.id), working = staff.working === true;
   const menuId = `jrStaffMenu-${id}-${date}`;
   const actions = working

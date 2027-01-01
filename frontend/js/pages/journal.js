@@ -166,7 +166,9 @@ async function loadJournal(opts = {}) {
   try {
     // Week = one master x 7 days; the day is still loaded: forms need its services/staff.
     if (jrIsMobile() && journal.view !== 'day') { journal.view = 'day'; jrSyncViewButtons(); }
-    const staffId = jrEl('jrStaffFilter').value;
+    const selected = jrEl('jrStaffFilter').value;
+    const former = journal.week?.staff?.archiveOnly || journal.data?.archiveStaff?.some(s => String(s.id) === selected);
+    const staffId = former && journal.data?.date !== date ? '' : selected;
     const [data, week] = await Promise.all([
       jrApi('day?' + new URLSearchParams({ date })),
       journal.view === 'week' ? jrApi('week?' + new URLSearchParams({ date, ...(staffId ? { staffId } : {}) })) : Promise.resolve(null),
@@ -255,8 +257,10 @@ if (typeof document !== 'undefined') {
   });
 }
 function jrStaffList() {
-  // Do not resurrect administrators/off-day staff from existing appointments.
-  return (journal.data?.staff || []).filter(s => !jrEl('jrWorkingOnly').checked || s.working === true || !!s.scheduleSync);
+  const data = journal.data;
+  const historical = data?.archiveStaff ? new Set(data.records.map(r => r.staffId)) : null;
+  return (data?.staff || []).concat(data?.archiveStaff || []).filter(s =>
+    !jrEl('jrWorkingOnly').checked || s.working === true || !!s.scheduleSync || historical?.has(s.id));
 }
 function jrUpdateStaffFilter() {
   const week = journal.view === 'week' ? journal.week : null;

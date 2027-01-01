@@ -77,7 +77,7 @@ async function day(salonId, date, src) {
 }
 // Week view (spec 2026-11-12 §3.1): one master x 7 days from Monday, built
 // with the same pieces as the day (staffSchedule + recordsForDay).
-async function week(salonId, date, staffId, src, scope) {
+async function week(salonId, date, staffId, src, scope, includeHistory = false) {
   const salon = await salonFor(salonId);
   if (!src) src = await sources.forSalon(salon);
   const from = weekStart(date);
@@ -85,6 +85,10 @@ async function week(salonId, date, staffId, src, scope) {
   const [staffSource, records, labels, resources] = await Promise.all([src.staff(), src.records(shiftDate(from, -1), shiftDate(from, 7)),
     typeof src.labels === 'function' ? Promise.resolve().then(() => src.labels()).catch(() => []) : [], resourceChoices(src)]);
   const list = staffSource.filter(s => (!scope || scope.staff(s.id)) && !s.fired && !m.isAdministrator(s));
+  const archive = require('./calendar-archive');
+  const history = includeHistory ? await archive.load(salonId, from, dates[6], scope) : [];
+  const past = includeHistory ? dates.flatMap(d => m.recordsForDay(records, d).filter(scope.visible)).concat(history) : [];
+  list.push(...archive.missingStaff(list, past));
   const allStaff = list.map(s => ({ id: Number(s.id), name: String(s.name || 'Сотрудник') }));
   let chosen = staffId ? list.find(s => Number(s.id) === Number(staffId)) : null;
   if (staffId && !chosen) m.fail('Сотрудник недоступен.', 404);
@@ -98,7 +102,7 @@ async function week(salonId, date, staffId, src, scope) {
       if (cached && m.staffSchedule(cached, d).working) { chosen = s; break outer; }
     }
   }
-  chosen = chosen || list[0] || null;
+  chosen = chosen || list.find(s => past.some(r => r.staffId === Number(s.id))) || list[0] || null;
   const base = { from, to: dates[6], allStaff, labels: m.normalizeLabels(labels), resources, fetchedAt: new Date().toISOString(),
     freshness: await mirror.freshness(salonId), source: src.kind };
   if (!chosen) return { ...base, staff: null, days: dates.map(d => ({ date: d, working: false, workRanges: [], records: [] })) };
@@ -109,11 +113,11 @@ async function week(salonId, date, staffId, src, scope) {
       days.push({ date: d, working: false, workRanges: [], records: [], restricted: true });
       continue;
     }
-    const sched = m.staffSchedule(lookup ? lookup(id, d) : await src.schedule(id, d), d);
+    const sched = chosen.archiveOnly ? { working: false, workRanges: [] } : m.staffSchedule(lookup ? lookup(id, d) : await src.schedule(id, d), d);
     days.push({ date: d, ...sched,
-      records: m.recordsForDay(records, d).filter(r => r.staffId === id && (!scope || scope.visible(r))) });
+      records: m.recordsForDay(records, d).concat(history.filter(r => r.date === d)).filter(r => r.staffId === id && (!scope || scope.visible(r))) });
   }
-  return { ...base, staff: { id, name: String(chosen.name || 'Сотрудник') }, days };
+  return { ...base, staff: { id, ...(chosen.archiveOnly && { archiveOnly: true }), name: String(chosen.name || 'Сотрудник') }, days };
 }
 async function mirroredRecord(salon, id) {
   const row = await db.oneOrNone(`${sources.RECORD_SELECT} AND r.yclients_record_id=$2`, [salon.id, id]);

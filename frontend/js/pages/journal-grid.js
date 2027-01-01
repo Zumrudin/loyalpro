@@ -96,7 +96,7 @@ function jrColumnHtml(s, date, records, allRecords, start, end, now) {
   const visits = jrLayout(records).map(r => {
     const length = Math.min(jrDragLength(r), end - r.start);
     const height = length * pxPerMin;
-    const timeRange = `${r.time} — ${jrTimeLabel(Math.floor(r.start + length))}`;
+    const timeRange = `${r.archiveClientId ? 'YCLIENTS · ' : ''}${r.time} — ${jrTimeLabel(Math.floor(r.start + length))}`;
     const services = r.services.map(x => x.title).join(', ');
     const syncing = jrSyncing(r), failed = r.sync?.status === 'failed';
     // Phone: no drag (a finger on a block scrolls the grid); move via the card.
@@ -106,7 +106,7 @@ function jrColumnHtml(s, date, records, allRecords, start, end, now) {
     const pos = `left:calc(${r.lane * 100 / r.lanes}% + 3px);width:calc(${100 / r.lanes}% - 6px)`;
     const pause = Number(r.technicalBreak) > 0 && !r.continued ? Math.min(Number(r.technicalBreak) / 60, end - r.start - length) : 0;
     const band = pause > 0 ? `<div class="jr-break-band" style="top:${(r.start + length - start) * pxPerMin}px;height:${Math.max(4, pause * pxPerMin - 2)}px;${pos}" title="Технический перерыв ${Math.round(pause)} мин" aria-hidden="true">⏸</div>` : '';
-    return `<button type="button" class="jr-visit jr-status-${r.attendance}${r.paidFull ? ' jr-paid-full' : ''}${length < 30 ? ' jr-visit-short' : ''}${syncing ? ' jr-visit-syncing' : ''}${failed ? ' jr-visit-failed' : ''}${drag ? ' jr-draggable' : ''}${resize ? ' jr-resizable' : ''}" data-record="${r.id}" style="${jrVisitStyle(r)}top:${(r.start - start) * pxPerMin}px;height:${Math.min(height, Math.max(6, height - 2))}px;${pos}" title="${jrEscape(title)}" aria-label="${jrEscape([timeRange, r.clientName, services, r.continued ? 'Продолжение' : '', jrStatus(r), failed ? 'ошибка отправки' : syncing ? 'идёт отправка' : ''].filter(Boolean).join(', '))}">
+    return `<button type="button" class="jr-visit jr-status-${r.attendance}${r.paidFull ? ' jr-paid-full' : ''}${length < 30 ? ' jr-visit-short' : ''}${syncing ? ' jr-visit-syncing' : ''}${failed ? ' jr-visit-failed' : ''}${drag ? ' jr-draggable' : ''}${resize ? ' jr-resizable' : ''}" data-record="${r.id}"${r.archiveClientId ? ` data-archive-client="${Number(r.archiveClientId)}"` : ''} style="${jrVisitStyle(r)}top:${(r.start - start) * pxPerMin}px;height:${Math.min(height, Math.max(6, height - 2))}px;${pos}" title="${jrEscape(title)}" aria-label="${jrEscape([timeRange, r.clientName, services, r.continued ? 'Продолжение' : '', jrStatus(r), failed ? 'ошибка отправки' : syncing ? 'идёт отправка' : ''].filter(Boolean).join(', '))}">
       <b class="jr-visit-time">${syncing ? '⏳ ' : ''}${jrEscape(timeRange)}${jrVisitMarks(r)}</b>
       <span class="jr-visit-body">${r.isNew ? '<span class="jr-mobile-new">New</span>' : ''}<span class="jr-visit-services">${r.services.map(service => jrEscape(service.title)).join('<br>') || 'Без услуг'}</span><span class="jr-visit-client">${jrEscape(r.clientName)}</span>${mobile && jrCanViewPhones() && r.clientPhone ? `<span class="jr-mobile-phone">${jrEscape(r.clientPhone)}</span>` : ''}
       <small>${r.continued ? 'Продолжение · ' : ''}${jrEscape(jrStatus(r))}${r.paid ? ' · оплачено' : ''}</small>${failed ? '<small class="jr-sync-failed-note">Ошибка отправки</small>' : ''}</span>
@@ -191,11 +191,32 @@ function jrStartNowClock(grid) {
     jrNowPageObserver.observe(document.body, { attributes: true, attributeFilter: ['data-page'] });
   }
 }
+async function jrOpenArchive(clientId, recordId) {
+  const request = ++journal.modalRequest;
+  journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null;
+  jrShowModal('Визит YCLIENTS · Только просмотр', true);
+  try {
+    const data = await api('GET', '/api/clients/' + clientId + '/visit-history?recordId=' + recordId);
+    if (request !== journal.modalRequest) return;
+    const row = data.entries.find(e => Number(e.recordId) === recordId);
+    if (!row) throw Error();
+    const body = jrEl('jrModalBody');
+    body.innerHTML = mountVisitHistory.renderEntry(row, data.financeHidden);
+    body.querySelector('.vh-entry').open = true;
+  } catch {
+    if (request === journal.modalRequest) jrEl('jrModalBody').textContent = 'Не удалось открыть архивную запись.';
+  }
+}
+
 function jrBindGrid(grid) {
   grid.querySelectorAll('[data-jr-create]').forEach(button => {
     button.addEventListener('click', () => { if (jrCanCreateAppointment()) jrForm(); });
   });
   grid.querySelectorAll('[data-record]').forEach(el => {
+    if (el.dataset.archiveClient) {
+      el.addEventListener('click', () => jrOpenArchive(Number(el.dataset.archiveClient), Number(el.dataset.record)));
+      return;
+    }
     // A click right after a drag is the end of that drag, not «open the card».
     el.addEventListener('click', () => { if (Date.now() < (journal.suppressClickUntil || 0)) return; jrOpen(Number(el.dataset.record)); });
     el.addEventListener('pointerdown', ev => jrDragBegin(el, ev));
@@ -227,7 +248,7 @@ function jrRender() {
   if (!staff.length) { grid.innerHTML = `<p class="jr-empty">${jrEl('jrWorkingOnly').checked ? 'На выбранную дату нет работающих специалистов. Снимите фильтр «Только работающие», чтобы увидеть остальных.' : 'Специалистов пока нет.'}</p>`; return; }
   const { start, end } = jrBounds(selectedRecords, staff.flatMap(s => s.workRanges || []));
   const now = Date.now();
-  const headings = staff.map(s => `<div class="jr-heading jr-staff-heading">${jrHeadingIdentity(s, journal.data.date)}<small class="jr-heading-schedule">${s.working ? (s.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : 'Выходной'}${jrShowStats() ? ' · ' + records.filter(r => r.staffId === s.id).length + ' записей' : ''}</small></div>`).join('');
+  const headings = staff.map(s => `<div class="jr-heading jr-staff-heading">${jrHeadingIdentity(s, journal.data.date)}<small class="jr-heading-schedule">${s.working ? (s.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : records.some(r => r.staffId === s.id) ? 'Без графика' : 'Выходной'}${jrShowStats() ? ' · ' + records.filter(r => r.staffId === s.id).length + ' записей' : ''}</small></div>`).join('');
   const columns = staff.map(s => jrColumnHtml(s, journal.data.date, records.filter(r => r.staffId === s.id), allRecords, start, end, now)).join('');
   grid.innerHTML = jrCalendarHtml({ start, end, columnCount: staff.length, headings, columns });
   jrBindGrid(grid);
@@ -246,7 +267,7 @@ function jrRenderWeek() {
   const minimum = jrHistoryMin();
   const headings = w.days.map((d, i) => d.date < minimum
     ? `<div class="jr-heading jr-staff-heading">${JR_WEEKDAYS[i]} ${d.date.slice(8, 10)}.${d.date.slice(5, 7)}<small>Нет доступа</small></div>`
-    : `<div class="jr-heading jr-staff-heading${d.date === journal.data?.date ? ' is-selected' : ''}">${jrStaffMenuButton({ ...w.staff, working: d.working, scheduleSync: d.scheduleSync }, d.date, `${JR_WEEKDAYS[i]} ${d.date.slice(8, 10)}.${d.date.slice(5, 7)}`)}<small class="jr-heading-schedule">${d.working ? (d.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : 'Выходной'}${jrShowStats() ? ' · ' + d.records.filter(match).length + ' записей' : ''}</small></div>`).join('');
+    : `<div class="jr-heading jr-staff-heading${d.date === journal.data?.date ? ' is-selected' : ''}">${jrStaffMenuButton({ ...w.staff, working: d.working, scheduleSync: d.scheduleSync }, d.date, `${JR_WEEKDAYS[i]} ${d.date.slice(8, 10)}.${d.date.slice(5, 7)}`)}<small class="jr-heading-schedule">${d.working ? (d.workRanges || []).map(r => jrTimeLabel(r.start) + '–' + jrTimeLabel(r.end)).join(', ') || 'Рабочий день' : d.records.length ? 'Без графика' : 'Выходной'}${jrShowStats() ? ' · ' + d.records.filter(match).length + ' записей' : ''}</small></div>`).join('');
   const columns = w.days.map(d => d.date < minimum ? '<div class="jr-column" aria-disabled="true"></div>' : jrColumnHtml(column(d), d.date, d.records.filter(match), d.records, start, end, now)).join('');
   grid.innerHTML = jrCalendarHtml({ start, end, columnCount: 7, headings, columns, corner: w.staff.name, week: true });
   jrBindGrid(grid);
@@ -288,7 +309,7 @@ async function jrMonthPicker(month) {
   const selected = jrEl('jrDate').value;
   const minimum = jrHistoryMin();
   const stats = jrShowStats() && data.journalAccess?.showStats !== false;
-  box.innerHTML = `<div class="jr-month-head"><button type="button" class="btn btn-sec" data-month-shift="-1"${month <= minimum.slice(0,7) ? ' disabled' : ''} aria-label="Предыдущий месяц">←</button><strong>${jrEscape(title)}</strong><button type="button" class="btn btn-sec" data-month-shift="1" aria-label="Следующий месяц">→</button><button type="button" class="btn btn-sec" data-month-close aria-label="Закрыть календарь">✕</button></div><div class="jr-month-grid">${JR_WEEKDAYS.map(d => `<span class="jr-month-wd">${d}</span>`).join('')}${jrMonthCells(month, data.days).map(c => c ? `<button type="button" class="jr-month-day${c.date === selected ? ' is-current' : ''}" data-month-date="${c.date}" ${c.date < minimum ? 'disabled' : stats ? `title="Записей: ${c.records}"` : ''}><span>${c.day}</span>${!stats || c.date < minimum ? '' : c.density == null ? '<i class="jr-density jr-density-none" aria-hidden="true"></i>' : `<i class="jr-density jr-density-${c.density}" aria-hidden="true">${'•'.repeat(c.density)}</i>`}</button>` : '<span></span>').join('')}</div>`;
+  box.innerHTML = `<div class="jr-month-head"><button type="button" class="btn btn-sec" data-month-shift="-1"${month <= minimum.slice(0,7) ? ' disabled' : ''} aria-label="Предыдущий месяц">←</button><strong>${jrEscape(title)}</strong><button type="button" class="btn btn-sec" data-month-shift="1" aria-label="Следующий месяц">→</button><button type="button" class="btn btn-sec" data-month-close aria-label="Закрыть календарь">✕</button></div><div class="jr-month-grid">${JR_WEEKDAYS.map(d => `<span class="jr-month-wd">${d}</span>`).join('')}${jrMonthCells(month, data.days).map(c => c ? `<button type="button" class="jr-month-day${c.date === selected ? ' is-current' : ''}" data-month-date="${c.date}" ${c.date < minimum ? 'disabled' : stats ? `title="Записей: ${c.records}"` : ''}><span>${c.day}</span>${!stats || c.date < minimum ? '' : c.density == null ? `<i class="jr-density jr-density-none">${c.records || ''}</i>` : `<i class="jr-density jr-density-${c.density}" aria-hidden="true">${'•'.repeat(c.density)}</i>`}</button>` : '<span></span>').join('')}</div>`;
   box.querySelectorAll('[data-month-date]').forEach(b => { b.onclick = () => { jrEl('jrDate').value = b.dataset.monthDate; box.hidden = true; journal.monthOpen = false; loadJournal(); }; });
   box.querySelectorAll('[data-month-shift]').forEach(b => { b.onclick = () => jrMonthPicker(jrMonthAdd(month, Number(b.dataset.monthShift))); });
   box.querySelectorAll('[data-month-close]').forEach(b => { b.onclick = () => { box.hidden = true; journal.monthOpen = false; }; });
@@ -313,14 +334,14 @@ const jrSnap = minute => Math.round(minute / JR_DRAG_STEP) * JR_DRAG_STEP;
 // The card's rule (jrCanEdit, journal-card.js — loaded before any render), plus:
 // a «continuation» block is only a picture of the visit, never dragged itself.
 function jrDragAllowed(r) {
-  return !!r && !r.continued && jrCanMove(r) && (jrRole() === 'specialist' ? jrMovableStatus(r) : jrCanEdit(r)) && /^\d\d:\d\d$/.test(r.time || '');
+  return !!r && !r.archiveClientId && !r.continued && jrCanMove(r) && (jrRole() === 'specialist' ? jrMovableStatus(r) : jrCanEdit(r)) && /^\d\d:\d\d$/.test(r.time || '');
 }
 // Resizing is a narrower operation than moving: records that are paid, arrived,
 // or marked no-show may only be shortened.  The server still re-checks the
 // session, while the grid keeps deleted, continued, locked, and malformed cards
 // inert.
 function jrResizeAllowed(r) {
-  return jrCanEditJournal() && !!r && !r.continued && !r.deleted && !jrLocked(r) && /^\d\d:\d\d$/.test(r.time || '');
+  return jrCanEditJournal() && !!r && !r.archiveClientId && !r.continued && !r.deleted && !jrLocked(r) && /^\d\d:\d\d$/.test(r.time || '');
 }
 // Visits of one column's date: in the week a continuation on the next day has
 // the SAME id as the original, so the id alone picks the wrong block.

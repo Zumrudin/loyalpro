@@ -154,8 +154,14 @@ router.post('/waitlist', handle(req => {
   return waitlist.add(req.user.salonId, req.body, req.scope);
 }));
 router.post('/waitlist/close', handle(req => waitlist.close(req.user.salonId, req.body, req.scope)));
-router.get('/day', handle(async req => scope.calendar(
-  await service.day(req.user.salonId, allowedDate(req)), req.scope, req.manageAll)));
+const archive = require('../services/journal/calendar-archive');
+router.get('/day', handle(async req => {
+  const date = allowedDate(req);
+  const day = scope.calendar(await service.day(req.user.salonId, date), req.scope, req.manageAll);
+  if (!archive.eligible(req.user, date)) return day;
+  const records = day.records.concat(await archive.load(req.user.salonId, date, date, req.scope));
+  return { ...day, records, archiveStaff: archive.missingStaff(day.staff, records) };
+}));
 router.get('/day-summary', handle(req => req.scope.ids
   ? daySummary.load(req.user.salonId, allowedDate(req), req.scope)
   : daySummary.load(req.user.salonId, allowedDate(req))));
@@ -163,9 +169,12 @@ router.get('/week', handle(req => {
   const id = req.query.staffId ? m.positiveId(req.query.staffId) : null;
   if (id && !req.scope.staff(id)) scope.deny();
   const args = [req.user.salonId, m.dateKey(req.query.date), id];
+  if (archive.eligible(req.user, args[1])) return service.week(...args, undefined, req.scope, true);
   return req.scope.limited ? service.week(...args, undefined, req.scope) : service.week(...args);
 }));
-router.get('/month', handle(req => req.scope.limited || !req.journalAccess.showStats
+router.get('/month', handle(req => archive.eligible(req.user, req.query.month + '-01')
+  ? month.month(req.user.salonId, req.query.month, req.scope, req.journalAccess.showStats, true)
+  : req.scope.limited || !req.journalAccess.showStats
   ? month.month(req.user.salonId, req.query.month, req.scope, req.journalAccess.showStats)
   : month.month(req.user.salonId, req.query.month)));
 router.get('/records/:id', handle(async req => {
@@ -220,6 +229,7 @@ for (const path of ['/clients/:id/comments', '/records/:recordId/comments']) {
 }
 router.get('/clients/visits', handle(async req => {
   const data = await visitHistory.load(req.user.salonId, req.query);
+  if (!['owner', 'admin'].includes(req.user.role)) delete data.clientId;
   return req.scope.limited ? { ...data, entries: data.entries.filter(req.scope.visible) } : data;
 }));
 router.get('/clients/loyalty', withPassAccess((req, rights) => clientLoyalty.load(req.user.salonId, req.query, passAccess(rights))));
