@@ -65,3 +65,23 @@ describe('buildSystemPromptV2', () => {
     expect(p).toContain('После цены естественно впиши ОДИН проверенный факт');
   });
 });
+
+describe.each([['v1', buildSystemPrompt], ['v2', buildSystemPromptV2]])('%s — выбор оставлен врачу', (_, build) => {
+  const catalogBlock = [
+    '1|SMAS-лифтинг лица|60|инд.|Лифтинг|7',
+    '2|SMAS-лифтинг лица и шеи|60|инд.|Лифтинг|7',
+    '3|Косметологическая консультация|30|инд.|Приём|7',
+  ].join('\n');
+  test.each(['Зону выберет врач', '?'])('правило сохраняется и при коротком продолжении «%s»', lastUserText => {
+    const p = build({ ...BASE, catalogBlock, lastUserText });
+    expect(p).toContain('выбор процедуры, зоны или препарата врачу');
+    expect(p).toContain('нет подходящей обобщённой услуги');
+    expect(p).toContain('get_available_slots для консультации');
+    expect(p).toContain('только с согласия на консультацию');
+    expect(p).toContain('не повод для перевода');
+    expect(p).toContain('Окно консультации не подтверждает время на процедуру');
+    expect(p).toContain('Если времени на процедуру нет, предложи только консультацию');
+    expect(p).toContain('подходящая обобщённая услуга у нужного врача, записывай на процедуру');
+    expect(p).not.toContain('Консультацию предлагай ТОЛЬКО если пациент сам');
+  });
+});
