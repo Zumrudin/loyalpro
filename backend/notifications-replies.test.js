@@ -1,6 +1,6 @@
 'use strict';
 // Ответы пациентов на НАШИ уведомления (services/notifications/replies.js): «Подтверждаю» после
-// напоминания → «Подтвердил» в YClients (полный PUT, booking-modify.confirmBookingRecord) + отбивка,
+// напоминания → «Подтвердил» в журнале (local-confirm.confirm) + отбивка,
 // цифра 2–5 после опроса → visit_ratings + текст по полосе. Работает ТОЛЬКО в режиме live; всё, что
 // модуль не берёт, уходит Миле как раньше. Ответ перехватывается лишь на НАШЕ письмо: текст
 // последнего исходящего обязан совпасть с текстом job'а, а в диалоге не должно быть живого контекста
@@ -15,7 +15,7 @@ jest.mock('./services/notifications/settings', () => ({
   isPilotPhone: jest.requireActual('./services/notifications/settings').isPilotPhone,
 }));
 jest.mock('./services/agent/history', () => ({ lastOutgoing: jest.fn() }));
-jest.mock('./services/agent/booking-modify', () => ({ confirmBookingRecord: jest.fn() }));
+jest.mock('./services/notifications/local-confirm', () => ({ confirm: jest.fn() }));
 jest.mock('./services/messaging/transport', () => ({ sendMessage: jest.fn() }));
 jest.mock('./services/agent/pending-replies', () => ({ remember: jest.fn(), peek: jest.fn() }));
 jest.mock('./services/outgoing-authorship', () => ({ remember: jest.fn() }));
@@ -29,7 +29,7 @@ const { db } = require('./db');
 const { __log: log } = require('./logger');
 const settings = require('./services/notifications/settings');
 const history = require('./services/agent/history');
-const booking = require('./services/agent/booking-modify');
+const booking = require('./services/notifications/local-confirm');
 const transport = require('./services/messaging/transport');
 const pendingReplies = require('./services/agent/pending-replies');
 const authorship = require('./services/outgoing-authorship');
@@ -64,7 +64,7 @@ const INSERT_RATING = /INSERT INTO visit_ratings/;
  */
 function setup({ last = null, job = null, mode = 'live', capture = 1, state = null, context = null, cfg = {} } = {}) {
   settings.getSettings.mockResolvedValue({
-    mode, confirm_reply_text: '✅ Подтверждено', rating_high_text: 'Спасибо!',
+    mode, event_source: 'loyalpro', confirm_reply_text: '✅ Подтверждено', rating_high_text: 'Спасибо!',
     rating_mid_text: 'Что улучшить?', rating_low_text: 'Что не так?', rating_escalate_low: true, ...cfg,
   });
   history.lastOutgoing.mockResolvedValue(last);
@@ -83,7 +83,7 @@ const queryOrder = (re) => {
 };
 const jobLookup = () => db.oneOrNone.mock.calls.find(([sql]) => /FROM notification_jobs/.test(sql));
 const nothingTouched = () => {
-  expect(booking.confirmBookingRecord).not.toHaveBeenCalled();
+  expect(booking.confirm).not.toHaveBeenCalled();
   expect(transport.sendMessage).not.toHaveBeenCalled();
   expect(escalate.run).not.toHaveBeenCalled();
   expect(queries(INSERT_RATING)).toHaveLength(0);
@@ -96,7 +96,7 @@ beforeEach(() => {
   persist.persistWhatsappOutgoing.mockResolvedValue(undefined);
   dialogState.getOrCreate.mockResolvedValue({});
   escalate.run.mockResolvedValue({ escalated: true, reason: 'low_rating' });
-  booking.confirmBookingRecord.mockResolvedValue({ ok: true, record_id: 100 });
+  booking.confirm.mockResolvedValue({ ok: true, record_id: 100 });
   pendingReplies.peek.mockReturnValue([]);
 });
 
@@ -160,19 +160,19 @@ describe('подтверждение визита', () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB, mode: 'shadow', cfg: { pilot_phones: ['79200255591'] } });
     const r = await replies.handleIncoming(1, msg('Подтверждаю'));
     expect(r.handled).toBe(true);
-    expect(booking.confirmBookingRecord).toHaveBeenCalled();
+    expect(booking.confirm).toHaveBeenCalled();
   });
   test('shadow + номер НЕ в pilot_phones → Миле, ничего не трогаем', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB, mode: 'shadow', cfg: { pilot_phones: ['79990000001'] } });
     const r = await replies.handleIncoming(1, msg('Подтверждаю'));
     expect(r.handled).toBe(false);
-    expect(booking.confirmBookingRecord).not.toHaveBeenCalled();
+    expect(booking.confirm).not.toHaveBeenCalled();
     expect(db.query).not.toHaveBeenCalled();
   });
   test('off + номер в pilot_phones → Миле: список действует только в shadow', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB, mode: 'off', cfg: { pilot_phones: ['79200255591'] } });
     expect((await replies.handleIncoming(1, msg('Подтверждаю'))).handled).toBe(false);
-    expect(booking.confirmBookingRecord).not.toHaveBeenCalled();
+    expect(booking.confirm).not.toHaveBeenCalled();
   });
 
   test('после нашего напоминания: захват → attendance=2 → отбивка ответом на сообщение пациента', async () => {
@@ -181,11 +181,11 @@ describe('подтверждение визита', () => {
     expect(r).toEqual({ handled: true, kind: 'confirmed' });
     expect(queries(CAPTURE)).toHaveLength(1);
     expect(queries(CAPTURE)[0][1]).toEqual([10, 1]);   // job и салон: захват тоже со salon_id
-    expect(booking.confirmBookingRecord).toHaveBeenCalledWith(1, 100, { expectedPhone: KEY });
+    expect(booking.confirm).toHaveBeenCalledWith(1, expect.objectContaining({ yclients_record_id: 100 }));
     expect(transport.sendMessage).toHaveBeenCalledWith(1, expect.objectContaining({
       text: '✅ Подтверждено', phone: KEY, dispatchRouting: ['tdlib'], replyToMessageId: 'm-1' }));
     // Захват — ДО обращения к YClients (иначе второй ответ успел бы пройти тем же путём).
-    expect(queryOrder(CAPTURE)).toBeLessThan(booking.confirmBookingRecord.mock.invocationCallOrder[0]);
+    expect(queryOrder(CAPTURE)).toBeLessThan(booking.confirm.mock.invocationCallOrder[0]);
     expect(queries(RELEASE)).toHaveLength(0);
     expect(log.info).toHaveBeenCalledWith(expect.stringMatching(/record 100.*подтвержд/));
   });
@@ -202,7 +202,7 @@ describe('подтверждение визита', () => {
     expect(authorship.remember).toHaveBeenCalledWith(1, '8 (920) 025-55-91', '✅ Подтверждено', 'system');
     expect(pendingReplies.remember).toHaveBeenCalledWith(1, '8 (920) 025-55-91', '✅ Подтверждено');
     // Владелец записи сверяется по канону номера (в записи YClients номер в своей форме).
-    expect(booking.confirmBookingRecord).toHaveBeenCalledWith(1, 100, { expectedPhone: KEY });
+    expect(booking.confirm).toHaveBeenCalledWith(1, expect.objectContaining({ yclients_record_id: 100 }));
   });
 
   test.each([['89200255591'], ['+79200255591'], ['9200255591']])('номер %s → поиск job по 79200255591', async (phone) => {
@@ -254,7 +254,7 @@ describe('подтверждение визита', () => {
   test('пустой текст отбивки → ничего не шлём, но подтверждение засчитано', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB, cfg: { confirm_reply_text: '   ' } });
     expect(await replies.handleIncoming(1, msg('Подтверждаю'))).toEqual({ handled: true, kind: 'confirmed' });
-    expect(booking.confirmBookingRecord).toHaveBeenCalledWith(1, 100, { expectedPhone: KEY });
+    expect(booking.confirm).toHaveBeenCalledWith(1, expect.objectContaining({ yclients_record_id: 100 }));
     expect(transport.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -269,7 +269,7 @@ describe('подтверждение визита', () => {
 
   test('YClients отказал → захват снят, отбивки нет, ход уходит Миле', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB });
-    booking.confirmBookingRecord.mockResolvedValue({ ok: false, error: '429' });
+    booking.confirm.mockResolvedValue({ ok: false, error: '429' });
     expect(await replies.handleIncoming(1, msg('+'))).toEqual({ handled: false });
     expect(transport.sendMessage).not.toHaveBeenCalled();
     expect(queries(RELEASE)).toHaveLength(1);
@@ -286,10 +286,10 @@ describe('подтверждение визита', () => {
       if (RELEASE.test(sql)) held = false;
       return { rowCount: 1, rows: [] };
     });
-    booking.confirmBookingRecord.mockResolvedValueOnce({ ok: false, error: '429' }).mockResolvedValueOnce({ ok: true, record_id: 100 });
+    booking.confirm.mockResolvedValueOnce({ ok: false, error: '429' }).mockResolvedValueOnce({ ok: true, record_id: 100 });
     expect(await replies.handleIncoming(1, msg('Подтверждаю'))).toEqual({ handled: false });
     expect(await replies.handleIncoming(1, msg('Подтверждаю'))).toEqual({ handled: true, kind: 'confirmed' });
-    expect(booking.confirmBookingRecord).toHaveBeenCalledTimes(2);
+    expect(booking.confirm).toHaveBeenCalledTimes(2);
     expect(transport.sendMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -311,7 +311,7 @@ describe('подтверждение визита', () => {
     });
     expect(await replies.handleIncoming(1, msg('Подтверждаю', { messageId: 'm-1' }))).toEqual({ handled: true, kind: 'confirmed' });
     expect(await replies.handleIncoming(1, msg('Подтверждаю', { messageId: 'm-2' }))).toEqual({ handled: true, kind: 'duplicate' });
-    expect(booking.confirmBookingRecord).toHaveBeenCalledTimes(1);
+    expect(booking.confirm).toHaveBeenCalledTimes(1);
     expect(transport.sendMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -327,7 +327,7 @@ describe('подтверждение визита', () => {
       replies.handleIncoming(1, msg('Подтверждаю', { messageId: 'm-2' })),
     ]);
     expect([a.kind, b.kind].sort()).toEqual(['confirmed', 'duplicate']);
-    expect(booking.confirmBookingRecord).toHaveBeenCalledTimes(1);
+    expect(booking.confirm).toHaveBeenCalledTimes(1);
     expect(transport.sendMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -372,15 +372,15 @@ describe('подтверждение визита', () => {
     nothingTouched();
   });
 
-  test('id записи из BIGINT приходит строкой → в confirmBookingRecord уходит числом', async () => {
+  test('BIGINT передаётся локальному подтверждению вместе с задачей', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: { ...REM_JOB, yclients_record_id: '100' } });
     await replies.handleIncoming(1, msg('Подтверждаю'));
-    expect(booking.confirmBookingRecord).toHaveBeenCalledWith(1, 100, { expectedPhone: KEY });
+    expect(booking.confirm).toHaveBeenCalledWith(1, expect.objectContaining({ yclients_record_id: '100' }));
   });
 
-  test('confirmBookingRecord бросил (контракт — не бросать, но страхуемся) → захват снят, ход Миле', async () => {
+  test('confirm бросил (контракт — не бросать, но страхуемся) → захват снят, ход Миле', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB });
-    booking.confirmBookingRecord.mockRejectedValue(new Error('boom'));
+    booking.confirm.mockRejectedValue(new Error('boom'));
     expect(await replies.handleIncoming(1, msg('Подтверждаю'))).toEqual({ handled: false });
     expect(queries(RELEASE)).toHaveLength(1);
     expect(transport.sendMessage).not.toHaveBeenCalled();
@@ -393,9 +393,9 @@ describe('подтверждение визита', () => {
     ['запись не своя', { ok: false, foreign: true, error: 'Запись принадлежит другому клиенту.' }],
     ['ответ без ok', {}],
     ['пустой ответ', undefined],
-  ])('confirmBookingRecord: %s → захват снят, отбивки нет, ход Миле', async (_name, result) => {
+  ])('confirm: %s → захват снят, отбивки нет, ход Миле', async (_name, result) => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB });
-    booking.confirmBookingRecord.mockResolvedValue(result);
+    booking.confirm.mockResolvedValue(result);
     expect(await replies.handleIncoming(1, msg('Подтверждаю'))).toEqual({ handled: false });
     expect(queries(RELEASE)).toHaveLength(1);
     expect(queries(RELEASE)[0][1]).toEqual([10, 1]);
@@ -404,7 +404,7 @@ describe('подтверждение визита', () => {
 
   test('запись уже «Подтвердил» в YClients (already) → отбивка уходит, захват остаётся', async () => {
     setup({ last: FROM_SYSTEM(REMINDER), job: REM_JOB });
-    booking.confirmBookingRecord.mockResolvedValue({ ok: true, already: true, record_id: 100 });
+    booking.confirm.mockResolvedValue({ ok: true, already: true, record_id: 100 });
     expect(await replies.handleIncoming(1, msg('Подтверждаю'))).toEqual({ handled: true, kind: 'confirmed' });
     expect(transport.sendMessage).toHaveBeenCalledWith(1, expect.objectContaining({ text: '✅ Подтверждено' }));
     expect(queries(RELEASE)).toHaveLength(0);
@@ -435,7 +435,7 @@ describe('подтверждение визита', () => {
     ])('%s → подтверждаем', async (_name, state) => {
       setup({ last: FROM_SYSTEM(REMINDER), job, state });
       expect(await replies.handleIncoming(1, msg('Подтверждаю'))).toEqual({ handled: true, kind: 'confirmed' });
-      expect(booking.confirmBookingRecord).toHaveBeenCalledWith(1, 100, { expectedPhone: KEY });
+      expect(booking.confirm).toHaveBeenCalledWith(1, expect.objectContaining({ yclients_record_id: 100 }));
     });
 
     test('у job нет момента визита (не разобран) → «уже начался» не выдумываем', async () => {

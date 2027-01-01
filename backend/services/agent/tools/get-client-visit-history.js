@@ -1,8 +1,8 @@
 'use strict';
 
-const { db } = require('../../../db');
 const identity = require('../identity');
-const { ycGetClientRecords } = require('../../yclients-records');
+const { isRecordAlive, isEmptyRecord } = require('../record-liveness');
+const { moscowParts } = require('../../journal/model');
 
 const schema = {
   name: 'get_client_visit_history',
@@ -15,48 +15,32 @@ const schema = {
   input_schema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
-// YYYY-MM-DD по Москве — верхняя граница живого запроса записей (по сегодня включительно).
-function moscowDate(ms) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(new Date(ms));
-}
-
-const MAX_VISITS = 10;
-
 async function run(salonId, _input, ctx = {}) {
   const phone = String((ctx && ctx.clientPhone) || '').trim();
   if (!phone) {
     return { visits: [], reason: 'no_phone',
       note: 'Телефон пациента неизвестен — историю визитов посмотреть нельзя.' };
   }
-  const ycClientId = await identity.resolveYclientsClientId(salonId, phone);
-  if (!ycClientId) {
-    return { visits: [], reason: 'client_not_found',
-      note: 'Прошлых визитов у пациента не найдено — вероятно, он обращается впервые.' };
+  try {
+    const client = await identity.resolveLocalClient(salonId, phone);
+    if (!client) return { visits: [], reason: 'client_not_found' };
+    const now = ctx.nowMs ?? Date.now();
+    const visits = (await identity.clientRecords(salonId, client))
+      .filter(record => isRecordAlive(record) && !isEmptyRecord(record) && Number(record.attendance) === 1)
+      .map(record => ({ record, at: moscowParts(record.datetime || record.date) }))
+      .filter(({ at }) => at && at.ms < now)
+      .sort((a, b) => b.at.ms - a.at.ms)
+      .slice(0, 10)
+      .map(({ record: r, at }) => ({
+        datetime: `${at.date}T${at.time}:00+03:00`,
+        services: (r.services || []).map(s => s.title).filter(Boolean),
+        staff_name: Number(r.staff_id ?? r.staff?.id) === Number(r.staff?.id) ? r.staff.name || null : null,
+      }));
+    return { visits };
+  } catch (_) {
+    return { visits: [], review_required: true,
+      error: 'Не удалось прочитать историю визитов в журнале. Передай диалог администратору.' };
   }
-  const salon = await db.one(
-    `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-       FROM salons WHERE id=$1`, [salonId]);
-  if (!salon.yclients_company_id) return { visits: [], reason: 'no_yclients' };
-
-  const nowMs = (ctx && ctx.nowMs) || Date.now();
-  let recs;
-  try { recs = await ycGetClientRecords(salon, ycClientId, { endDate: moscowDate(nowMs) }); }
-  catch (e) { return { visits: [], error: `Не удалось получить историю визитов: ${e.message}` }; }
-
-  const visits = recs
-    .filter(r => Number(r.attendance) !== -1 && !r.deleted)   // не «клиент не пришёл» и не удалённые
-    .filter(r => {
-      const t = Date.parse(r.datetime || r.date || '');
-      return Number.isFinite(t) && t < nowMs;                  // только прошлое
-    })
-    .sort((a, b) => Date.parse(b.datetime || b.date || '') - Date.parse(a.datetime || a.date || ''))
-    .slice(0, MAX_VISITS)
-    .map(r => ({
-      datetime: r.datetime || r.date || null,
-      services: (Array.isArray(r.services) ? r.services : []).map(s => s.title).filter(Boolean),
-      staff_name: (r.staff && r.staff.name) || null,
-    }));
-  return { visits };
 }
 
 module.exports = { schema, run };

@@ -32,7 +32,7 @@ const fs = require('fs');
 const multer = require('multer');
 const { auth, requireRole } = require('../middleware/auth');
 const { db, withTransaction } = require('../db');
-const { ycGet } = require('../services/yclients');
+const catalog = require('../services/notifications/catalog');
 const settingsSvc = require('../services/notifications/settings');
 const { ALLOWED_CHANNELS } = require('../services/notifications/rules');
 const { renderTemplate } = require('../services/notifications/render');
@@ -394,40 +394,20 @@ router.get('/parity', guard, async (req, res) => {
   } catch (e) { fail(res, 'parity', e); }
 });
 
-// Справочники для пикеров условий: специалисты из staff_members, категории и услуги — из booking-каталога
-// YClients (полный список, включая неактивные: записи в вебхуке ссылаются и на выключенные услуги).
-// channels — наследие v1 (пикер каналов старой вкладки); каскад v2 живёт в /settings.
+// Preserve both current local and historical identifiers in the rule editor.
 router.get('/dictionaries', guard, async (req, res) => {
   try {
-    const salon = await db.oneOrNone(
-      `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-         FROM salons WHERE id = $1`,
-      [req.user.salonId]
-    );
+    const salonId = req.user.salonId;
+    const salon = await db.oneOrNone('SELECT id FROM salons WHERE id = $1', [salonId]);
     if (!salon) return res.status(404).json({ error: 'salon not found' });
 
-    const staff = await db.any(
-      `SELECT yclients_staff_id AS id, name, specialization
-         FROM staff_members
+    const [staff, { categories, services }] = await Promise.all([
+      db.any(`SELECT yclients_staff_id AS id, name, specialization
+        FROM staff_members
         WHERE salon_id = $1 AND is_active = TRUE
-        ORDER BY name`,
-      [req.user.salonId]
-    );
-
-    let categories = [];
-    let services = [];
-    const cid = salon.yclients_company_id;
-    if (cid) {
-      const [cats, svcs] = await Promise.all([
-        ycGet(salon, `/service_categories/${cid}`).catch(() => []),
-        ycGet(salon, `/services/${cid}`).catch(() => []),
-      ]);
-      categories = (Array.isArray(cats) ? cats : [])
-        .map((c) => ({ id: c.id, title: c.title }));
-      services = (Array.isArray(svcs) ? svcs : [])
-        .map((s) => ({ id: s.id, title: s.title, category_id: s.category_id }));
-    }
-
+        ORDER BY name`, [salonId]),
+      catalog.dictionaries(salonId),
+    ]);
     res.json({ staff, categories, services, channels: ALLOWED_CHANNELS });
   } catch (e) { fail(res, 'dictionaries', e); }
 });

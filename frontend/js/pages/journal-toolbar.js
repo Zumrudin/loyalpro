@@ -153,8 +153,6 @@ function jrToolbarMobileTools(popup) {
   const actions = [
     ['jrScaleBtn', 'Масштаб'], ['jrMoreBtn', 'Поиск и другие действия'],
     ['jrSummaryBtn', 'Сводка за день'], ['jrScheduleAdd', 'Добавить сотрудника'],
-    ['jrScheduleChanges', 'Изменения графика'], ['jrDispatch', 'Отправить в YClients'],
-    ['jrReview', 'Сверить незавершённые операции'],
   ];
   const visible = actions.filter(([id]) => {
     const button = document.getElementById(id);

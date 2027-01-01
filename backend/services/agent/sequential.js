@@ -19,11 +19,12 @@ const MAX_LINK_GAP = 15;  // максимальный зазор между ус
 
 // Ближайший старт ≥ from (выравнивание к 5-мин сетке), где услуга
 // длительностью dur влезает целиком в одно из окон. null — не влезает.
-function earliestFitAtOrAfter(ranges, from, dur) {
+function earliestFitAtOrAfter(ranges, from, dur, available = () => true) {
   for (const r of eq.mergeRanges(ranges)) {
-    let s = Math.max(r.start, from);
-    s = Math.ceil(s / LINK_ALIGN) * LINK_ALIGN;
-    if (s + dur <= r.end) return s;
+    const first = Math.ceil(Math.max(r.start, from) / LINK_ALIGN) * LINK_ALIGN;
+    for (let s = first; s + dur <= r.end; s += LINK_ALIGN) {
+      if (available(s)) return s;
+    }
   }
   return null;
 }
@@ -37,12 +38,14 @@ function earliestFitAtOrAfter(ranges, from, dur) {
 function fitChain(entries, t, opts = {}) {
   const maxLinkGap = opts.maxLinkGap === undefined ? MAX_LINK_GAP : opts.maxLinkGap;
   if (!entries.length) return null;
-  if (!opts.anchorFirst && !eq.fitsIn(entries[0].ranges, t, entries[0].durationMin)) return null;
+  if (!opts.anchorFirst && (!eq.fitsIn(entries[0].ranges, t, entries[0].durationMin)
+    || (entries[0].available && !entries[0].available(t)))) return null;
   const starts = [t];
-  let cursor = t + entries[0].durationMin;
-  let totalGap = 0;
+  const anchorBreak = opts.anchorBreak || 0;
+  let cursor = t + entries[0].durationMin + anchorBreak;
+  let totalGap = anchorBreak;
   for (let i = 1; i < entries.length; i++) {
-    const s = earliestFitAtOrAfter(entries[i].ranges, cursor, entries[i].durationMin);
+    const s = earliestFitAtOrAfter(entries[i].ranges, cursor, entries[i].durationMin, entries[i].available);
     if (s === null || s - cursor > maxLinkGap) return null;
     starts.push(s);
     totalGap += s - cursor;

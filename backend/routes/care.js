@@ -19,7 +19,7 @@ const router = require('express').Router();
 const { auth, requireRole } = require('../middleware/auth');
 const { db } = require('../db');
 const { createLogger } = require('../logger');
-const { getServiceCategoryMap } = require('../services/notifications');
+const { loadCategoryMap } = require('../services/care/context');
 const { fetchRecords, matchVisits } = require('../services/care/preview');
 const { normalizePhoneKey } = require('../services/agent-gate');
 
@@ -323,16 +323,16 @@ router.post('/preview', guard, async (req, res) => {
       ({ conditions, touches } = parsePreviewDraft(req.body));
     }
 
-    const salon = await db.oneOrNone(`SELECT * FROM salons WHERE id=$1`, [req.user.salonId]);
+    const salon = await db.oneOrNone(`SELECT id FROM salons WHERE id=$1`, [req.user.salonId]);
     if (!salon) return res.status(404).json({ error: 'Салон не найден' });
 
-    const { records, startDate, endDate } = await fetchRecords(salon, days);
+    const { records, startDate, endDate, truncated } = await fetchRecords(salon, days);
     // Карта категорий — тот же кэшируемый источник, что и в боевом зачислении.
     // Пустая карта не матчит условия ПО КАТЕГОРИИ: честно сообщаем это фронту
     // (иначе «никто не подошёл» читается как «условия не те»).
     let catMap = new Map();
     let catMapFailed = false;
-    try { catMap = await getServiceCategoryMap(salon); }
+    try { catMap = await loadCategoryMap(salon.id); }
     catch (e) { catMapFailed = true; log.warn(`preview catMap: ${e.message}`); }
     if (!catMap.size) catMapFailed = true;
 
@@ -347,12 +347,12 @@ router.post('/preview', guard, async (req, res) => {
     res.json({
       from: startDate, to: endDate, days,
       totals, catMapFailed,
-      truncated: rows.length > PREVIEW_MAX_ROWS,
+      truncated: truncated || rows.length > PREVIEW_MAX_ROWS,
       rows: rows.slice(0, PREVIEW_MAX_ROWS),
     });
   } catch (e) {
-    log.error(`preview: ${e.message}`);
-    res.status(502).json({ error: `Не удалось получить записи YClients: ${e.message}` });
+    log.error(`preview: ${e.code || 'read_failed'}`);
+    res.status(502).json({ error: 'Не удалось прочитать записи журнала.' });
   }
 });
 

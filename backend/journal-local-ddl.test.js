@@ -8,14 +8,13 @@ test('local-first DDL is additive and tenant-scoped', () => {
   expect(JOURNAL_LOCAL_DDL).toMatch(/status IN \('queued','running','done','failed','cancelled'\)/);
   expect(JOURNAL_LOCAL_DDL).not.toMatch(/DROP|TRUNCATE|DELETE FROM/);
 });
-test('flags default on and switch off only by the string false', () => {
-  jest.resetModules(); jest.unmock('./config');
-  const prev = { a: process.env.JOURNAL_LOCAL_FIRST, b: process.env.JOURNAL_OUTBOX };
-  process.env.JOURNAL_LOCAL_FIRST = 'false'; delete process.env.JOURNAL_OUTBOX;
-  const c = require('./config');
-  expect(c.JOURNAL_LOCAL_FIRST).toBe(false); expect(c.JOURNAL_OUTBOX).toBe(true);
-  if (prev.a === undefined) delete process.env.JOURNAL_LOCAL_FIRST; else process.env.JOURNAL_LOCAL_FIRST = prev.a;
-  if (prev.b === undefined) delete process.env.JOURNAL_OUTBOX; else process.env.JOURNAL_OUTBOX = prev.b;
+test('legacy flags cannot restart the journal mirror or worker', () => {
+  const fs = require('node:fs');
+  for (const file of ['config.js','server.js']) {
+    const source = fs.readFileSync(require('node:path').join(__dirname, file), 'utf8');
+    expect(source).not.toMatch(/JOURNAL_LOCAL_FIRST|JOURNAL_OUTBOX|journalWarmUp|journal\/outbox-worker|journal\/mirror/);
+  }
+  expect(require('./migrations').JOURNAL_LOCAL_DDL).toContain('s.id=o.salon_id');
 });
 
 test('journal_operations accepts the delete action (v3 constraint, v2 block guarded)', () => {

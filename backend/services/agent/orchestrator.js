@@ -531,11 +531,11 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     }
   }
 
-  // Живые записи пациента из CRM → самый хвост промпта. Единственный источник,
+  // Актуальные записи пациента из журнала → самый хвост промпта. Единственный источник,
   // который знает про отмену и удаление: и транскрипт, и журнал инструментов —
   // это ИСТОРИЯ (инцидент 2026-08-04: запись удалили в 23:35, в 23:40 Мила без
   // единого вызова инструмента заявила «вы уже записаны на завтра, 12:00»).
-  // null = сверки не было (нет номера, сбой YClients) → блока нет, как раньше;
+  // null = сверки не было (нет номера, ошибка чтения) → блока нет, как раньше;
   // ПУСТОЙ массив = сверка прошла, записей нет — это утверждение, а не молчание.
   let liveBookings = null;
   let liveBookingRows = null;
@@ -543,8 +543,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     try {
       const res = await (d.listBookings || listBookingsDefault)
         .run(salonId, {}, { clientPhone: ctx.phone, nowMs });
-      // reason no_yclients / error — «не знаем», а не «записей нет»: молчим.
-      if (res && Array.isArray(res.bookings) && !res.error && res.reason !== 'no_yclients') {
+      if (res && Array.isArray(res.bookings) && !res.error) {
         liveBookingRows = res.bookings;
         const rendered = bookingsBlock.renderBookings(res.bookings, { nowMs });
         liveBookings = rendered.lines;
@@ -553,7 +552,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         }
       }
     } catch (e) {
-      logger.warn(`dialog ${dialogKey}: не сверить записи пациента с CRM (${e.message}) — промпт без блока записей`);
+      logger.warn(`dialog ${dialogKey}: не сверить записи пациента с журналом — промпт без блока записей`);
       liveBookings = null;
     }
   }
@@ -597,6 +596,17 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     channel: ctx.channel || null,
     priceIndex,
   };
+  async function handOverJournalRead(evBuffer, watermark, lastWrite) {
+    const input = { reason: 'Не удалось прочитать данные локального журнала' };
+    const handler = registry.handlers.escalate_to_operator;
+    if (!handler) throw new Error('Инструмент передачи диалога недоступен.');
+    const result = await handler(salonId, input, toolCtx);
+    if (!result?.escalated) throw new Error('Не удалось передать диалог администратору.');
+    evBuffer.push('escalate_to_operator', input, result, false);
+    await state.setWatermark(salonId, dialogKey, watermark);
+    return { replies: lastWrite ? [buildWriteConfirmation(lastWrite)] : [],
+      escalated: true, sideEffect: true, writeSucceeded: !!lastWrite, turnId: evBuffer.turnId };
+  }
 
   // Предвызов КБ на короткое «+» (акция): делается ОДИН раз на ход и переживает
   // перегенерации (статья не протухает за секунды прогона). Второй край того же
@@ -946,9 +956,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     }
 
     // Вопрос «работает ли названный мастер сегодня/завтра» не зависит от
-    // услуги. В v2 отвечаем на него детерминированно по графику YClients, а не
-    // ждём, пока модель спросит услугу и попробует вывести график из слотов.
-    // Ветка read-only: она не создаёт записи и не переводит диалог оператору.
+    // услуги. В v2 отвечаем на него по рабочим часам из журнала.
     if (cfg.AGENT_PROMPT_VERSION === 'v2') {
       const lastUser = [...messages].reverse().find(m => m && m.role === 'user');
       try {
@@ -961,7 +969,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         });
         if (prefetched) {
           evBuffer.push('list_staff', {}, prefetched.listed, !!(prefetched.listed && prefetched.listed.error));
-          evBuffer.push('get_available_dates', {
+          if (prefetched.dates) evBuffer.push('get_available_dates', {
             staff_yc_id: prefetched.staff.yc_id,
             date_from: prefetched.target.date,
             date_to: schedulePreflight.addDays(prefetched.target.date, schedulePreflight.HORIZON_DAYS),
@@ -970,6 +978,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
             await evBuffer.flush(false);
             continue;
           }
+          if (prefetched.schedule_unavailable) return handOverJournalRead(evBuffer, watermark);
           let directReplies = [prefetched.reply];
           if (firstContact) directReplies = greeting.ensureGreeting(directReplies, {
             givenName: clientGivenName, salonName: opts.salonName,
@@ -1116,7 +1125,7 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
     // продвигает названное в нём свободное время в offer_slots (инцидент 2026-09-16).
     // Именно последнее, а не весь транскрипт: в окне лежат времена старых визитов.
     toolCtx.patientLastText = stripAllStamps(lastUser ? String(lastUser.content || '') : '');
-    // Server-read CRM rows, never tool arguments: book_chain must distinguish
+    // Server-read journal rows, never tool arguments: book_chain must distinguish
     // an existing visit from a new one even when the final reply is just «Да».
     toolCtx.liveBookings = liveBookingRows;
     // Недавние сообщения ПАЦИЕНТА (текущее — последним), только его роль —
@@ -1349,7 +1358,13 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
           logger.error(`dialog ${dialogKey}: tool ${tc.name} ${Date.now() - startedAt}ms error ${String(e.message).slice(0, 120)}`);
           result = { error: e.message };
         }
-        if ((tc.name === 'create_booking' || tc.name === 'book_chain') && result?.review_required) {
+        if (result?.schedule_unavailable
+            || (result?.review_required && ['list_client_bookings', 'get_client_visit_history'].includes(tc.name))
+            || (threw && ['list_services', 'get_service_masters'].includes(tc.name))) {
+          evBuffer.push(tc.name, tc.input, { review_required: true }, true);
+          return handOverJournalRead(evBuffer, watermark, lastWrite);
+        }
+        if ((WRITE_TOOLS.has(tc.name) || tc.name === 'book_chain') && result?.review_required) {
           // Stop the whole batch before a second write or a model-generated confirmation.
           evBuffer.push(tc.name, {}, { review_required: true }, true);
           try { await state.setWatermark(salonId, dialogKey, watermark); }
@@ -1408,7 +1423,10 @@ async function runDialogInner(salonId, dialogKey, opts = {}, bag = {}) {
         // Hint-ответ write-инструмента (too_soon, unverified_slot, needs_phone…) —
         // не отказ YClients: «занято» после него всё так же ничем не подкреплено.
         if (isError && WRITE_TOOLS.has(tc.name) && !isWriteHint(result)) writeErrored = true;
-        if (!isError && tc.name === 'list_client_bookings') readBookings = true;
+        if (!isError && tc.name === 'list_client_bookings') {
+          readBookings = true;
+          if (Array.isArray(result?.bookings)) toolCtx.liveBookings = result.bookings;
+        }
         if (tc.name === 'escalate_to_operator' && result && result.escalated) escalated = true;
         if (tc.name === 'create_booking') {
           // needs_phone — не провал записи: YClients не звался, ответ предрешён

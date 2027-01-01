@@ -2,7 +2,6 @@
 window.WorkSchedule = (() => {
   'use strict';
   const weekdays = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
-  const status = { queued: 'В очереди', running: 'Отправляется', failed: 'Ошибка отправки', done: 'Отправлено' };
   const dateOf = iso => new Date(iso + 'T12:00:00Z');
   const iso = date => date.toISOString().slice(0, 10);
   const add = (day, n) => iso(new Date(+dateOf(day) + n * 86400000));
@@ -62,12 +61,11 @@ window.WorkSchedule = (() => {
     const active = day.known && day.slots.length;
     const intervals = active ? day.slots.map(s => `${jrEscape(s.from)}<br>${jrEscape(s.to)}`).join('<hr>') : day.known ? '' : '?';
     const records = counts && day.records > 0 ? day.records : '';
-    const sync = status[day.sync] || '';
     const detail = active ? day.slots.map(s => s.from + '–' + s.to).join(', ') : day.known ? 'Выходной' : 'Нет данных';
-    const label = jrEscape([staff.name, day.date, detail, records && 'Записей: ' + records, sync].filter(Boolean).join(' · '));
+    const label = jrEscape([staff.name, day.date, detail, records && 'Записей: ' + records].filter(Boolean).join(' · '));
     return `<td${day.date === today ? ' class="ws-today"' : ''}>
       <button type="button" data-row="${i}" data-day="${j}" aria-label="${label}" title="${label}" class="${active ? 'ws-shift' : ''}">
-        <span>${intervals}</span><span class="ws-bottom">${jrEscape(records)}${sync ? `<i data-sync="${jrEscape(day.sync)}"></i>` : ''}</span>
+        <span>${intervals}</span><span class="ws-bottom">${jrEscape(records)}</span>
       </button></td>`;
   }
 
@@ -86,10 +84,7 @@ window.WorkSchedule = (() => {
       return dates.map(date => {
         const d = byDate.get(date);
         if (!d || d.locked) flags.add('locked');
-        else {
-          if (!d.known) flags.add('unknown');
-          if (status[d.sync]) flags.add(d.sync);
-        }
+        else if (!d.known) flags.add('unknown');
         return d;
       });
     });
@@ -101,8 +96,7 @@ window.WorkSchedule = (() => {
     }).join('');
     const body = rows.map((s, i) => `<tr>${staffCell(s)}${totals ? totalCell(s.days) : ''}
       ${matrix[i].map((d, j) => dayCell(s, d, i, j, today)).join('')}</tr>`).join('');
-    const legend = Array.from(flags, item => item === 'unknown' ? '? Нет данных о смене' : item === 'locked' ? '— Нет доступа'
-      : `<span><i data-sync="${item}"></i> ${status[item]}</span>`);
+    const legend = Array.from(flags, item => item === 'unknown' ? '? Нет данных о смене' : '— Нет доступа');
     if (flags.has('unknown') || flags.has('locked')) legend.push('Итоги по доступным сменам');
     const { scrollLeft = 0, scrollTop = 0 } = target.querySelector('.ws-scroll') || {};
     target.innerHTML = `<div class="ws-scroll" tabindex="0" role="region" aria-label="График работы">

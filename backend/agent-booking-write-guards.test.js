@@ -1,8 +1,10 @@
 'use strict';
 
 jest.mock('./services/agent/booking', () => ({ createBookingRecord: jest.fn(async () => ({ created: true, record_id: 900 })) }));
-jest.mock('./services/agent/booking-modify', () => ({ rescheduleBookingRecord: jest.fn(async (_s, a) => ({ ok: true, record_id: a.recordId, datetime: a.datetime })) }));
-jest.mock('./services/agent/identity', () => ({ resolveYclientsClientId: jest.fn(async () => 777) }));
+jest.mock('./services/agent/booking-modify', () => ({ rescheduleBookingRecord: jest.fn(async (_s, a) => ({ ok: true, record_id: a.recordId, datetime: a.datetime })),
+  prepareMove: jest.fn(async (_s, a) => ({ session: { recordId: a.recordId } })),
+  saveMoves: jest.fn(async (_s, moves) => ({ records: moves.map(({ session }) => ({ record_id: session.recordId })) })) }));
+jest.mock('./services/agent/identity', () => ({ phoneKey: value => value }));
 jest.mock('./services/agent/tools/list-services', () => ({ run: jest.fn(async () => ({ services: [] })) }));
 jest.mock('./services/agent/tools/list-client-bookings', () => ({ run: jest.fn(async () => ({ bookings: [] })) }));
 jest.mock('./services/agent-settings', () => ({ loadServiceFilterSafe: jest.fn(async () => null) }));
@@ -19,7 +21,7 @@ const NOW = Date.parse('2026-09-27T09:00:00Z');
 const DT = '2026-10-02T15:00:00+03:00';
 const input = { service_yc_id: 101, staff_yc_id: 7, datetime: DT };
 const source = { record_id: 501, service_yc_ids: [101], datetime: '2026-10-01T15:00:00+03:00' };
-const ctx = () => ({ dialogKey: 'guards-test', clientPhone: 'test-owner', nowMs: NOW,
+const ctx = () => ({ dialogKey: 'guards-test', clientPhone: '70000000000', nowMs: NOW,
   liveBookings: [source], slotEvidence: { has: () => true }, patientLastText: 'Да',
   previousAssistantText: 'Перенести запись на 2 октября в 15:00?',
   recentDialogText: 'Перенести запись на 2 октября в 15:00? Да', rescheduleRequested: true });
@@ -247,7 +249,7 @@ test('single transfer without patient_confirmed is rejected', async () => {
   expect(modify.rescheduleBookingRecord).not.toHaveBeenCalled();
 });
 test('missing consent context fails closed', async () => {
-  const result = await move.run(1, { record_id: 501, datetime: DT }, { clientPhone: 'test-owner', nowMs: NOW });
+  const result = await move.run(1, { record_id: 501, datetime: DT }, { clientPhone: '70000000000', nowMs: NOW });
   expect(result.needs_confirmation).toBe(true);
   expect(modify.rescheduleBookingRecord).not.toHaveBeenCalled();
 });
@@ -278,7 +280,7 @@ test('chain transfer passes through the real single-transfer guard with exact bo
   offers.remember(1, c.dialogKey, { o1: { chain: links, booking_mode: 'separate_records' } }, { nowMs: NOW });
   const result = await chainTool.run(1, { option_id: 'o1' }, c);
   expect(result).toMatchObject({ booked_all: true, rescheduled: true });
-  expect(modify.rescheduleBookingRecord.mock.calls.map(c => c[1].recordId)).toEqual([501, 502]);
+  expect(modify.prepareMove.mock.calls.map(c => c[1].recordId)).toEqual([501, 502]);
   expect(booking.createBookingRecord).not.toHaveBeenCalled();
   const bound = guard.withChainTransfer(c, links.map((l, i) => ({ ...l, record_id: 501 + i })));
   expect(guard.rescheduleRejection({ record_id: 999, datetime: DT, staff_yc_id: 7 }, bound).needs_confirmation).toBe(true);
@@ -321,7 +323,7 @@ test('semantic consent cannot invent an unmentioned start', async () => {
 });
 
 
-test.each(['separate_records', 'single_record'])('semantic chain transfer reaches CRM guard (%s)', async booking_mode => {
+test.each(['separate_records', 'single_record'])('semantic chain transfer reaches journal guard (%s)', async booking_mode => {
   const links = [
     { service_yc_id: 101, staff_yc_id: 7, staff_name: 'Анна', service_title: 'Услуга А', datetime: DT, seance_length: 1800 },
     { service_yc_id: 102, staff_yc_id: booking_mode === 'single_record' ? 7 : 8,
@@ -337,7 +339,7 @@ test.each(['separate_records', 'single_record'])('semantic chain transfer reache
   offers.remember(1, c.dialogKey, { o1: { chain: links, booking_mode } }, { nowMs: NOW });
   const result = await chainTool.run(1, { option_id: 'o1', patient_confirmed: true }, c);
   expect(result).toMatchObject({ booked_all: true, rescheduled: true });
-  expect(modify.rescheduleBookingRecord.mock.calls.map(call => call[1].recordId)).toEqual([501, 502]);
+  expect(modify.prepareMove.mock.calls.map(call => call[1].recordId)).toEqual([501, 502]);
   expect(booking.createBookingRecord).not.toHaveBeenCalled();
 });
 test.each([false, 'true'])('additional visit rejects invalid semantic consent %p', async patient_confirmed => {

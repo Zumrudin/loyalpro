@@ -779,12 +779,25 @@ describe('first_visit: приглашение при записи клиенту
   });
 });
 
-// ── каталог услуг YClients недоступен ──
+test('локальное событие с отрицательным ID услуги проходит условия обоих видов', async () => {
+  const items = [{ type: 'service', ids: [-42] }, { type: 'category', ids: [-70] }];
+  setup({ rules: [rule({ conditions: { logic: 'and', items } })] });
+  rulesMock.getServiceCategoryMap.mockResolvedValue(new Map([['-42', ['-70']]]));
+
+  await enroll.handleEvent({ id: 1 }, payload({ id: -10, services: [{ id: -42, title: 'Услуга' }] }),
+    { mode: 'shadow', event_source: 'loyalpro', source_version: 2 }, NOW);
+
+  expect(inserts().map(p => [p[4], p[9], p[13]])).toEqual([[-10, 'pending', null]]);
+  expect(rulesMock.getServiceCategoryMap).toHaveBeenCalledWith(
+    { id: 1 }, { includeCurrent: true, storage: db });
+});
+
+// ── локальный каталог услуг недоступен ──
 describe('условие по категории при недоступном каталоге', () => {
-  const CATALOG = 'каталог услуг YClients недоступен';
+  const CATALOG = 'локальный каталог услуг недоступен';
   const catRule = (over) => rule({ id: 1, conditions: { logic: 'and', items: [{ type: 'category', ids: [10] }] }, ...over });
 
-  test('пустой каталог (сбой ycGet) + условие по категории → skipped с причиной, а не молчаливое «не подошло»', async () => {
+  test('пустой каталог и условие по категории дают skipped с причиной', async () => {
     rulesMock.getServiceCategoryMap.mockImplementation(async () => new Map());
     setup({ rules: [catRule()] });
     await enroll.handleRecordEvent(salon, payload(), NOW);
@@ -794,7 +807,7 @@ describe('условие по категории при недоступном �
   });
 
   test('getServiceCategoryMap бросил → то же самое', async () => {
-    rulesMock.getServiceCategoryMap.mockImplementation(async () => { throw new Error('YClients 429'); });
+    rulesMock.getServiceCategoryMap.mockImplementation(async () => { throw new Error('synthetic catalog failure'); });
     setup({ rules: [catRule()] });
     await enroll.handleRecordEvent(salon, payload(), NOW);
     expect(inserts().map((p) => [p[9], p[13]])).toEqual([['skipped', CATALOG]]);

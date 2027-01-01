@@ -31,9 +31,7 @@ describe('matchVisits — критерий «визит состоялся»', (
       conditions: { logic: 'and', items: [] }, touches: TOUCHES, nowMs: NOW,
     });
     expect(totals.records).toBe(4);
-    // attendance=-1 несёт paid_full=1 — isVisitCompleted его пропускает как
-    // состоявшийся; отсев неявки живёт в classifyRecordEvent (вебхук), не здесь.
-    expect(totals.completed).toBe(3);
+    expect(totals.completed).toBe(2);
   });
 });
 
@@ -137,4 +135,13 @@ describe('matchVisits — расписание касаний', () => {
     expect(rows[0].visitAt).toBeNull();
     expect(rows[0].touches.every(t => t.scheduledAt === null)).toBe(true);
   });
+});
+
+test('local visit ID and latest datetime are used for matching and scheduling', () => {
+  const local = rec({ id: -20, date: '2026-07-26 14:00:00', datetime: '2026-08-01T21:30:00Z',
+    staff_id: 7, staff: undefined });
+  const result = matchVisits({ records: [local], nowMs: NOW, touches: TOUCHES,
+    conditions: { logic: 'and', items: [{ type: 'staff', ids: [7] }] } });
+  expect(result.rows[0]).toMatchObject({ recordId: -20, visitAt: '2026-08-01T21:30:00.000Z',
+    touches: [{ scheduledAt: '2026-08-03T07:30:00.000Z' }, { scheduledAt: '2026-08-16T09:00:00.000Z' }] });
 });

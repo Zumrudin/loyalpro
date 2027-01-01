@@ -3,15 +3,10 @@ const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const config = require('../config');
 const { db } = require('../db');
-const { getLoyaltySettings, processRecordEvent, processFinancesOperation } = require('../services/loyalty');
-const { handleRecordEvent } = require('../services/notifications');
-const care = require('../services/care/enroll');
-const reminders = require('../services/reminders/enroll');
+const { processFinancesOperation } = require('../services/loyalty');
 const work = require('../services/webhook-work');
 const { refreshClient } = require('../services/webhook-recovery');
 const economics = require('../services/economics');
-const followupQueue = require('../services/agent/followup-queue');
-const { normalizePhoneKey } = require('../services/agent-gate');
 const { createLogger } = require('../logger');
 const logger = createLogger('Webhook');
 const { safeErrorCode } = require('../utils/safe-error');
@@ -69,20 +64,6 @@ router.use('/webhook.v2/:companyId', webhookIpLimiter, webhookCompanyLimiter);
 function plan(salon, payload, observedAt) {
   const resource = payload.resource || payload.resource_type;
   const data = payload.data;
-  if (resource === 'record') {
-    const steps = [
-      ['record', async () => processRecordEvent(payload, salon, await getLoyaltySettings(salon.id))],
-      ['notifications', () => handleRecordEvent(salon, payload)],
-      ['care', () => care.handleRecordEvent(salon, payload)],
-      ['reminders', () => reminders.handleRecordEvent(salon, payload)],
-      ['attribution', () => reminders.handleAttribution(salon, payload)],
-    ];
-    if (payload.status === 'create' && data && data.deleted !== true && Number(data.attendance) !== -1) {
-      const phone = normalizePhoneKey(data.client?.phone);
-      if (phone) steps.push(['followup', () => followupQueue.closeByPhone(salon.id, phone, 'booked_in_crm', { strict: true })]);
-    }
-    return steps;
-  }
   if (resource === 'client' && data?.id && payload.status !== 'delete') {
     return [['client', job => refreshClient(salon, job, data.id)]];
   }
@@ -117,9 +98,6 @@ async function processLive(job, steps) {
     try {
       const outcome = await run(job);
       if (name === 'client') return; // client and completion committed together
-      if (name === 'record' && outcome?.state === 'stale') {
-        throw Object.assign(Error(), { code: 'stale_record' });
-      }
       if (outcome?.handled === false || outcome?.reviewRequired) {
         throw Object.assign(Error(), { code: outcome.reviewRequired ? 'review_required' : name + '_unhandled' });
       }
@@ -131,11 +109,6 @@ async function processLive(job, steps) {
         return work.finish(job, 'failed', ['client'], [], code, Date.now() - job.started);
       }
       review.push(name);
-      // The record is a prerequisite. Do not send messages on an unverified visit.
-      if (name === 'record') {
-        review.push(...remaining.slice(1));
-        break;
-      }
     }
     remaining.shift();
     if (remaining.length) await work.checkpoint(job, remaining, review);
@@ -166,6 +139,12 @@ router.post('/webhook.v2/:companyId', async (req, res) => {
     const payload = req.body;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return res.status(400).json({ error: 'invalid payload' });
+    }
+    // Authenticate and rate-limit legacy deliveries, but never store a
+    // record payload or trigger any effects for an external appointment.
+    if ((payload.resource || payload.resource_type) === 'record') {
+      securityStatus.record('yclients', 'accepted');
+      return res.json({ ok: true });
     }
     const steps = plan(salon, payload, observedAt);
     const job = await work.receive(salon, payload, steps.map(([name]) => name));

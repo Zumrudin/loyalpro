@@ -1,8 +1,9 @@
 'use strict';
 
-const { randomUUID } = require('crypto');
+const { stableSessionId } = require('../agent/booking');
 const { db } = require('../../db');
 const sessions = require('../journal/sessions');
+const { loadContext } = require('../journal/payments-local');
 const { JournalError } = require('../journal/model');
 const { recordSnapshot } = require('./events');
 const { isPilotPhone } = require('./settings');
@@ -18,23 +19,37 @@ async function confirm(salonId, job) {
     if (!parent) return { ok: false };
     if (parent.yclients_record_id != null) recordId = Number(parent.yclients_record_id);
   }
-  const session = sessions.parseSession({ sessionId: randomUUID(), recordId, status: 'confirm' });
+  const sessionId = stableSessionId(salonId, 'confirm', 'reminder', job.phone, job.id, [recordId, expectedAt]);
+  const session = sessions.parseSession({ sessionId, recordId, status: 'confirm' });
+  const check = async (query, before) => {
+    const cfg = (await query(`SELECT mode, pilot_phones FROM notification_settings WHERE salon_id=$1 AND event_source='loyalpro' FOR SHARE`, [salonId])).rows[0];
+    const raw = { ...before, local_client_id: before._linkedClientId ?? before.local_client_id,
+      client: { ...before.client, id: before.client?.id ?? before._linkedExternalClientId } };
+    const [data] = await clientAndStaff(salonId, [forNotification(raw, recordId)], query);
+    const current = recordSnapshot({ data });
+    const stale = current.deleted || !current.services.length || ![0, 2].includes(current.attendance) || current.visitAt <= Date.now() ||
+      current.visitAt !== expectedAt || current.phone !== job.phone ||
+      (job.client_id != null && Number(data.local_client_id) !== Number(job.client_id));
+    const enabled = cfg?.mode === 'live' || (cfg?.mode === 'shadow' && isPilotPhone(cfg, job.phone));
+    if (!enabled || stale) throw new JournalError(409, 'Запись изменилась.', 'stale_confirmation');
+    return current.attendance;
+  };
   try {
-    await sessions.enqueue(salonId, null, session, undefined, async (query, before) => {
-      const cfg = (await query(`SELECT mode, pilot_phones FROM notification_settings WHERE salon_id=$1 AND event_source='loyalpro' FOR SHARE`, [salonId])).rows[0];
-      const [data] = await clientAndStaff(salonId, [forNotification(before, recordId)], query);
-      const current = recordSnapshot({ data });
-      const stale = current.deleted || current.attendance !== 0 || current.visitAt <= Date.now() ||
-        current.visitAt !== expectedAt || current.phone !== job.phone ||
-        (job.client_id != null && Number(data.local_client_id) !== Number(job.client_id));
-      const enabled = cfg?.mode === 'live' || (cfg?.mode === 'shadow' && isPilotPhone(cfg, job.phone));
-      if (!enabled || stale) {
-        throw new JournalError(409, 'Запись изменилась.', 'stale_confirmation');
-      }
+    const [saved] = await sessions.enqueueAgent(salonId, [session], async (query, before) => {
+      if (await check(query, before) === 2) throw new JournalError(409, 'Запись уже подтверждена.', 'already_confirmed');
     });
+    if (saved?.replayed) {
+      // A retry can recover a lost response after COMMIT. It must not
+      // acknowledge a confirmation since superseded by a staff change.
+      const { record } = await loadContext(salonId, recordId);
+      const current = await check(db.query.bind(db), record);
+      return current === 2 ? { ok: true, already: true } : { ok: false };
+    }
     return { ok: true };
   } catch (error) {
-    if (error instanceof JournalError) return { ok: false };
+    if (error instanceof JournalError) {
+      return error.code === 'already_confirmed' ? { ok: true, already: true } : { ok: false };
+    }
     throw error;
   }
 }

@@ -65,7 +65,7 @@ beforeEach(() => {
 test('local day reads mirror and cache, uncached staff/day offers no bookable time', async () => {
   const result = await service.day(3, DATE);
   expect(result.source).toBe('local');
-  expect(result.freshness).toEqual({ mirrorOkAt: '2030-04-01T08:00:00.000Z' });
+  expect(result.freshness).toBeNull();
   expect(yc.records).not.toHaveBeenCalled();
   expect(yc.list.mock.calls.some(([, p]) => p.startsWith('/staff/'))).toBe(false);
   expect(yc.list).not.toHaveBeenCalled();
@@ -117,14 +117,14 @@ test('local reference miss throws cache_cold 503', async () => {
   reference.getReference.mockResolvedValue(null);
   await expect(sources.local(salon).resources()).rejects.toMatchObject({ status: 503, code: 'cache_cold' });
 });
-test('prepare (write path) checks availability against live YClients even with a warm cache', async () => {
+test('prepare (write path) uses local availability only', async () => {
   const draft = { action: 'create', date: DATE, time: '11:00', staffId: 1, serviceIds: [7], clientName: 'Synthetic', clientPhone: '70000000000', comment: '' };
   const body = await service.prepare(salon, draft);
   expect(body).toMatchObject({ staff_id: 1, datetime: '2030-04-01T11:00:00+03:00', seance_length: 3600 });
-  expect(yc.records).toHaveBeenCalled();
-  expect(yc.list.mock.calls.some(([, p]) => p.startsWith('/company/'))).toBe(true);
-  expect(reference.getReference).not.toHaveBeenCalled();
-  expect(db.any.mock.calls.some(([sql]) => sql.includes('FROM records'))).toBe(false);
+  expect(yc.records).not.toHaveBeenCalled();
+  expect(yc.list).not.toHaveBeenCalled();
+  expect(reference.getReference).toHaveBeenCalled();
+  expect(db.any.mock.calls.some(([sql]) => sql.includes('FROM records'))).toBe(true);
 });
 test('detail of a negative id renders the queued outbox package of this salon', async () => {
   outbox = [{ id: 41, status: 'failed', error_text: 'Занято', yclients_record_id: null, updated_at: new Date().toISOString(), overlay: { kind: 'create', date: DATE, time: '11:00', duration: 30, staffId: 2, services: [], client: { name: 'Новый' }, comment: 'К' } }];
@@ -193,12 +193,12 @@ test('detail: «не уведомлять» — from the create step of a queued
   expect((await service.detail(3, 8)).notifyClient).toBe(false);
 });
 
-test('failed schedule removal survives cache refresh and reaches day/week with status', async () => {
+test('local schedule removal applies to day and week', async () => {
   outbox = [{ id: 41, status: 'failed', schedule_key: '1:2030-04-01', error_text: 'Conflict', overlay: { kind: 'schedule', staffId: 1, date: DATE, slots: [] } }];
   const d = await service.day(3, DATE);
-  expect(d.staff.find(s => s.id === 1)).toMatchObject({ working: false, scheduleSync: { status: 'failed', outboxId: 41 } });
+  expect(d.staff.find(s => s.id === 1)).toMatchObject({ working: false });
   const w = await service.week(3, DATE, 1);
-  expect(w.days.find(d => d.date === DATE)).toMatchObject({ working: false, scheduleSync: { status: 'failed' } });
+  expect(w.days.find(d => d.date === DATE)).toMatchObject({ working: false });
 });
 
 test('local grid and detail show renamed client while preserving the record snapshot', async () => {

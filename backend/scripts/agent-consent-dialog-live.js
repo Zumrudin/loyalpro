@@ -6,7 +6,7 @@
 // --execute is required. --deliver additionally requires OWNER_TEST_PHONE_FILE,
 // QA_MESSENGER and an existing incoming dialog for that owner in the chosen salon.
 // --hide-phone reproduces a messenger with no phone/CRM identity.
-// CRM mutations are always blocked; this checks the path up to contact collection
+// Journal mutations are always blocked; this checks the path up to contact collection
 // or the final write boundary, never creates a real appointment.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -96,14 +96,16 @@ async function main() {
     const blocked = async () => { writeBoundary = true; return { error: 'QA_WRITE_BOUNDARY', invalid_args: true }; };
     // Real create_booking validates identity/consent/slots. Its only actual
     // booking service is replaced at the last boundary in this child process.
-    app('services/agent/booking').createBookingRecord = blocked;
+    const booking = app('services/agent/booking');
+    booking.createBookingRecord = blocked;
+    booking.createBookingRecords = blocked;
     const readTools = new Set(['list_services', 'list_staff', 'get_service_masters', 'get_available_slots',
       'get_available_dates', 'get_sequential_slots', 'get_parallel_slots', 'search_knowledge_base']);
     const handlers = Object.fromEntries(Object.entries(base.handlers).map(([name, handler]) => [name, async (sid, input, ctx) => {
       if (sid !== salonId || (input.client_phone && String(input.client_phone).replace(/\D/g, '').replace(/^8(?=\d{10}$)/, '7') !== phone)) throw Error('OWNER_SCOPE');
       let result;
       if (name === 'book_chain') result = await app('services/agent/tools/book-chain').run(sid, input, ctx,
-        { modifyServices: blocked, rescheduleBooking: blocked });
+        { saveCreates: blocked, saveMoves: blocked, modifyServices: blocked, rescheduleBooking: blocked });
       else if (name === 'create_booking' || readTools.has(name)) result = await handler(sid, input, ctx);
       else result = { error: 'QA_OPERATION_NOT_ALLOWED', invalid_args: true };
       for (const variant of result?.variants || []) for (const start of variant.starts || []) {

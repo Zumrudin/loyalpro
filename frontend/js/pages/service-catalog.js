@@ -1,5 +1,5 @@
 'use strict';
-const svcState={data:{categories:[],services:[],staffMembers:[]},category:null,expandedCategories:new Set(),query:'',staffFilter:'',request:0,busy:false,priceBusy:false,pricePhotoRequest:0,priceCategoryId:null,editing:null,reconcile:null,formDirty:false};
+const svcState={data:{categories:[],services:[],staffMembers:[]},category:null,expandedCategories:new Set(),query:'',staffFilter:'',request:0,busy:false,priceBusy:false,pricePhotoRequest:0,priceCategoryId:null,editing:null,formDirty:false};
 const svcEl=id=>document.getElementById(id);
 const svcEscape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function svcApi(path='',body,method) {return api(body===undefined?(method||'GET'):(method||'POST'),'/api/service-catalog'+path,body);}
@@ -20,6 +20,11 @@ async function loadServiceCatalog() {
 }
 function svcRender() {
  svcEnsureToolbar();
+ const directories=svcEl('svcDirectories');
+ if(directories){
+  directories.hidden=typeof ME==='undefined'||ME?.role!=='owner';
+  directories.onclick=svcDirectories;
+ }
  const nodes=svcState.data.categories;
  const branch=(parent,depth=0)=>nodes.filter(c=>Number(c.parent_id||0)===Number(parent||0)).map(c=>{
   const id=Number(c.id),hasChildren=nodes.some(child=>Number(child.parent_id)===id),expanded=svcState.expandedCategories.has(id);
@@ -31,12 +36,9 @@ function svcRender() {
  svcEl('svcTree').querySelectorAll('[data-edit-category]').forEach(b=>b.onclick=()=>svcEditCategory(Number(b.dataset.editCategory)));
  const included=svcState.category?svcDescendants(svcState.category):null;
  const services=svcState.data.services.filter(s=>{const assignments=Array.isArray(s.assignments)?s.assignments:[];const staffIds=Array.isArray(s.assignments)?assignments.map(svcStaffId):[];return (!included||[s.category_id,...(s.secondary_category_ids||[])].some(id=>included.has(Number(id))))&&s.title.toLowerCase().includes(svcState.query.toLowerCase())&&(!svcState.staffFilter||staffIds.includes(Number(svcState.staffFilter)));});
- const reconcile=svcReconcileMarkup();
- svcEl('svcList').innerHTML=reconcile+(services.length?services.map(s=>{const count=Array.isArray(s.assignments)?s.assignments.length:(Array.isArray(s.staff)?s.staff.length:0);return `<article class="svc-item${s.active?'':' svc-archived'}"><div><h3>${svcEscape(s.title)}</h3><small>${svcEscape(svcCategoryPath(s.category_id))}</small><p>${Number(s.duration)} мин · ${s.price_min==null?'Цена не задана':svcEscape(Number(s.price_min).toLocaleString('ru-RU'))+' ₽'}${Number(s.price_max)>Number(s.price_min)?' — '+svcEscape(Number(s.price_max).toLocaleString('ru-RU'))+' ₽':''}</p><small>${s.active?(s.linked?'Связана с YClients':'Внутренняя услуга · запись через YClients недоступна'):'В архиве'} · ${count} ${svcPlural(count,'специалист','специалиста','специалистов')}${count?'':' · Без назначений — запись недоступна'}</small></div><div class="svc-item-actions"><button type="button" class="btn btn-sec" data-edit-service="${Number(s.id)}">Изменить</button>${s.economics_yc_id?`<button type="button" class="btn btn-sec" data-economics="${Number(s.id)}">Экономика ↗</button>`:''}</div></article>`;}).join(''):'<div class="empty">Услуг нет. Создайте услугу или импортируйте каталог из YClients.</div>');
+ svcEl('svcList').innerHTML=(services.length?services.map(s=>{const count=Array.isArray(s.assignments)?s.assignments.length:(Array.isArray(s.staff)?s.staff.length:0);return `<article class="svc-item${s.active?'':' svc-archived'}"><div><h3>${svcEscape(s.title)}</h3><small>${svcEscape(svcCategoryPath(s.category_id))}</small><p>${Number(s.duration)} мин · ${s.price_min==null?'Цена не задана':svcEscape(Number(s.price_min).toLocaleString('ru-RU'))+' ₽'}${Number(s.price_max)>Number(s.price_min)?' — '+svcEscape(Number(s.price_max).toLocaleString('ru-RU'))+' ₽':''}</p><small>${s.active?'Услуга LoyalPro':'В архиве'} · ${count} ${svcPlural(count,'специалист','специалиста','специалистов')}${count?'':' · Без назначений — запись недоступна'}</small></div><div class="svc-item-actions"><button type="button" class="btn btn-sec" data-edit-service="${Number(s.id)}">Изменить</button>${s.economics_yc_id?`<button type="button" class="btn btn-sec" data-economics="${Number(s.id)}">Экономика ↗</button>`:''}</div></article>`;}).join(''):'<div class="empty">Услуг нет. Создайте первую услугу.</div>');
  svcEl('svcList').querySelectorAll('[data-edit-service]').forEach(b=>b.onclick=()=>svcEditService(Number(b.dataset.editService)));
  svcEl('svcList').querySelectorAll('[data-economics]').forEach(b=>b.onclick=()=>svcEconomics(Number(b.dataset.economics)));
- const preview=svcEl('svcReconcilePreview');if(preview)preview.onclick=svcReconcilePreview;
- const apply=svcEl('svcReconcileApply');if(apply)apply.onclick=svcReconcileApply;
  const filter=svcEl('svcStaffFilter');if(filter)filter.onchange=()=>{svcState.staffFilter=filter.value;svcRender();};
 }
 function svcSelectCategory(id) {
@@ -46,33 +48,70 @@ function svcSelectCategory(id) {
  }else svcState.expandedCategories.add(id);
  svcRender();
 }
-function svcEnsureToolbar(){if(typeof document==='undefined'||typeof document.querySelector!=='function')return;const toolbar=document.querySelector('#page-service-catalog .svc-toolbar');if(!toolbar)return;if(!svcEl('svcStaffFilter')){const select=document.createElement('select');select.id='svcStaffFilter';select.className='svc-staff-filter';select.setAttribute('aria-label','Фильтр по специалисту');select.innerHTML='<option value="">Все специалисты</option>'+(svcState.data.staffMembers||[]).map(x=>`<option value="${Number(x.id)}">${svcEscape(x.name||`Специалист #${Number(x.id)}`)}</option>`).join('');toolbar.appendChild(select);}const filter=svcEl('svcStaffFilter');filter.innerHTML='<option value="">Все специалисты</option>'+(svcState.data.staffMembers||[]).map(x=>`<option value="${Number(x.id)}">${svcEscape(x.name||'Специалист')}</option>`).join('');filter.value=svcState.staffFilter;if(!svcEl('svcReconcileButton')){const button=document.createElement('button');button.id='svcReconcileButton';button.type='button';button.className='btn btn-sec';button.textContent='Сверка с YClients';button.onclick=()=>{if(!svcState.reconcile){svcReconcilePreview();return;}const panel=svcEl('svcReconcilePanel');if(panel)panel.hidden=!panel.hidden;};toolbar.appendChild(button);}}
-function svcReconcileValue(v){
- if(!v)return '—';
- const price=(min,max)=>min==null?'Цена не задана':Number(min).toLocaleString('ru-RU')+' ₽'+(max!=null&&Number(max)>Number(min)?' — '+Number(max).toLocaleString('ru-RU')+' ₽':'');
- const lines=[price(v.priceMin,v.priceMax)+' · '+(v.duration>0?v.duration+' мин':'Длительность не задана')];
- const legacy=v.assignmentsInitialized===false&&Array.isArray(v.staff);
- const assignments=legacy?v.staff.map(a=>{const member=(svcState.data.staffMembers||[]).find(m=>Number(m.yclients_staff_id)===Number(a?.id||a));return {staffMemberId:member?.id,priceMin:a?.price?.min??null,priceMax:a?.price?.max??null,duration:a?.seance_length>0?a.seance_length/60:null};}):(v.assignments||[]);
- for(const a of assignments){
-  const member=(svcState.data.staffMembers||[]).find(m=>Number(m.id)===Number(a.staffMemberId));
-  const individualPrice=a.priceMin==null?'базовая цена':price(a.priceMin,a.priceMax);
-  lines.push((member?.name||'Несопоставленный специалист')+(member?.is_active===false?' (неактивен)':'')+': '+individualPrice+' · '+(a.duration==null?'базовая длительность':a.duration+' мин'));
- }
- lines.push('Назначений: '+assignments.length);
- return lines.join('\n');
+function svcEnsureToolbar(){if(typeof document==='undefined'||typeof document.querySelector!=='function')return;const toolbar=document.querySelector('#page-service-catalog .svc-toolbar');if(!toolbar)return;if(!svcEl('svcStaffFilter')){const select=document.createElement('select');select.id='svcStaffFilter';select.className='svc-staff-filter';select.setAttribute('aria-label','Фильтр по специалисту');select.innerHTML='<option value="">Все специалисты</option>'+(svcState.data.staffMembers||[]).map(x=>`<option value="${Number(x.id)}">${svcEscape(x.name||`Специалист #${Number(x.id)}`)}</option>`).join('');toolbar.appendChild(select);}const filter=svcEl('svcStaffFilter');filter.innerHTML='<option value="">Все специалисты</option>'+(svcState.data.staffMembers||[]).map(x=>`<option value="${Number(x.id)}">${svcEscape(x.name||'Специалист')}</option>`).join('');filter.value=svcState.staffFilter;}
+async function svcDirectories() {
+ const request=svcState.request;
+ try {
+  const data=await api('GET','/api/journal-directories');
+  if(request!==svcState.request||ME?.role!=='owner')return;
+  const kinds={staff:'Сотрудники',resources:'Оборудование',services:'Оборудование для услуги',accounts:'Кассы'};
+  const select=(label,id,items)=>`<label>${label}<select id="${id}">${items.map(([value,text])=>`<option value="${svcEscape(value)}">${svcEscape(text)}</option>`).join('')}</select></label>`;
+  const field=(label,value='',id='sdTitle')=>`<label>${label}<input id="${id}" maxlength="150" required value="${svcEscape(value)}"></label>`;
+  const value=id=>svcEl(id).value;
+  const services=svcState.data.services.filter(s=>s.active&&(s.linked||s.yclients_id==null));
+  let kind, rows, current;
+  function edit() {
+   const id=Number(value('sdRow'));
+   current=rows.find(row=>Number(row.id)===id);
+   let html='';
+   if(kind==='staff') {
+    html=field('ФИО сотрудника',current?.name)+field('Специализация',current?.specialization,'sdPosition').replace('required','')+
+     `<label><input id="sdActive" type="checkbox" ${current?.fired?'':'checked'}> Работает</label>`;
+   } else if(kind==='resources') {
+    html=field('Группа оборудования',current?.title)+select('Аппарат','sdInstance', [['','Добавить аппарат'],...(current?.instances||[]).map(i=>[i.id,i.title])])+field('Название аппарата','','sdInstanceTitle');
+   } else if(kind==='accounts') {
+    html=field('Название кассы',current?.title)+select('Способ оплаты','sdType',[['cash','Наличные'],['cashless','Безналичная оплата']]);
+   } else if(current) {
+    const key=Number(current.yclients_id)||-Number(current.id);
+    const assigned=data.services.find(s=>Number(s.id)===key)?.resources?.map(Number)||[];
+    html=data.resources.length?data.resources.map(group=>`<label><input type="checkbox" name="sdGroup" value="${Number(group.id)}" ${assigned.includes(Number(group.id))?'checked':''}> ${svcEscape(group.title)}</label>`).join(''):'Сначала добавьте оборудование.';
+   } else html='Сначала создайте услугу.';
+   svcEl('sdFields').innerHTML=html;
+   if(kind==='accounts'&&current){svcEl('sdType').value=current.type_slug;svcEl('sdType').disabled=true;}
+   if(kind==='resources') {
+    const update=()=>{
+     const instance=current?.instances.find(i=>Number(i.id)===Number(value('sdInstance')));
+     svcEl('sdInstanceTitle').value=instance?.title||'';
+     svcEl('sdInstanceTitle').required=!!instance||!current;
+    };
+    svcEl('sdInstance').onchange=update;
+    update();
+   }
+   svcEl('svcSave').disabled=kind==='services'&&(!current||!data.resources.length);
+  }
+  function changeKind() {
+   kind=value('sdKind');
+   rows=kind==='services'?services:data[kind];
+   const options=rows.map(row=>[row.id,row.name||row.title]);
+   if(kind!=='services')options.unshift(['','Добавить']);
+   svcEl('sdRows').innerHTML=select('Выберите запись','sdRow',options);
+   svcEl('sdRow').onchange=edit;
+   edit();
+  }
+  svcEl('svcSave').disabled=false;
+  svcModal('Справочники журнала',select('Раздел','sdKind',Object.entries(kinds))+
+   '<div id="sdRows" class="svc-form"></div><div id="sdFields" class="svc-form"></div>',()=>{
+    const body={id:current?.id};
+    if(kind==='staff')Object.assign(body,{name:value('sdTitle'),specialization:value('sdPosition'),active:svcEl('sdActive').checked});
+    if(kind==='accounts')Object.assign(body,{title:value('sdTitle'),type_slug:value('sdType')});
+    if(kind==='resources')Object.assign(body,{title:value('sdTitle'),instanceId:Number(value('sdInstance'))||null,instanceTitle:value('sdInstanceTitle')});
+    if(kind==='services')Object.assign(body,{catalogId:current.id,resources:[...svcEl('sdFields').querySelectorAll('input:checked')].map(i=>Number(i.value))});
+    return api('POST','/api/journal-directories/'+kind,body);
+  });
+  svcEl('sdKind').onchange=changeKind;
+  changeKind();
+ } catch(e){svcEl('svcStatus').textContent=e.message;}
 }
-function svcReconcileMarkup(){
- const r=svcState.reconcile;if(!r)return '<section id="svcReconcilePanel" class="svc-reconcile" hidden></section>';
- const labels={inactive_staff_removed:'Снятие неактивного специалиста',invalid_service_values:'Некорректные значения услуги',invalid_service_parameters:'Некорректные параметры услуги',inactive_service:'Услуга в архиве',service_not_imported:'Услуга не импортирована из YClients',service_missing_from_source:'Услуга отсутствует в свежем источнике',zero_duration_service:'Нулевая длительность: услуга оставлена без изменений',unknown_staff:'Неизвестный специалист',partial_source:'Источник сверки неполный'};
- const title=id=>(svcState.data.services.find(s=>Number(s.id)===Number(id))||{}).title||'Несопоставленная услуга';
- const rows=(r.targets||[]).map(x=>`<tr><td>${svcEscape(title(x.serviceId))}</td><td>${svcEscape(svcReconcileValue(x.before))}</td><td>${svcEscape(svcReconcileValue(x.target))}</td></tr>`).join('');
- const exceptions=(r.exceptions||[]).map(x=>{const member=(svcState.data.staffMembers||[]).find(m=>Number(m.yclients_staff_id)===Number(x.yclientsStaffId));return `<li class="${x.blocking?'svc-exception-blocking':''}">${svcEscape(title(x.serviceId))}: ${svcEscape(labels[x.code]||'Проверьте данные услуги')}${member?' — '+svcEscape(member.name):''}${x.blocking?' · блокирует применение':''}</li>`;}).join('');
- const applied=r.status==='applied';
- const summary=`${applied?'Обновлено':'К обновлению'} услуг: ${Number(applied?r.updatedServices:(r.targets||[]).length)} · Без переноса: ${Number(r.skippedServices||0)} · ${applied?'Снято':'Будет снято'} неактивных назначений: ${Number(r.removedInactiveAssignments||0)}`;
- return `<section id="svcReconcilePanel" class="svc-reconcile"><div class="svc-reconcile-head"><div><h3>${applied?'Сверка применена':'Сверка с YClients'}</h3><p class="svc-note">${applied?'Показан результат применения.':'Проверьте изменения цены, длительности и специалистов. Сверка актуальна 30 минут.'}</p></div><div class="svc-reconcile-actions"><button type="button" class="btn btn-sec" id="svcReconcilePreview">Обновить сверку</button><button type="button" class="btn btn-pri" id="svcReconcileApply" ${r.canApply&&!applied?'':'disabled'}>Применить изменения</button></div></div><p class="svc-note">${svcEscape(summary)}. История визитов и зафиксированные суммы не меняются.</p><div class="svc-reconcile-scroll"><table><thead><tr><th>Услуга</th><th>Было</th><th>Станет</th></tr></thead><tbody>${rows||'<tr><td colspan="3">Нет услуг для переноса</td></tr>'}</tbody></table></div>${exceptions?`<details class="svc-exceptions"><summary>Исключения и снятые назначения (${r.exceptions.length})</summary><ul>${exceptions}</ul></details>`:''}</section>`;
-}
-async function svcReconcilePreview(){if(svcState.busy)return;svcState.busy=true;try{svcState.reconcile=await svcApi('/reconcile/preview',{});svcRender();}catch(e){svcEl('svcStatus').textContent=e.message;}finally{svcState.busy=false;}}
-async function svcReconcileApply(){if(svcState.busy||!svcState.reconcile?.runId||!svcState.reconcile.canApply)return;if(typeof window!=='undefined'&&typeof window.confirm==='function'&&!window.confirm('Применить показанные изменения? Будут обновлены текущие настройки услуг, а неактивные назначения сняты. История визитов не изменится.'))return;svcState.busy=true;try{const result=await svcApi(`/reconcile/${encodeURIComponent(svcState.reconcile.runId)}/apply`,{});svcState.reconcile={...svcState.reconcile,...result,canApply:false};await loadServiceCatalog();}catch(e){svcEl('svcStatus').textContent=e.message;}finally{svcState.busy=false;}}
 function svcPlural(n,one,few,many){const x=Math.abs(Number(n))%100,y=x%10;return x>10&&x<20?many:y>1&&y<5?few:y===1?one:many;}
 function svcStaffId(a){return Number(a?.staffMemberId??a?.staff_member_id??a?.staffId??a?.staff_id??0);}
 function svcAssignmentRows(s){
@@ -101,7 +140,7 @@ function svcOptions(selected,excluded=new Set()) {
  return '<option value="">Без категории</option>'+svcState.data.categories.filter(c=>!excluded.has(Number(c.id))).map(c=>`<option value="${Number(c.id)}" ${Number(selected)===Number(c.id)?'selected':''}>${svcEscape(svcCategoryPath(c.id))}</option>`).join('');
 }
 function svcModal(title,html,save) {
- svcState.formDirty=false;svcEl('svcModalTitle').textContent=title;svcEl('svcModalBody').innerHTML=html;svcEl('svcError').textContent='';svcEl('svcForm').oninput=()=>{svcState.formDirty=true;};svcEl('svcForm').onchange=()=>{svcState.formDirty=true;};svcEl('svcModal').showModal();
+ svcEl('svcSave').disabled=false;svcState.formDirty=false;svcEl('svcModalTitle').textContent=title;svcEl('svcModalBody').innerHTML=html;svcEl('svcError').textContent='';svcEl('svcForm').oninput=()=>{svcState.formDirty=true;};svcEl('svcForm').onchange=()=>{svcState.formDirty=true;};svcEl('svcModal').showModal();
  svcEl('svcForm').onsubmit=async e=>{e.preventDefault();if(svcState.busy)return;svcState.busy=true;svcEl('svcSave').disabled=true;svcEl('svcError').textContent='';
  try{await save();svcState.formDirty=false;svcEl('svcModal').close();await loadServiceCatalog();}catch(e){svcEl('svcError').textContent=e.message;}finally{svcState.busy=false;svcEl('svcSave').disabled=false;}};
 }
@@ -140,12 +179,8 @@ function svcEditCategory(id) {
 function svcEditService(id) {
  const s=svcState.data.services.find(s=>Number(s.id)===id);
  const assignmentHtml=svcAssignmentHtml(s||{});
- svcModal(id?'Изменить услугу':'Новая услуга',`<label>Название<input id="svcTitle" required maxlength="200" value="${svcEscape(s?.title||'')}"></label><label>Категория<select id="svcParent">${svcOptions(s?.category_id??svcState.category)}</select></label><div class="svc-form-row"><label>Базовая длительность, мин<input id="svcDuration" type="number" min="1" max="1440" required value="${s?(Number(s.duration)>0?Number(s.duration):''):30}"></label><label>Базовая цена от, ₽<input id="svcMin" type="number" min="0" step="0.01" value="${s?.price_min==null?'':Number(s.price_min)}"></label><label>Базовая цена до, ₽<input id="svcMax" type="number" min="0" step="0.01" value="${s?.price_max==null?'':Number(s.price_max)}"></label></div><p class="svc-note">После изменения цены проверьте картинки прайса в настройках соответствующей категории.</p><label>Связь с экономикой<select id="svcEconomics"><option value="">Не связана</option>${svcState.data.services.filter(x=>x.linked).map(x=>`<option value="${Number(x.yclients_id)}" ${Number(s?.economics_yc_id)===Number(x.yclients_id)?'selected':''}>${svcEscape(x.title)}</option>`).join('')}</select></label><label class="svc-check"><input id="svcActive" type="checkbox" ${s?.active===false?'':'checked'}> Услуга активна</label><p class="svc-note">${s?.linked?'Связь с YClients сохранена. Изменения каталога сохраняются только в LoyalPro.':'Услугу можно вести внутри LoyalPro. Для записи через YClients нужна импортированная услуга.'}</p>${assignmentHtml}`,()=>{const assignments=svcCollectAssignments();for(const a of assignments){if(a.priceMax!==null&&a.priceMax<a.priceMin)throw new Error('Цена «до» не может быть меньше цены «от».');if(a.duration!==null&&(!Number.isInteger(a.duration)||a.duration<1||a.duration>1440))throw new Error('Длительность специалиста — от 1 до 1440 минут.');const member=(svcState.data.staffMembers||[]).find(x=>Number(x.id)===a.staffMemberId);if(member?.is_active===false)throw new Error('Удалите неактивного специалиста из назначений.');}return svcApi('/services'+(id?'/'+id:''),{title:svcEl('svcTitle').value,categoryId:svcEl('svcParent').value||null,duration:Number(svcEl('svcDuration').value),priceMin:svcEl('svcMin').value,priceMax:svcEl('svcMax').value,active:svcEl('svcActive').checked,economicsId:svcEl('svcEconomics').value||null,assignments,version:id?s.version:undefined,replaceUnresolvedAssignments:!!svcEl('svcReplaceUnresolved')?.checked},id?'PUT':'POST')});
+ svcModal(id?'Изменить услугу':'Новая услуга',`<label>Название<input id="svcTitle" required maxlength="200" value="${svcEscape(s?.title||'')}"></label><label>Категория<select id="svcParent">${svcOptions(s?.category_id??svcState.category)}</select></label><div class="svc-form-row"><label>Базовая длительность, мин<input id="svcDuration" type="number" min="1" max="1440" required value="${s?(Number(s.duration)>0?Number(s.duration):''):30}"></label><label>Базовая цена от, ₽<input id="svcMin" type="number" min="0" step="0.01" value="${s?.price_min==null?'':Number(s.price_min)}"></label><label>Базовая цена до, ₽<input id="svcMax" type="number" min="0" step="0.01" value="${s?.price_max==null?'':Number(s.price_max)}"></label></div><p class="svc-note">После изменения цены проверьте картинки прайса в настройках соответствующей категории.</p><label>Связь с экономикой<select id="svcEconomics"><option value="">Не связана</option>${svcState.data.services.filter(x=>x.linked).map(x=>`<option value="${Number(x.yclients_id)}" ${Number(s?.economics_yc_id)===Number(x.yclients_id)?'selected':''}>${svcEscape(x.title)}</option>`).join('')}</select></label><label class="svc-check"><input id="svcActive" type="checkbox" ${s?.active===false?'':'checked'}> Услуга активна</label><p class="svc-note">Для записи назначьте услугу специалисту.</p>${assignmentHtml}`,()=>{const assignments=svcCollectAssignments();for(const a of assignments){if(a.priceMax!==null&&a.priceMax<a.priceMin)throw new Error('Цена «до» не может быть меньше цены «от».');if(a.duration!==null&&(!Number.isInteger(a.duration)||a.duration<1||a.duration>1440))throw new Error('Длительность специалиста — от 1 до 1440 минут.');const member=(svcState.data.staffMembers||[]).find(x=>Number(x.id)===a.staffMemberId);if(member?.is_active===false)throw new Error('Удалите неактивного специалиста из назначений.');}return svcApi('/services'+(id?'/'+id:''),{title:svcEl('svcTitle').value,categoryId:svcEl('svcParent').value||null,duration:Number(svcEl('svcDuration').value),priceMin:svcEl('svcMin').value,priceMax:svcEl('svcMax').value,active:svcEl('svcActive').checked,economicsId:svcEl('svcEconomics').value||null,assignments,version:id?s.version:undefined,replaceUnresolvedAssignments:!!svcEl('svcReplaceUnresolved')?.checked},id?'PUT':'POST')});
  svcBindAssignments(s||{});
-}
-async function svcImport() {
- if(svcState.busy)return;svcState.busy=true;svcEl('svcImport').disabled=true;svcEl('svcStatus').textContent='Импортируем каталог…';
- try{const r=await svcApi('/import',{});await loadServiceCatalog();svcEl('svcStatus').textContent=`Добавлено: ${r.addedCategories} категорий и ${r.addedServices} услуг. Существующие изменения сохранены.`;}catch(e){svcEl('svcStatus').textContent=e.message;}finally{svcState.busy=false;svcEl('svcImport').disabled=false;}
 }
 async function svcEconomics(id) {
  const service=svcState.data.services.find(s=>Number(s.id)===id);if(!service?.economics_yc_id)return;

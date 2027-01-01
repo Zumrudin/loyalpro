@@ -12,7 +12,7 @@ jest.mock('./services/yclients', () => ({
   ycGet: jest.fn(), ycGetServiceCatalog: jest.fn(), ycGetServiceMeta: jest.fn(),
   ycGetClientCards: jest.fn(), ycGetClientAbonements: jest.fn(),
 }));
-jest.mock('./services/yclients-booking', () => ({ ycGetBookTimes: jest.fn(), ycGetStaffSchedule: jest.fn(), ycGetStaffSeances: jest.fn() }));
+jest.mock('./services/journal/sources', () => ({ local: jest.fn() }));
 jest.mock('./services/agent-settings', () => ({ loadServiceFilter: jest.fn(), loadServiceFilterSafe: jest.fn(), loadCategoryTreeSafe: jest.fn() }));
 jest.mock('./services/agent/booking', () => ({ createBookingRecord: jest.fn() }));
 jest.mock('./services/yclients-records', () => ({
@@ -23,7 +23,8 @@ jest.mock('./services/agent/booking-modify', () => ({
   cancelBookingRecord: jest.fn(), rescheduleBookingRecord: jest.fn(),
 }));
 jest.mock('./services/agent/identity', () => ({
-  resolveClient: jest.fn(), resolveYclientsClientId: jest.fn(),
+  resolveClient: jest.fn(), resolveYclientsClientId: jest.fn(), resolveLocalClient: jest.fn(),
+  clientRecords: jest.fn(), phoneKey: jest.requireActual('./services/agent/identity').phoneKey,
 }));
 
 const { db } = require('./db');
@@ -50,7 +51,12 @@ const meta = ({ prices = {}, durations = {} } = {}) => ({
     Object.entries(prices).map(([k, perStaff]) =>
       [String(k), new Map(Object.entries(perStaff).map(([sid, p]) => [String(sid), p]))])),
 });
-const { ycGetBookTimes, ycGetStaffSchedule, ycGetStaffSeances } = require('./services/yclients-booking');
+const journalSources = require('./services/journal/sources');
+const journalSource = {
+  staff: jest.fn(async () => [{ id: 55 }]),
+  schedule: jest.fn(), schedules: jest.fn(), records: jest.fn(), services: jest.fn(),
+};
+journalSources.local.mockReturnValue(journalSource);
 const settings = require('./services/agent-settings');
 const booking = require('./services/agent/booking');
 
@@ -61,7 +67,6 @@ const getSlots = require('./services/agent/tools/get-available-slots');
 const getDates = require('./services/agent/tools/get-available-dates');
 const getClient = require('./services/agent/tools/get-client');
 const createBooking = require('./services/agent/tools/create-booking');
-const { ycGetClientRecords, ycFindServiceIdByTitle } = require('./services/yclients-records');
 const bookingModify = require('./services/agent/booking-modify');
 const identity = require('./services/agent/identity');
 const listClientBookings = require('./services/agent/tools/list-client-bookings');
@@ -234,222 +239,154 @@ describe('list_staff', () => {
 });
 
 describe('get_available_slots', () => {
-  // Фиксируем «сейчас» на 2026-07-19 12:00 МСК → даты 2026-07-20+ в будущем,
-  // фильтр прошедшего времени неактивен (детерминизм независимо от часов машины).
   const NOW = { nowMs: Date.parse('2026-07-19T12:00:00+03:00') };
-  const grid1000to1100 = () => {
-    const grid = [];
-    for (let m = 600; m < 660; m += 5) grid.push({ time: toHHMM(m), is_free: true });
-    return grid;
-  };
-  const toHHMM = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const input = { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-20' };
+  const hours = (from, to) => ({ from, to });
+  function day(date, ...slots) {
+    journalSource.schedule.mockResolvedValue([{ date, is_working: true, slots }]);
+  }
 
-  test('онлайн-запись: слоты под услугу через book_times', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetBookTimes.mockResolvedValue([{ time: '10:00', seance_length: 3600, datetime: '2026-07-20T10:00:00+03:00' }]);
-    const out = await getSlots.run(1, { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-20' }, NOW);
-    expect(ycGetBookTimes).toHaveBeenCalledWith({ id: 1, yclients_company_id: 100 }, 55, '2026-07-20', [7]);
-    expect(out.source).toBe('booking');
-    expect(out.slots[0].time).toBe('10:00');
-    // Плотная запись (2026-08-06): онлайн-запись отдаёт только свободные старты,
-    // занятость для offer_slots взять неоткуда — сетку смены тянем ОТДЕЛЬНЫМ
-    // запросом. Ровно один: ассерт стережёт цену ветки, чтобы вызов не размножился.
-    expect(ycGetStaffSeances).toHaveBeenCalledTimes(1);
+  beforeEach(() => {
+    db.one.mockResolvedValue({ id: 1 });
+    localCatalog([localService(7, 'Услуга', [{ id: 55 }])], [member(55, 'Специалист')]);
+    journalSource.records.mockResolvedValue([]);
+    journalSource.services.mockResolvedValue([{ id: 7 }]);
+    journalSource.schedules.mockResolvedValue(() => []);
+    day(input.date, hours('10:00', '11:00'));
   });
-  test('book_times пусто → fallback на seances (интервалы + старты шагом 30 мин)', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetBookTimes.mockResolvedValue([]);
-    ycGetStaffSeances.mockResolvedValue(grid1000to1100());   // 10:00–11:00 свободно
-    const out = await getSlots.run(1, { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-20' }, NOW);
+
+  test('окна в общей смене и достаточная длительность', async () => {
+    const out = await getSlots.run(1, input, NOW);
+    expect(journalSources.local).toHaveBeenCalledWith({ id: 1 });
+    expect(journalSource.schedule).toHaveBeenCalledTimes(1);
+    expect(journalSource.schedule).toHaveBeenCalledWith(55, input.date);
     expect(out.source).toBe('schedule');
-    // free_ranges модели больше НЕ отдаём (слабая модель округляла их границы как
-    // время записи → инцидент 2026-07-28). Единственный источник времени — slots.
     expect(out.free_ranges).toBeUndefined();
-    // длительность услуги неизвестна → DEFAULT_DURATION_MIN=60: в окно 10:00–11:00
-    // целиком влезает только старт 10:00 (10:30+60 мин вылезло бы за конец окна)
-    expect(out.slots.map(s => s.time)).toEqual(['10:00']);
-    expect(out.slots[0].datetime).toBe('2026-07-20T10:00:00+03:00');
-    expect(out.slots[0].seance_length).toBe(3600);
+    expect(out.slots).toEqual([{ time: '10:00', datetime: '2026-07-20T10:00:00+03:00', seance_length: 3600 }]);
   });
-  test('дата = сегодня → прошлое И ближайшие 2 часа отрезаны (день в день +2ч)', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetBookTimes.mockResolvedValue([
-      { time: '10:00', datetime: '2026-07-19T10:00:00+03:00' },   // прошло (сейчас 12:00)
-      { time: '13:00', datetime: '2026-07-19T13:00:00+03:00' },   // будущее, но ближе 2 часов
-      { time: '14:00', datetime: '2026-07-19T14:00:00+03:00' },   // ровно +2ч — допустимо
-      { time: '15:30', datetime: '2026-07-19T15:30:00+03:00' },
-    ]);
-    const out = await getSlots.run(1, { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-19' }, NOW);
-    expect(out.slots.map(s => s.time)).toEqual(['14:00', '15:30']);
-  });
-  test('дата = сегодня, schedule: старты раньше now+2ч отрезаны из slots', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetBookTimes.mockResolvedValue([]);
-    // 10:00–17:00 свободно, сейчас 12:00 → предлагаем только с 14:00 (+2 часа)
-    const grid = [];
-    for (let m = 600; m < 1020; m += 5) grid.push({ time: toHHMM(m), is_free: true });
-    ycGetStaffSeances.mockResolvedValue(grid);
-    const out = await getSlots.run(1, { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-19' }, NOW);
-    expect(out.free_ranges).toBeUndefined();
-    expect(out.slots.length).toBeGreaterThan(0);
+
+  test('в день записи старты раньше now+2ч не предлагаются', async () => {
+    const date = '2026-07-19';
+    day(date, hours('10:00', '17:00'));
+    const out = await getSlots.run(1, { ...input, date }, NOW);
+    expect(out.slots[0].time).toBe('14:00');
     expect(out.slots.every(s => s.time >= '14:00')).toBe(true);
   });
-  test('заявка в 22:00+ на завтра → слоты раньше 12:00 скрыты', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetBookTimes.mockResolvedValue([
-      { time: '10:00', datetime: '2026-07-20T10:00:00+03:00' },
-      { time: '12:00', datetime: '2026-07-20T12:00:00+03:00' },
-      { time: '15:00', datetime: '2026-07-20T15:00:00+03:00' },
-    ]);
-    const EVENING = { nowMs: Date.parse('2026-07-19T22:30:00+03:00') };
-    const out = await getSlots.run(1, { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-20' }, EVENING);
+
+  test.each([
+    ['вечером по Москве на завтра', '2026-07-19T19:30:00Z'],
+    ['ночью по Москве на сегодня', '2026-07-19T23:00:00Z'],
+  ])('%s окна доступны с 12:00', async (_label, utcNow) => {
+    day(input.date, hours('10:00', '11:00'), hours('12:00', '13:00'), hours('15:00', '16:00'));
+    const out = await getSlots.run(1, input, { nowMs: Date.parse(utcNow) });
     expect(out.slots.map(s => s.time)).toEqual(['12:00', '15:00']);
   });
-  test('ночная заявка (02:00) на сегодня → слоты раньше 12:00 скрыты', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetBookTimes.mockResolvedValue([
-      { time: '09:00', datetime: '2026-07-20T09:00:00+03:00' },   // +2ч пропустило бы, ночь — нет
-      { time: '12:00', datetime: '2026-07-20T12:00:00+03:00' },
-      { time: '15:00', datetime: '2026-07-20T15:00:00+03:00' },
-    ]);
-    const NIGHT = { nowMs: Date.parse('2026-07-20T02:00:00+03:00') };
-    const out = await getSlots.run(1, { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-20' }, NIGHT);
-    expect(out.slots.map(s => s.time)).toEqual(['12:00', '15:00']);
+
+  test('дневной запрос на завтра позволяет предложить утро', async () => {
+    const out = await getSlots.run(1, input, NOW);
+    expect(out.slots.map(s => s.time)).toEqual(['10:00']);
   });
-  test('днём на завтра ограничения нет — ранние слоты на месте', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetBookTimes.mockResolvedValue([
-      { time: '10:00', datetime: '2026-07-20T10:00:00+03:00' },
-      { time: '12:00', datetime: '2026-07-20T12:00:00+03:00' },
-    ]);
-    const out = await getSlots.run(1, { service_yc_id: 7, staff_yc_id: 55, date: '2026-07-20' }, NOW);
-    expect(out.slots.map(s => s.time)).toEqual(['10:00', '12:00']);
-  });
-  // Регресс 2026-07-31 (диалог 79200255591): без service_yc_id длительность услуги
-  // неизвестна, и слоты считались «хотя бы один шаг» — сетка 30 мин. Модель
-  // предложила 11:30 перед записью в 12:00, а записывала 60-минутную услугу →
-  // YClients отказал «Выбранное время недоступно». Услуга обязательна.
-  test('без service_yc_id → ошибка валидации без вызова YClients', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    const out = await getSlots.run(1, { staff_yc_id: 55, date: '2026-07-20' }, NOW);
+
+  test('без service_yc_id ошибка с подсказкой про график', async () => {
+    const out = await getSlots.run(1, { staff_yc_id: 55, date: input.date }, NOW);
     expect(out.error).toMatch(/service_yc_id/);
-    expect(out.error).toMatch(/get_available_dates/);   // куда идти за графиком мастера
-    expect(ycGetBookTimes).not.toHaveBeenCalled();
-    expect(ycGetStaffSeances).not.toHaveBeenCalled();
+    expect(out.error).toMatch(/get_available_dates/);
+    expect(journalSources.local).not.toHaveBeenCalled();
   });
-  // staff_yc_id намеренно НЕ обязателен: если пациент врача не называл, мастера
-  // выбирает он сам — инструмент отдаёт окна всех исполнителей в staff_options.
-  test('обязательны только service_yc_id и date; мастер — опционален', () => {
+
+  test('обязательны только service_yc_id и date; мастер опционален', () => {
     expect(getSlots.schema.input_schema.required).toEqual(
       expect.arrayContaining(['service_yc_id', 'date']));
     expect(getSlots.schema.input_schema.required).not.toContain('staff_yc_id');
     expect(getSlots.schema.input_schema.properties.staff_yc_id.description).toContain('ранее предложенного');
     expect(getSlots.schema.input_schema.properties.staff_yc_id.description).toContain('ты ещё не предлагала');
   });
-  test('нет мастера/даты → ошибка валидации без вызова YClients', async () => {
-    const out = await getSlots.run(1, { service_yc_id: 7 });
+
+  test('нет даты → ошибка валидации без чтения журнала', async () => {
+    const out = await getSlots.run(1, { service_yc_id: 7 }, NOW);
     expect(out.error).toBeTruthy();
-    expect(ycGetBookTimes).not.toHaveBeenCalled();
-    expect(ycGetStaffSeances).not.toHaveBeenCalled();
+    expect(journalSources.local).not.toHaveBeenCalled();
   });
 });
 
 describe('get_available_dates', () => {
-  test('возвращает график: рабочие дни с часами (management /schedule)', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetStaffSchedule.mockResolvedValue([
-      { date: '2026-07-20', is_working: 1, slots: [{ from: '10:00', to: '22:00' }] },
-      { date: '2026-07-21', is_working: 0, slots: [] },
-      { date: '2026-07-22', is_working: 1, slots: [{ from: '09:00', to: '15:00' }] },
-    ]);
-    const out = await getDates.run(1, { staff_yc_id: 55, date_from: '2026-07-20', date_to: '2026-07-22' });
-    // запрос к YClients расширен минимум до 14 дней от date_from (2026-08-03),
-    // хотя модель попросила только 3 дня — но ВЫДАЧА (schedule) остаётся в рамках
-    // запрошенного периода, обратная совместимость не ломается.
-    expect(ycGetStaffSchedule).toHaveBeenCalledWith({ id: 1, yclients_company_id: 100 }, 55, '2026-07-20', '2026-08-03');
-    // выходной (is_working:0) отфильтрован
-    expect(out.schedule).toEqual([
-      { date: '2026-07-20', hours: [{ from: '10:00', to: '22:00' }] },
-      { date: '2026-07-22', hours: [{ from: '09:00', to: '15:00' }] },
-    ]);
-    expect(out.working_days_count).toBe(2);
-    expect(out.next_working_date).toBeUndefined();
-    expect(out.hint).toBeUndefined();
+  const on = (date, from = '10:00', to = '20:00') => ({ date, is_working: 1, slots: [{ from, to }] });
+  const staff = { staff_yc_id: 55 };
+  const date = '2026-09-22';
+  const narrow = { ...staff, date_from: date, date_to: date };
+  const schedule = (...days) => journalSource.schedules.mockResolvedValue((id, date) =>
+    id === 55 ? days.filter(day => day.date === date) : []);
+
+  beforeEach(() => {
+    db.one.mockResolvedValue({ id: 1 });
+    schedule();
   });
-  test('без date_from/date_to — период по умолчанию (передаёт две даты)', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetStaffSchedule.mockResolvedValue([]);
-    const out = await getDates.run(1, { staff_yc_id: 55 });
-    const args = ycGetStaffSchedule.mock.calls[0];
-    expect(args[1]).toBe(55);
-    expect(args[2]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(args[3]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+  test('возвращает только запрошенные рабочие дни с часами', async () => {
+    schedule(on('2026-07-20', '10:00', '22:00'), on('2026-07-22', '09:00', '15:00'));
+    const out = await getDates.run(1, { ...staff, date_from: '2026-07-20', date_to: '2026-07-22' });
+    expect(journalSource.schedules).toHaveBeenCalledWith([55], '2026-07-20', '2026-08-03');
+    expect(out).toEqual({
+      schedule: [
+        { date: '2026-07-20', hours: [{ from: '10:00', to: '22:00' }] },
+        { date: '2026-07-22', hours: [{ from: '09:00', to: '15:00' }] },
+      ],
+      working_days_count: 2,
+    });
+  });
+
+  test('без периода рассчитывает начальную и конечную дату', async () => {
+    const out = await getDates.run(1, staff);
+    expect(journalSource.schedules).toHaveBeenCalledWith([55], expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
     expect(out.schedule).toEqual([]);
-    expect(out.working_days_count).toBe(0);
-  });
-  test('нет мастера → ошибка валидации без вызова YClients', async () => {
-    const out = await getDates.run(1, {});
-    expect(out.error).toBeTruthy();
-    expect(ycGetStaffSchedule).not.toHaveBeenCalled();
   });
 
-  test('узкий однодневный запрос на выходной → тул сам проверяет запас и называет ближайший рабочий день', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    // Модель спросила ТОЛЬКО вторник (выходной у мастера), но YClients получает
-    // расширенный до floor-а запрос и среди ответа есть рабочая среда.
-    ycGetStaffSchedule.mockResolvedValue([
-      { date: '2026-09-22', is_working: 0, slots: [] },   // вторник — запрошенный день
-      { date: '2026-09-23', is_working: 1, slots: [{ from: '10:00', to: '20:00' }] },  // среда
-    ]);
-    const out = await getDates.run(1, { staff_yc_id: 55, date_from: '2026-09-22', date_to: '2026-09-22' });
-    expect(ycGetStaffSchedule).toHaveBeenCalledWith({ id: 1, yclients_company_id: 100 }, 55, '2026-09-22', '2026-10-06');
-    expect(out.schedule).toEqual([]);   // выдача осталась в рамках запрошенного дня
-    expect(out.working_days_count).toBe(0);
-    expect(out.next_working_date).toBe('2026-09-23');
+  test('нет мастера → ошибка валидации без чтения журнала', async () => {
+    expect((await getDates.run(1, {})).error).toBeTruthy();
+    expect(journalSource.schedules).not.toHaveBeenCalled();
+  });
+
+  test('однодневный запрос на выходной показывает ближайший рабочий день', async () => {
+    schedule(on('2026-09-23'));
+    const out = await getDates.run(1, narrow);
+    expect(journalSource.schedules).toHaveBeenCalledWith([55], date, '2026-10-06');
+    expect(out).toMatchObject({ schedule: [], working_days_count: 0, next_working_date: '2026-09-23' });
     expect(out.hint).toMatch(/2026-09-23/);
-    expect(out.hint).toMatch(/не предлагай.*по одной догадке/i);
   });
 
-  test('узкий запрос — рабочих дней нет и во всём запасе (floor) → честно сообщает границу проверки', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetStaffSchedule.mockResolvedValue([
-      { date: '2026-09-22', is_working: 0, slots: [] },
-      { date: '2026-09-23', is_working: 0, slots: [] },
-    ]);
-    const out = await getDates.run(1, { staff_yc_id: 55, date_from: '2026-09-22', date_to: '2026-09-22' });
+  test('весь проверенный период без смен → сообщает границу проверки', async () => {
+    const out = await getDates.run(1, narrow);
     expect(out.next_working_date).toBeNull();
-    expect(out.schedule_checked_until).toBe('2026-09-23');
-    expect(out.hint).toMatch(/рабочих дней в проверенном периоде не нашлось/);
+    expect(out.schedule_checked_until).toBe('2026-10-06');
   });
 
-  test('широкий запрос (date_to дальше floor-а) НЕ сужается', async () => {
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetStaffSchedule.mockResolvedValue([]);
-    await getDates.run(1, { staff_yc_id: 55, date_from: '2026-09-22', date_to: '2026-12-01' });
-    expect(ycGetStaffSchedule).toHaveBeenCalledWith({ id: 1, yclients_company_id: 100 }, 55, '2026-09-22', '2026-12-01');
+  test('широкий запрос сохраняет указанную границу поиска', async () => {
+    await getDates.run(1, { ...staff, date_from: date, date_to: '2026-12-01' });
+    expect(journalSource.schedules).toHaveBeenCalledWith([55], date, '2026-12-01');
   });
 });
 
 describe('get_client', () => {
   test('свой номер (совпал с номером канала) → полные данные карточки', async () => {
-    db.oneOrNone.mockResolvedValue({ id: 42, name: 'Аня', phone: '79001234567' });
+    identity.resolveLocalClient.mockResolvedValue({ id: 42, name: 'Аня', phone: '79001234567' });
     const out = await getClient.run(1, { phone: '89001234567' },
       { clientPhone: '+7 (900) 123-45-67' });
     expect(out.found).toBe(true);
     expect(out.client.id).toBe(42);
     expect(out.client.name).toBe('Аня');
     // телефон нормализован к 7XXXXXXXXXX перед поиском
-    expect(db.oneOrNone.mock.calls[0][1]).toEqual([1, '79001234567']);
+    expect(identity.resolveLocalClient).toHaveBeenCalledWith(1, '89001234567');
   });
   test('чужой номер → только факт наличия карты, БЕЗ имени и телефона (PII-гейт)', async () => {
-    db.oneOrNone.mockResolvedValue({ id: 42, name: 'Аня', phone: '79001234567' });
+    identity.resolveLocalClient.mockResolvedValue({ id: 42, name: 'Аня', phone: '79001234567' });
     const out = await getClient.run(1, { phone: '89001234567' },
       { clientPhone: '79990000000' });
     expect(out.found).toBe(true);
     expect(out.client).toBeUndefined();
   });
   test('канал без номера (ctx пуст) → имя не раскрывается', async () => {
-    db.oneOrNone.mockResolvedValue({ id: 42, name: 'Аня', phone: '79001234567' });
+    identity.resolveLocalClient.mockResolvedValue({ id: 42, name: 'Аня', phone: '79001234567' });
     const out = await getClient.run(1, { phone: '89001234567' });
     expect(out.found).toBe(true);
     expect(out.client).toBeUndefined();
@@ -457,10 +394,10 @@ describe('get_client', () => {
   test('короткий номер → found:false без запроса в БД (суффиксный LIKE не зовём)', async () => {
     const out = await getClient.run(1, { phone: '123' });
     expect(out.found).toBe(false);
-    expect(db.oneOrNone).not.toHaveBeenCalled();
+    expect(identity.resolveLocalClient).not.toHaveBeenCalled();
   });
   test('не найден → found:false', async () => {
-    db.oneOrNone.mockResolvedValue(null);
+    identity.resolveLocalClient.mockResolvedValue(null);
     const out = await getClient.run(1, { phone: '79990000000' });
     expect(out.found).toBe(false);
   });
@@ -747,18 +684,17 @@ describe('list_client_bookings', () => {
     expect(out.reason).toBe('no_phone');
   });
 
-  test('клиент без yclients_client_id → reason client_not_found', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(null);
+  test('локальной карточки клиента нет → reason client_not_found', async () => {
+    identity.resolveLocalClient.mockResolvedValue(null);
     const out = await listClientBookings.run(1, {}, { clientPhone: '79001112233' });
     expect(out.reason).toBe('client_not_found');
-    expect(ycGetClientRecords).not.toHaveBeenCalled();
+    expect(identity.clientRecords).not.toHaveBeenCalled();
   });
 
   test('возвращает только будущие и не отменённые записи', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
+    identity.resolveLocalClient.mockResolvedValue({ id: 21 });
     const nowMs = Date.parse('2026-07-22T10:00:00+03:00');
-    ycGetClientRecords.mockResolvedValue([
+    identity.clientRecords.mockResolvedValue([
       { id: 1, datetime: '2026-07-25T12:00:00+03:00', attendance: 0,
         services: [{ id: 10, title: 'Пилинг' }], staff_id: 7, staff: { id: 7, name: 'Иванова' } },
       { id: 2, datetime: '2026-07-24T12:00:00+03:00', attendance: -1,  // отменена — отфильтровать
@@ -777,10 +713,9 @@ describe('list_client_bookings', () => {
   // (артефакт правок администратора 22.08) показана как второй визит — Мила
   // пыталась её переносить. Пустая запись — не визит.
   test('запись без услуг (services=[]) отбрасывается; отсутствие поля — нет', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
+    identity.resolveLocalClient.mockResolvedValue({ id: 21 });
     const nowMs = Date.parse('2026-09-19T09:00:00+03:00');
-    ycGetClientRecords.mockResolvedValue([
+    identity.clientRecords.mockResolvedValue([
       { id: 1922530986, datetime: '2026-09-19T12:00:00+03:00', attendance: 0,
         services: [{ id: 1, title: 'Ноги' }], staff: { id: 7, name: 'Богатырева Татьяна' } },
       { id: 1922578164, datetime: '2026-09-19T12:30:00+03:00', attendance: 0,
@@ -797,21 +732,20 @@ describe('get_client_visit_history', () => {
     const out = await visitHistory.run(1, {}, {});
     expect(out.visits).toEqual([]);
     expect(out.reason).toBe('no_phone');
-    expect(ycGetClientRecords).not.toHaveBeenCalled();
+    expect(identity.clientRecords).not.toHaveBeenCalled();
   });
 
-  test('клиент без yclients_client_id → reason client_not_found', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(null);
+  test('локальной карточки клиента нет → reason client_not_found', async () => {
+    identity.resolveLocalClient.mockResolvedValue(null);
     const out = await visitHistory.run(1, {}, { clientPhone: '79001112233' });
     expect(out.reason).toBe('client_not_found');
-    expect(ycGetClientRecords).not.toHaveBeenCalled();
+    expect(identity.clientRecords).not.toHaveBeenCalled();
   });
 
   test('возвращает только прошлые и не отменённые визиты, новые сверху, с лимитом', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
+    identity.resolveLocalClient.mockResolvedValue({ id: 21 });
     const nowMs = Date.parse('2026-07-22T10:00:00+03:00');
-    ycGetClientRecords.mockResolvedValue([
+    identity.clientRecords.mockResolvedValue([
       { id: 1, datetime: '2026-07-25T12:00:00+03:00', attendance: 1,   // будущее — отфильтровать
         services: [{ id: 10, title: 'Пилинг' }], staff: { id: 7, name: 'Иванова' } },
       { id: 2, datetime: '2026-07-15T12:00:00+03:00', attendance: -1,  // не пришёл — отфильтровать
@@ -822,19 +756,17 @@ describe('get_client_visit_history', () => {
         services: [{ id: 13, title: 'Биоревитализация' }], staff: { id: 9, name: 'Сидорова' } },
     ]);
     const out = await visitHistory.run(1, {}, { clientPhone: '79001112233', nowMs });
-    // прошлые визиты за сегодня по МСК запрошены через endDate
-    expect(ycGetClientRecords.mock.calls[0][2]).toMatchObject({ endDate: '2026-07-22' });
+    expect(identity.clientRecords).toHaveBeenCalledWith(1, { id: 21 });
     expect(out.visits.map(v => v.services[0])).toEqual(['Биоревитализация', 'Лазерная эпиляция']);
     expect(out.visits[0]).toMatchObject({ staff_name: 'Сидорова', services: ['Биоревитализация'] });
   });
 
-  test('ошибка YClients → error, без throw', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycGetClientRecords.mockRejectedValue(new Error('таймаут'));
+  test('ошибка чтения журнала передаётся как ошибка, требующая проверки', async () => {
+    identity.resolveLocalClient.mockResolvedValue({ id: 21 });
+    identity.clientRecords.mockRejectedValue(new Error('таймаут'));
     const out = await visitHistory.run(1, {}, { clientPhone: '79001112233', nowMs: Date.parse('2026-07-22T10:00:00+03:00') });
     expect(out.visits).toEqual([]);
-    expect(out.error).toMatch(/таймаут/);
+    expect(out).toMatchObject({ review_required: true, error: expect.stringContaining('журнале') });
   });
 });
 
@@ -845,42 +777,22 @@ describe('cancel_booking', () => {
     expect(bookingModify.cancelBookingRecord).not.toHaveBeenCalled();
   });
 
-  test('без подтверждённого клиента → unverified, отмены нет (fail-closed)', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(null);
-    const out = await cancelBooking.run(1, { record_id: 555 }, { clientPhone: '79001112233' });
+  test('без подтверждённого каналом контакта отмены нет', async () => {
+    const out = await cancelBooking.run(1, { record_id: -555 }, {});
     expect(out.unverified).toBe(true);
-    expect(out.cancelled).toBeUndefined();
     expect(bookingModify.cancelBookingRecord).not.toHaveBeenCalled();
   });
 
-  test('услуга «Запрет на отправку» найдена в полном каталоге → отмена без предупреждения', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycFindServiceIdByTitle.mockResolvedValue(99);   // найдена в /company/{cid}/services/
-    bookingModify.cancelBookingRecord.mockResolvedValue({ ok: true, record_id: 555, no_notify_applied: true });
-    const out = await cancelBooking.run(1, { record_id: 555 }, { clientPhone: '79001112233', dialogKey: 'd' });
-    expect(out.cancelled).toBe(true);
-    expect(out.no_notify_warning).toBe(false);
-    // услуга «Запрет на отправку» (id 99) передана в исполнитель
-    expect(bookingModify.cancelBookingRecord.mock.calls[0][1].noNotifyServiceId).toBe(99);
-    expect(bookingModify.cancelBookingRecord.mock.calls[0][1].expectedYcClientId).toBe(777);
-  });
-
-  test('услуги «Запрет на отправку» нет в каталоге → no_notify_warning:true', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycFindServiceIdByTitle.mockResolvedValue(null);
-    bookingModify.cancelBookingRecord.mockResolvedValue({ ok: true, record_id: 555, no_notify_applied: false });
-    const out = await cancelBooking.run(1, { record_id: 555 }, { clientPhone: '79001112233', dialogKey: 'd' });
-    expect(out.cancelled).toBe(true);
-    expect(out.no_notify_warning).toBe(true);
-    expect(bookingModify.cancelBookingRecord.mock.calls[0][1].noNotifyServiceId).toBeNull();
+  test('отмена принимает отрицательный ID визита и не добавляет техническую услугу', async () => {
+    bookingModify.cancelBookingRecord.mockResolvedValue({ ok: true, record_id: -555 });
+    const out = await cancelBooking.run(1, { record_id: -555 }, { clientPhone: '+70000000000', dialogKey: 'fixture' });
+    expect(out).toMatchObject({ cancelled: true, record_id: -555 });
+    expect(bookingModify.cancelBookingRecord).toHaveBeenCalledWith(1, {
+      recordId: -555, clientPhone: '+70000000000', dialogKey: 'fixture', commandKey: undefined,
+    });
   });
 
   test('исполнитель вернул foreign → error проброшен, cancelled нет', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(888);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    ycFindServiceIdByTitle.mockResolvedValue(null);
     bookingModify.cancelBookingRecord.mockResolvedValue({ ok: false, foreign: true, error: 'чужая' });
     const out = await cancelBooking.run(1, { record_id: 555 }, { clientPhone: '79001112233' });
     expect(out.cancelled).toBeUndefined();
@@ -889,7 +801,7 @@ describe('cancel_booking', () => {
 });
 
 describe('reschedule_booking', () => {
-  const consent = { previousAssistantText: 'Перенести на 26 июля 2026 в 15:00?', patientLastText: 'Да',
+  const consent = { nowMs: Date.parse('2026-07-25T10:00:00+03:00'), previousAssistantText: 'Перенести на 26 июля 2026 в 15:00?', patientLastText: 'Да',
     recentDialogText: 'Перенести на 26 июля 2026 в 15:00?\nДа' };
   test('нет datetime → invalid_args', async () => {
     const out = await rescheduleBooking.run(1, { record_id: 555 }, { clientPhone: '79001112233' });
@@ -898,16 +810,15 @@ describe('reschedule_booking', () => {
   });
 
   test('без подтверждённого клиента → unverified, переноса нет (fail-closed)', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(null);
     const out = await rescheduleBooking.run(1,
-      { record_id: 555, datetime: '2026-07-26T15:00:00+03:00', patient_confirmed: true }, { ...consent, clientPhone: '79001112233' });
+      { record_id: 555, datetime: '2026-07-26T15:00:00+03:00', patient_confirmed: true }, { ...consent, nowMs: Date.parse('2026-07-25T10:00:00+03:00') });
     expect(out.unverified).toBe(true);
     expect(out.rescheduled).toBeUndefined();
     expect(bookingModify.rescheduleBookingRecord).not.toHaveBeenCalled();
   });
 
   test('делегирует в исполнитель и возвращает rescheduled', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
+    identity.resolveLocalClient.mockResolvedValue({ id: 21 });
     bookingModify.rescheduleBookingRecord.mockResolvedValue({
       ok: true, record_id: 555, datetime: '2026-07-26T15:00:00+03:00',
     });
@@ -917,12 +828,12 @@ describe('reschedule_booking', () => {
     expect(out.rescheduled).toBe(true);
     expect(out.datetime).toBe('2026-07-26T15:00:00+03:00');
     expect(bookingModify.rescheduleBookingRecord.mock.calls[0][1]).toMatchObject({
-      recordId: 555, expectedYcClientId: 777, datetime: '2026-07-26T15:00:00+03:00',
+      recordId: 555, clientPhone: '79001112233', datetime: '2026-07-26T15:00:00+03:00',
     });
   });
 
   test('исполнитель вернул ошибку → error проброшен', async () => {
-    identity.resolveYclientsClientId.mockResolvedValue(777);
+    identity.resolveLocalClient.mockResolvedValue({ id: 21 });
     bookingModify.rescheduleBookingRecord.mockResolvedValue({ ok: false, error: 'занято' });
     const out = await rescheduleBooking.run(1,
       { record_id: 555, datetime: '2026-07-26T15:00:00+03:00', patient_confirmed: true }, { ...consent, clientPhone: '79001112233' });

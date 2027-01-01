@@ -9,7 +9,7 @@
 // ============================================================
 const { db } = require('../../db');
 const chatpush = require('../chatpush');
-const { ycGet } = require('../yclients');
+const { listServices } = require('./catalog');
 const { canonPhone } = require('./cascade');
 const { isGroupChatId } = require('../agent/group-chat');
 
@@ -65,27 +65,25 @@ function resolveRouting(ruleChannels, preferLastChannel, lastChannel) {
   return routing;
 }
 
-// ── маппинг услуга → категория (кэш) ───────────────────────────
-//
-// Категорий в payload записи нет (только services[].id) — маппинг
-// serviceId → categoryId строится из booking-каталога YClients (полный список,
-// без фильтра по цене) и кэшируется в памяти.
-
-const _catMapCache = {};             // salonId → { ts, map: Map<serviceIdStr, categoryIdStr> }
-const CAT_MAP_TTL = 10 * 60 * 1000;
-
-async function getServiceCategoryMap(salon) {
-  const cached = _catMapCache[salon.id];
-  if (cached && Date.now() - cached.ts < CAT_MAP_TTL) return cached.map;
-  const cid = salon.yclients_company_id;
-  const map = new Map();
-  if (cid) {
-    const raw = await ycGet(salon, `/services/${cid}`).catch(() => null);
-    for (const s of (Array.isArray(raw) ? raw : [])) {
-      if (s && s.id != null && s.category_id != null) map.set(String(s.id), String(s.category_id));
-    }
+// Older consumers expect one category ID per service. Notification rules can
+// also match its current local category alongside the historical booking category.
+async function getServiceCategoryMap(salon, { includeCurrent = false, storage } = {}) {
+  let services;
+  try {
+    services = await listServices(salon.id, storage);
+  } catch (error) {
+    if (includeCurrent) throw error;
+    return new Map();
   }
-  if (map.size) _catMapCache[salon.id] = { ts: Date.now(), map }; // сбой каталога не кэшируем
+  const map = new Map();
+  for (const service of services) {
+    const historical = service.legacy_category_id ?? service.category_id;
+    if (historical == null) continue;
+    const categories = includeCurrent
+      ? [...new Set([historical, service.category_id].filter(id => id != null))].map(String)
+      : String(historical);
+    map.set(String(service.id), categories);
+  }
   return map;
 }
 

@@ -16,7 +16,6 @@ const leadTime = require('../lead-time');
 // коде и один вызов заменяет 2–4 вызова слотов.
 
 const STEP_MIN = 30;
-const DEFAULT_DURATION_MIN = 60;   // если YClients не отдал duration услуги
 
 const schema = {
   name: 'get_parallel_slots',
@@ -34,8 +33,8 @@ const schema = {
         items: {
           type: 'object',
           properties: {
-            service_yc_id: { type: 'integer', description: 'YClients-id услуги.' },
-            staff_yc_id:   { type: 'integer', description: 'YClients-id мастера.' },
+            service_yc_id: { type: 'integer', description: 'ID журнала услуги.' },
+            staff_yc_id:   { type: 'integer', description: 'ID журнала мастера.' },
           },
           required: ['service_yc_id', 'staff_yc_id'],
           additionalProperties: false,
@@ -47,7 +46,7 @@ const schema = {
   },
 };
 
-async function run(salonId, input, ctx = {}) {
+async function search(salonId, input, ctx = {}) {
   const date = input && input.date;
   const guests = (input && Array.isArray(input.guests)) ? input.guests : [];
   const nowMs = (ctx && ctx.nowMs) || Date.now();
@@ -55,11 +54,8 @@ async function run(salonId, input, ctx = {}) {
     return { error: 'Нужны date (YYYY-MM-DD) и минимум два гостя в guests.' };
   }
 
-  const salon = await shifts.loadSalon(db.oneOrNone, salonId, date, date);
-  if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
-
   // Скрытые услуги/пары не подбираем — так же, как в одиночных слотах.
-  const filter = await settings.loadServiceFilterSafe(salonId);
+  const filter = await settings.loadServiceFilter(salonId);
   for (const g of guests) {
     if (!svcFilter.isBookable(filter, g.service_yc_id, g.staff_yc_id)) {
       return { starts: [], filtered: true };
@@ -80,9 +76,11 @@ async function run(salonId, input, ctx = {}) {
   // Предпроверка по каждому гостю: назначенный мастер должен реально выполнять свою
   // услугу (график/кресло к этому слепы). Иначе подберём общее окно у мастера,
   // который процедуру не делает, и упрёмся уже в create_booking.
+  const catalog = (await require('./list-services').run(salonId)).services;
+  const durations = [];
   for (let i = 0; i < guests.length; i++) {
     const g = guests[i];
-    const chk = await staffGuard.checkStaffPerformsService(salonId, g.service_yc_id, g.staff_yc_id);
+    const chk = await staffGuard.checkStaffPerformsService(salonId, g.service_yc_id, g.staff_yc_id, catalog);
     if (!chk.unknown && !chk.ok) {
       const who = chk.performers.length ? ` Эту услугу выполняют: ${chk.performers.join(', ')}.` : '';
       return {
@@ -91,33 +89,22 @@ async function run(salonId, input, ctx = {}) {
           'Подбери профильного мастера из каталога услуг и вызови инструмент заново.' + who,
       };
     }
+    durations.push(chk.performer.duration_min);
   }
 
-  const policy = require('../../service-catalog-policy');
-  const managed = await policy.load(salonId);
-  const eqCtx = await eqContext.loadEquipmentContext(salon, date);
-
-  // Заявка на гостя: окна его мастера + длительность услуги + нужные аппараты.
-  const entries = [];
-  for (const g of guests) {
-    let seances;
-    try {
-      seances = await shifts.getStaffSeances(salon, g.staff_yc_id, date);
-    } catch (e) {
-      return { error: `Не удалось получить график мастера: ${e.message}` };
-    }
-    const ranges = eq.mergeRanges(
-      (Array.isArray(seances) ? seances : [])
-        .filter(s => s && s.is_free)
-        .map(s => ({ start: eq.toMin(s.time), end: eq.toMin(s.time) + 5 })));
-    entries.push({
+  const salon = await shifts.loadSalon(db.oneOrNone, salonId);
+  if (!salon) return shifts.readError();
+  const eqCtx = await eqContext.loadEquipmentContext(salon, date, guests.map(g => g.service_yc_id));
+  const entries = await Promise.all(guests.map(async (guest, index) => {
+    const { ranges } = await shifts.getStaffDay(salon, guest.staff_yc_id, date);
+    return {
       ranges,
-      durationMin: policy.pair(managed, g.service_yc_id, g.staff_yc_id)?.duration || eqContext.durationMin(eqCtx, g.service_yc_id) || DEFAULT_DURATION_MIN,
-      instances: eqContext.instancesFor(eqCtx, g.service_yc_id),
-      service_yc_id: g.service_yc_id,
-      staff_yc_id: g.staff_yc_id,
-    });
-  }
+      durationMin: durations[index],
+      resourcePools: eqContext.resourcePools(eqCtx, [guest.service_yc_id]),
+      service_yc_id: guest.service_yc_id,
+      staff_yc_id: guest.staff_yc_id,
+    };
+  }));
 
   // Один аппарат на двоих — время подбирать бессмысленно, параллель невозможна
   // в принципе. Отдаём явную причину, чтобы агент предложил ПОСЛЕДОВАТЕЛЬНО, а
@@ -137,12 +124,11 @@ async function run(salonId, input, ctx = {}) {
     };
   }
 
-  let starts = eq.dropPastStarts(
-    eq.parallelStarts(entries, { step: STEP_MIN, busy: eqCtx.busy }),
-    date, moscowNow(nowMs));
+  const now = leadTime.moscowNow(nowMs);
+  let starts = date < now.date ? [] : eq.parallelStarts(entries, { step: STEP_MIN, busy: eqCtx.busy });
   // Минимальный срок до визита (день в день +2ч, вечером на завтра — с 12:00):
   // параллельные старты подчиняются тому же правилу, что и одиночные слоты.
-  const floor = leadTime.minStartMin(moscowNow(nowMs), date);
+  const floor = leadTime.minStartMin(now, date);
   if (floor) starts = starts.filter(t => t >= floor);
 
   if (!starts.length) {
@@ -166,14 +152,12 @@ async function run(salonId, input, ctx = {}) {
   };
 }
 
-// Текущий момент по Москве (для отсечения прошедших стартов).
-function moscowNow(ms) {
-  const d = new Date(ms);
-  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(d);
-  const hm = new Intl.DateTimeFormat('en-GB',
-    { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
-  const [h, m] = hm.split(':').map(Number);
-  return { date, minutes: h * 60 + m };
+async function run(salonId, input, ctx) {
+  try {
+    return await search(salonId, input, ctx);
+  } catch (_) {
+    return shifts.readError();
+  }
 }
 
 module.exports = { schema, run };

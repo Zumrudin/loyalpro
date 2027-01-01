@@ -1,10 +1,5 @@
 'use strict';
 
-// Legacy fixtures have not migrated local service assignments.
-jest.mock('./services/service-catalog-policy', () => ({
-  ...jest.requireActual('./services/service-catalog-policy'), load: jest.fn(async () => new Map()),
-}));
-
 // Регресс на инцидент 2026-08-01: клиент просил «Голливуд» на завтра, модель
 // проверила слоты только запрошенного мастера (Юлии), получила пусто и сказала
 // «на завтра свободных окошек нет» — хотя у Татьяны было 14:00 на ту же услугу.
@@ -13,27 +8,28 @@ jest.mock('./services/service-catalog-policy', () => ({
 
 jest.mock('./db', () => ({
   db: {
-    one: jest.fn(async () => ({ id: 1, yclients_company_id: 100 })),
-    oneOrNone: jest.fn(async () => ({ id: 1, yclients_company_id: 100 })),
+    one: jest.fn(async () => ({ id: 1 })),
+    oneOrNone: jest.fn(async () => ({ id: 1 })),
   },
 }));
-jest.mock('./services/yclients-booking', () => ({
-  ycGetBookTimes: jest.fn(async () => []),
-  ycGetStaffSeances: jest.fn(async () => []),
+jest.mock('./services/agent/journal-schedule', () => ({
+  ...jest.requireActual('./services/agent/journal-schedule'),
+  ...require('./services/agent/__fixtures__/availability').mockSchedule(jest),
 }));
-jest.mock('./services/agent-settings', () => ({ loadServiceFilterSafe: jest.fn(async () => ({})) }));
+jest.mock('./services/agent-settings', () => ({ loadServiceFilter: jest.fn(async () => ({})) }));
 jest.mock('./services/agent/service-filter', () => ({ isBookable: jest.fn(() => true) }));
 jest.mock('./services/agent/equipment-context', () => ({
-  loadEquipmentContext: jest.fn(async () => ({ busy: [], resources: [] })),
-  durationMin: jest.fn(() => 60),
-  instancesFor: jest.fn(() => []),
-  busyForService: jest.fn(() => []),
+  loadEquipmentContext: jest.fn(async () => ({ busy: new Map(), resources: [] })),
+  resourcePools: jest.fn(() => []),
+  available: jest.fn(() => true),
 }));
 jest.mock('./services/agent/tools/list-services', () => ({ run: jest.fn() }));
 
-const { ycGetBookTimes, ycGetStaffSeances } = require('./services/yclients-booking');
+const { openingFixtures, gridFixtures } = require('./services/agent/journal-schedule');
 const svcFilter = require('./services/agent/service-filter');
 const listServices = require('./services/agent/tools/list-services');
+const { withDuration } = require('./services/agent/__fixtures__/availability');
+const mockCatalog = data => listServices.run.mockResolvedValue(withDuration(data, 60));
 const slots = require('./services/agent/tools/get-available-slots');
 
 // Услуга 900 «Голливуд»: Юлия (11), Татьяна (12), Мария (13).
@@ -50,9 +46,9 @@ const ARGS = { staff_yc_id: 11, service_yc_id: 900, date: DATE };
 
 beforeEach(() => {
   jest.clearAllMocks();
-  listServices.run.mockResolvedValue(CATALOG);
-  ycGetBookTimes.mockResolvedValue([]);
-  ycGetStaffSeances.mockResolvedValue([]);
+  mockCatalog(CATALOG);
+  openingFixtures.mockResolvedValue([]);
+  gridFixtures.mockResolvedValue([]);
   svcFilter.isBookable.mockReturnValue(true);
 });
 
@@ -60,7 +56,7 @@ const bookSlot = (time) => [{ time, datetime: `${DATE}T${time}:00+03:00`, seance
 
 describe('get_available_slots — альтернативный мастер при пустой выдаче', () => {
   test('у запрошенного пусто, у другого мастера есть окно → alternative_staff с именем и слотами', async () => {
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) =>
+    openingFixtures.mockImplementation(async (_salon, staffId) =>
       staffId === 12 ? bookSlot('14:00') : []);
     const out = await slots.run(1, ARGS, { nowMs: NOON });
     expect(out.slots).toEqual([]);
@@ -76,7 +72,7 @@ describe('get_available_slots — альтернативный мастер пр
   // «у главного врача Пери Исамудиновны на завтра всё занято». Внутренний перебор
   // не должен звучать в чате: hint обязан прямо это запрещать.
   test('hint запрещает называть занятость мастера, которого пациент не выбирал', async () => {
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) =>
+    openingFixtures.mockImplementation(async (_salon, staffId) =>
       staffId === 12 ? bookSlot('14:00') : []);
     const out = await slots.run(1, ARGS, { nowMs: NOON });
     expect(out.hint).toMatch(/не называл|не выбирал|сам не спрашивал/);
@@ -84,12 +80,12 @@ describe('get_available_slots — альтернативный мастер пр
   });
 
   test('у запрошенного мастера слоты есть → других НЕ проверяем, alternative_staff нет', async () => {
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) =>
+    openingFixtures.mockImplementation(async (_salon, staffId) =>
       staffId === 11 ? bookSlot('10:00') : bookSlot('14:00'));
     const out = await slots.run(1, ARGS, { nowMs: NOON });
     expect(out.slots.length).toBe(1);
     expect(out.alternative_staff).toBeUndefined();
-    expect(ycGetBookTimes).toHaveBeenCalledTimes(1);
+    expect(openingFixtures).toHaveBeenCalledTimes(1);
   });
 
   test('пусто у ВСЕХ исполнителей → no_alternative_staff:true (можно честно сказать «ни у кого»)', async () => {
@@ -98,7 +94,7 @@ describe('get_available_slots — альтернативный мастер пр
     expect(out.alternative_staff).toBeUndefined();
     expect(out.no_alternative_staff).toBe(true);
     // проверены оба альтернативных мастера (12 и 13), не только запрошенный
-    const asked = ycGetBookTimes.mock.calls.map(c => c[1]).sort();
+    const asked = openingFixtures.mock.calls.map(c => c[1]).sort();
     expect(asked).toEqual([11, 12, 13]);
   });
 
@@ -106,7 +102,7 @@ describe('get_available_slots — альтернативный мастер пр
   // исполнителях услуги. Услугу ведут пятеро, проверили троих: у 4-го и 5-го
   // никто не смотрел, и молчание про них нельзя выдавать за занятость клиники.
   test('исполнителей больше капа, у проверенных пусто → no_alternative_staff НЕ выставляем', async () => {
-    listServices.run.mockResolvedValue({
+    mockCatalog({
       services: [{ yc_id: 900, title: 'ProFacial «Голливуд»', staff: [
         { yc_id: 11, name: 'Юлия' }, { yc_id: 12, name: 'Татьяна' }, { yc_id: 13, name: 'Мария' },
         { yc_id: 14, name: 'Пери Исамудиновна' }, { yc_id: 15, name: 'Анна' },
@@ -121,7 +117,7 @@ describe('get_available_slots — альтернативный мастер пр
   test('альтернативы тоже проходят lead-time: слот «впритык» не подсвечивается', async () => {
     // Сейчас 13:30 мск того же дня; у Татьяны окно в 14:00 — ближе 2 часов.
     const now = Date.parse('2026-08-02T13:30:00+03:00');
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) =>
+    openingFixtures.mockImplementation(async (_salon, staffId) =>
       staffId === 12 ? bookSlot('14:00') : []);
     const out = await slots.run(1, ARGS, { nowMs: now });
     expect(out.alternative_staff).toBeUndefined();
@@ -129,7 +125,7 @@ describe('get_available_slots — альтернативный мастер пр
   });
 
   test('скрытая пара услуга+мастер не предлагается как альтернатива', async () => {
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) =>
+    openingFixtures.mockImplementation(async (_salon, staffId) =>
       staffId === 11 ? [] : bookSlot('14:00'));
     svcFilter.isBookable.mockImplementation((_f, _svc, staffId) => staffId !== 12);
     const out = await slots.run(1, ARGS, { nowMs: NOON });
@@ -139,39 +135,38 @@ describe('get_available_slots — альтернативный мастер пр
     ]);
   });
 
-  test('сбой YClients по одному из альтернативных мастеров не валит ответ', async () => {
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) => {
-      if (staffId === 12) throw new Error('yclients 500');
+  test('ошибка графика одного из альтернативных мастеров требует передачи администратору', async () => {
+    openingFixtures.mockImplementation(async (_salon, staffId) => {
+      if (staffId === 12) throw new Error('synthetic read failure');
       return staffId === 13 ? bookSlot('16:30') : [];
     });
     const out = await slots.run(1, ARGS, { nowMs: NOON });
-    expect(out.alternative_staff).toEqual([
-      { staff_yc_id: 13, name: 'Мария', slots: bookSlot('16:30'), offer_slots: bookSlot('16:30') },
-    ]);
+    expect(out.schedule_unavailable).toBe(true);
+    expect(out.alternative_staff).toBeUndefined();
   });
 
   test('сбой по всем альтернативам → ни alternative_staff, ни no_alternative_staff (не врём «ни у кого»)', async () => {
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) => {
-      if (staffId !== 11) throw new Error('yclients 500');
+    openingFixtures.mockImplementation(async (_salon, staffId) => {
+      if (staffId !== 11) throw new Error('synthetic read failure');
       return [];
     });
     const out = await slots.run(1, ARGS, { nowMs: NOON });
-    expect(out.slots).toEqual([]);
+    expect(out.schedule_unavailable).toBe(true);
     expect(out.alternative_staff).toBeUndefined();
     expect(out.no_alternative_staff).toBeUndefined();
   });
 
-  test('каталог недоступен (fail-open предпроверки) → альтернатив нет, ответ прежний', async () => {
-    listServices.run.mockRejectedValue(new Error('yclients down'));
+  test('ошибка локального каталога требует передачи администратору', async () => {
+    listServices.run.mockRejectedValue(new Error('synthetic catalog failure'));
     const out = await slots.run(1, ARGS, { nowMs: NOON });
-    expect(out.slots).toEqual([]);
+    expect(out.schedule_unavailable).toBe(true);
     expect(out.alternative_staff).toBeUndefined();
     expect(out.no_alternative_staff).toBeUndefined();
   });
 
-  test('fallback-режим (график): окна других мастеров тоже считаются', async () => {
-    // Онлайн-запись пуста у всех; график: у Юлии всё занято, у Татьяны 14:00–15:00.
-    ycGetStaffSeances.mockImplementation(async (_salon, staffId) =>
+  test('окна других мастеров считаются из локального графика', async () => {
+    // У первого специалиста окон нет, у второго смена 14:00–15:00.
+    gridFixtures.mockImplementation(async (_salon, staffId) =>
       staffId === 12
         ? [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map(m =>
             ({ time: `14:${String(m).padStart(2, '0')}`, is_free: true }))
@@ -198,7 +193,7 @@ describe('offer_slots у альтернативных специалистов',
   // durationMin в этом файле замокан на 60 минут → вплотную к блоку 14:30
   // встаёт старт 13:30.
   test('альтернативный мастер приходит с offer_slots', async () => {
-    ycGetStaffSeances.mockImplementation(async (_salon, staffId) => (staffId === 11
+    gridFixtures.mockImplementation(async (_salon, staffId) => (staffId === 11
       ? seanceGrid('11:00', '21:00', [['11:00', '21:00']])     // у запрошенного всё занято
       : seanceGrid('11:00', '21:00', [['14:30', '21:00']])));
     const out = await slots.run(1, ARGS, { nowMs: NOON });
@@ -211,7 +206,7 @@ describe('offer_slots у альтернативных специалистов',
   });
 
   test('хинт альтернативы велит брать время из offer_slots', async () => {
-    ycGetBookTimes.mockImplementation(async (_salon, staffId) =>
+    openingFixtures.mockImplementation(async (_salon, staffId) =>
       staffId === 12 ? bookSlot('14:00') : []);
     const out = await slots.run(1, ARGS, { nowMs: NOON });
     expect(out.hint).toMatch(/offer_slots/);
@@ -224,7 +219,7 @@ describe('offer_slots у альтернативных специалистов',
 // объявит «занято» то, чего нет в подобранной паре.
 describe('get_available_slots — названное пациентом время у альтернативного мастера', () => {
   test('время из сообщения пациента свободно у альтернативы → первым в её offer_slots', async () => {
-    ycGetStaffSeances.mockImplementation(async (_salon, staffId) => (staffId === 11
+    gridFixtures.mockImplementation(async (_salon, staffId) => (staffId === 11
       ? seanceGrid('11:00', '21:00', [['11:00', '21:00']])
       // услуга тут 60 мин (мок equipment-context) → 21:00 — последний старт смены
       : seanceGrid('10:00', '22:00', [['12:00', '13:00'], ['18:00', '21:00']])));

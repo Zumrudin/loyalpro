@@ -55,11 +55,7 @@ function jrCanManageSchedule() {
   return rights ? rights.editSchedule === true && ['owner','admin','admin_cashier','specialist'].includes(jrRole())
     : jrCanEditJournal() && ['owner', 'admin'].includes(jrRole());
 }
-function jrCanDispatchSchedule() {
-  const rights = journal.data?.journalAccess;
-  return jrCanManageSchedule() && ['owner', 'admin'].includes(jrRole())
-    && (!rights || (rights.staffIds === null && rights.positions === null && rights.historyDays === null));
-}
+const jrNeedsReview = record => record?.sync?.reviewRequired === true;
 function jrCanMove(record) {
   const rights = record?.journalAccess ?? journal.data?.journalAccess;
   if (journal.denied) return false;
@@ -90,20 +86,14 @@ function jrApplyPermissions() {
   const schedule = jrEl('jrWorkSchedule');
   if (schedule) schedule.hidden = (journal.data?.journalAccess?.viewSchedule ?? (typeof ME !== 'undefined' && ME?.viewSchedule)) === false;
   if (typeof jrToolbarSummarySync === 'function') jrToolbarSummarySync();
-  for (const id of ['jrNew', 'jrDispatch']) {
-    const el = jrEl(id);
-    const allowed = id === 'jrDispatch' ? jrCanDispatchSchedule() : jrCanCreateAppointment();
-    if (el) { el.hidden = !allowed; el.disabled = !allowed; }
-  }
+  const addRecord = jrEl('jrNew');
+  if (addRecord) addRecord.hidden = addRecord.disabled = !jrCanCreateAppointment();
   const waitlist = jrEl('jrWaitlist');
   if (waitlist) waitlist.hidden = waitlist.disabled = !jrCanViewWaitlist();
   if (typeof jrWaitlistSync === 'function') jrWaitlistSync();
   if (typeof _mobileNavSync === 'function') _mobileNavSync();
-  for (const id of ['jrScheduleAdd', 'jrScheduleChanges']) {
-    const el = jrEl(id);
-    const allowed = id === 'jrScheduleAdd' ? jrCanManageSchedule() : jrCanDispatchSchedule();
-    if (el) el.hidden = el.disabled = !allowed;
-  }
+  const addShift = jrEl('jrScheduleAdd');
+  if (addShift) addShift.hidden = addShift.disabled = !jrCanManageSchedule();
 }
 // Phone layout threshold: the same number is in journal.css (@media (max-width:700px)) — change both together.
 const JR_MOBILE_MAX = 700;
@@ -153,11 +143,9 @@ async function loadJournal(opts = {}) {
   if (jrEl('jrDate').value < jrHistoryMin()) jrEl('jrDate').value = jrHistoryMin();
   if (typeof sideCalendarSync === 'function') sideCalendarSync(!silent);
   if (typeof jrToolbarSync === 'function') jrToolbarSync();
-  jrEl('jrReview').hidden = typeof ME === 'undefined' || ME?.role !== 'owner';
   const date = jrEl('jrDate').value;
   const request = ++journal.request;
 
-  clearTimeout(journal.pollTimer); journal.pollTimer = null;
   if (!silent) {
     jrEl('jrState').classList?.toggle('jr-state-ready', false);
     jrEl('jrState').textContent = 'Загружаем расписание…';
@@ -190,16 +178,15 @@ async function loadJournal(opts = {}) {
     jrUpdateStaffFilter();
     journal.loadedWeekStaffId = week?.staff?.id;
     if (typeof jrToolbarSync === 'function') jrToolbarSync();
-    journal.loadedAt = data.fetchedAt || Date.now();
-    jrUpdateFreshness();
+    jrEl('jrState').textContent = '';
+    jrEl('jrState').classList?.toggle('jr-state-ready', true);
     jrEl('jrNew').disabled = !jrCanCreateAppointment() || !data.staff.length;
-    jrUpdateDispatchButton(data.unsent);
     jrRender();
     if (silent) { if (scroll[0] != null) grid.scrollTop = scroll[0]; if (scroll[1] != null) grid.scrollLeft = scroll[1]; }
   } catch (e) {
     if (request === journal.request && e.status === 403) {
       journal.denied = true;
-      journal.data = journal.week = journal.unsent = null;
+      journal.data = journal.week = null;
       journal.monthOpen = false;
       journal.monthRequest = (journal.monthRequest || 0) + 1;
       if (typeof jrStopNowClock === 'function') jrStopNowClock();
@@ -219,53 +206,13 @@ async function loadJournal(opts = {}) {
       jrEl('jrState').textContent = e.message;
     }
   }
-  if (request === journal.request) jrSchedulePoll();
 }
 const jrClock = value => new Date(value).toLocaleTimeString('ru', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
-function jrUpdateFreshness(now = Date.now()) {
-  if (!journal.data) return;
-  const mirror = Date.parse(journal.data.freshness?.mirrorOkAt);
-  const warning = !Number.isFinite(mirror) ? 'Время сверки неизвестно'
-    : now - mirror > 30 * 60000 ? `Последняя сверка ${jrClock(mirror)}` : '';
-  const text = [`Загружено ${jrClock(journal.loadedAt)}`, warning, 'МСК'].filter(Boolean).join(' · ');
-  const status = jrEl('jrState');
-  if (status.textContent !== text) status.textContent = text;
-  // Mobile collapses routine status only. Warnings must remain visible.
-  status.classList?.toggle('jr-state-ready', !warning);
-}
-// Manual dispatch (10.11.2026): changes wait in the journal until «Отправить
-// в YClients»; only a released package is «on its way».
-const jrSyncing = r => ['queued', 'running'].includes(r?.sync?.status) && r.sync.released !== false;
-const jrUnsent = r => r?.sync?.status === 'queued' && r.sync.released === false;
-// Poll only our own DB (no YClients) while packages are still on their way.
-function jrSchedulePoll() {
-  const request = journal.request;
-  journal.pollRequest = request;
-  const onPage = () => document.body?.dataset?.page === 'journal';
-  if (journal.pollTimer != null || document.hidden || !onPage()) return;
-  const scheduleSending = (journal.data?.staff || []).some(s => jrSyncing({ sync: s.scheduleSync })) || (journal.week?.days || []).some(d => jrSyncing({ sync: d.scheduleSync }));
-  const records = journal.view === 'week' && journal.week
-    ? journal.week.days.flatMap(d => d.records || [])
-    : journal.data?.records || [];
-  if (!scheduleSending && !records.some(jrSyncing)) return;
-  const timer = setTimeout(() => {
-    if (journal.pollTimer !== timer || journal.request !== request) return;
-    journal.pollTimer = null;
-    if (onPage() && !document.hidden) return loadJournal({ silent: true });
-  }, 5000);
-  journal.pollTimer = timer;
-}
-if (typeof document !== 'undefined') {
-  document.addEventListener?.('visibilitychange', () => {
-    // The current load schedules its own poll when it finishes.
-    if (!document.hidden && journal.pollRequest === journal.request) jrSchedulePoll();
-  });
-}
 function jrStaffList() {
   const data = journal.data;
   const historical = data?.archiveStaff ? new Set(data.records.map(r => r.staffId)) : null;
   return (data?.staff || []).concat(data?.archiveStaff || []).filter(s =>
-    !jrEl('jrWorkingOnly').checked || s.working === true || !!s.scheduleSync || historical?.has(s.id));
+    !jrEl('jrWorkingOnly').checked || s.working === true || historical?.has(s.id));
 }
 function jrUpdateStaffFilter() {
   const week = journal.view === 'week' ? journal.week : null;
@@ -369,8 +316,6 @@ function jrSectionOpen(title, className = '') {
     jrMessage('');
     return previous;
   }
-  const watchId = journal.cardWatch?.id;
-  jrStopRecordWatch();
   const focus = document.activeElement, scroll = modal.scrollTop, error = jrEl('jrModalError').textContent;
   const viewport = document.createElement('div'); viewport.className = 'jr-section-shell';
   const track = document.createElement('div'); track.className = 'jr-section-track';
@@ -395,7 +340,7 @@ function jrSectionOpen(title, className = '') {
   if (footer) footer.replaceWith(footerAnchor);
   split.append(client, content); track.append(card, split); viewport.appendChild(track);
   body.appendChild(viewport); if (footer) body.appendChild(footer);
-  const state = journal.section = { title, viewport, track, card, split, client, content, page, clientNode, placeholder, footer, footerAnchor, body, focus, scroll, error, watchId,
+  const state = journal.section = { title, viewport, track, card, split, client, content, page, clientNode, placeholder, footer, footerAnchor, body, focus, scroll, error,
     request: journal.sectionRequest = (journal.sectionRequest || 0) + 1 };
   modal.classList.add('jr-dialog-section'); modal.scrollTop = 0;
   jrEl('jrModalTitle').textContent = title; jrMessage('');
@@ -435,7 +380,6 @@ function jrSectionClose(force = false) {
     modal.scrollTop = state.scroll;
     if (!force) {
       state.focus?.isConnected && state.focus.focus({ preventScroll: true });
-      if (state.watchId && !journal.session?.edit) jrWatchRecord(state.watchId);
     }
   };
   const onEnd = event => { if (event.target === state.track && event.propertyName === 'transform') finish(); };
@@ -448,7 +392,6 @@ function jrShowModal(title, wide = false) {
   // Opening a different modal (payment, move form, another record) leaves the
   // embedded detail page first so it cannot retain stale nodes or responses.
   jrSectionClose(true);
-  jrStopRecordWatch();
   jrEl('jrModal').querySelectorAll('button').forEach(el=>el.disabled=false);
   jrEl('jrModalTitle').textContent = title;
   jrEl('jrModalBody').innerHTML = '<p>Загрузка…</p>';

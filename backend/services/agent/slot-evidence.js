@@ -40,6 +40,11 @@ function idOrNull(v) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function serviceIdOrNull(v) {
+  const id = Number(v);
+  return Number.isSafeInteger(id) && id !== 0 ? id : null;
+}
+
 // Тройки {ms, staff, name} из результата одного вызова. Ошибочные результаты
 // (error) не считаются: их слоты могли быть частью отказа. Имя мастера — для
 // сверки предложенного времени по паре «дата + мастер» (offer-attribution):
@@ -58,7 +63,7 @@ function extractPairs(tool, input, result) {
     const ms = toMs(datetime);
     if (Number.isFinite(ms)) {
       out.push({ ms, staff: idOrNull(staff), name: (typeof name === 'string' && name.trim()) || null,
-        service: idOrNull(service), len: idOrNull(len) });
+        service: serviceIdOrNull(service), len: idOrNull(len) });
     }
   };
   const pushSlots = (list, staff, name, service) => {
@@ -80,7 +85,7 @@ function extractPairs(tool, input, result) {
     for (const v of (Array.isArray(result.variants) ? result.variants : [])) {
       for (const st of (Array.isArray(v && v.starts) ? v.starts : [])) {
         for (const link of (Array.isArray(st && st.chain) ? st.chain : [])) {
-          if (link) push(link.datetime, link.staff_yc_id, link.staff_name, link.service_yc_id);
+          if (link) push(link.datetime, link.staff_yc_id, link.staff_name, link.service_yc_id, link.seance_length);
         }
       }
     }
@@ -157,7 +162,7 @@ function createSlotEvidence() {
       const set = byMs.get(ms);
       if (want !== null && !(set.has(want) || set.has(null))) return false;
       const wantServices = Array.isArray(opts.serviceYcIds)
-        ? opts.serviceYcIds.map(idOrNull).filter(v => v !== null)
+        ? opts.serviceYcIds.map(serviceIdOrNull).filter(v => v !== null)
         : null;
       const minLen = idOrNull(opts.minLengthSec);
       if ((!wantServices || !wantServices.length) && minLen === null) return true;

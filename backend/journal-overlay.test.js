@@ -29,7 +29,7 @@ test('patch move replaces fields; latest row wins sync', () => {
   ];
   const [out] = applyOverlay([rec], rows, NOW);
   expect(out).toMatchObject({ datetime: '2030-04-01T15:00:00+03:00', staff_id: 3, seance_length: 1800 });
-  expect(out._sync).toEqual({ outboxId: 12, status: 'failed', errorText: 'Занято', errorCode: 'busy', failedStep: 1, released: false });
+  expect(out._sync).toEqual({ outboxId: 12, reviewRequired: true, status: 'failed', errorText: 'Занято', errorCode: 'busy', failedStep: 1, released: false });
   expect(rec.datetime).toBe('2030-04-01T10:00:00+03:00');
 });
 test('cancel patch → attendance -1', () => {

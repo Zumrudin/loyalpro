@@ -2,8 +2,16 @@
 // Валидация тела правила напоминаний (routes/reminders.js). Роутер прямых
 // тестов не имеет (как и routes/care.js), но parseRuleBody — чистая функция
 // без БД/сети, вынесенная наружу свойством модуля именно ради этого теста.
+jest.mock('./db', () => ({ db: { any: jest.fn(), oneOrNone: jest.fn(), query: jest.fn() } }));
+jest.mock('./services/agent/identity', () => ({ clientRecords: jest.fn(), resolveYclientsClientId: jest.fn() }));
+jest.mock('./services/journal/sources', () => ({ local: jest.fn() }));
+jest.mock('./services/yclients', () => ({ ycGet: jest.fn(() => { throw new Error('Unexpected external request'); }) }));
+const { db } = require('./db');
+const { ycGet } = require('./services/yclients');
+const identity = require('./services/agent/identity');
+const sources = require('./services/journal/sources');
 const { parseRuleBody, summarizeBackfillPlan, parseHistoryQuery,
-        parseBackfillDays, BACKFILL_MAX_DAYS } = require('./routes/reminders');
+        parseBackfillDays, BACKFILL_MAX_DAYS, loadTestAnchor, buildBackfill } = require('./routes/reminders');
 
 // Минимальное валидное тело — база для мутаций в отдельных тестах.
 function validBody(overrides = {}) {
@@ -345,5 +353,57 @@ describe('parseHistoryQuery', () => {
   test('ruleId числом, пустая строка — не ноль, а «все правила»', () => {
     expect(parseHistoryQuery({ ruleId: '7' }).ruleId).toBe(7);
     expect(parseHistoryQuery({ ruleId: '' }).ruleId).toBeNull();
+  });
+});
+
+describe('local reminder visit reads', () => {
+  const salonId = 7;
+  const phone = '70000000000';
+  const client = { id: 8, yclients_client_id: null };
+  const conditions = { logic: 'and', items: [{ type: 'category', ids: [-5] }] };
+  const past = { id: -20, datetime: '2031-02-02T00:30:00+03:00', attendance: 1,
+    client: { localId: client.id, phone }, services: [{ id: -9, title: 'Услуга' }] };
+  const future = { ...past, id: -21, datetime: '2031-02-05T00:30:00+03:00', attendance: 0 };
+
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2031-02-03T21:30:00Z'));
+    jest.clearAllMocks();
+    db.oneOrNone.mockImplementation(async (sql, args) => {
+      if (sql.includes('FROM reminder_rules')) return args[1] === salonId ? { id: 5, conditions } : null;
+      if (sql.includes('FROM salons')) return { id: args[0] };
+      return { payload: [] };
+    });
+    db.any.mockImplementation(async (sql, args) => {
+      expect(sql).toContain('salon_id=$1');
+      expect(args[0]).toBe(salonId);
+      return sql.includes('FROM service_catalog') ? [{ service: -9, category: -5 }] : [];
+    });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  test.each([[0, 'future_booking'], [-1, null]])('future visit attendance %s is evaluated from the local snapshot', async (attendance, skipReason) => {
+    const records = jest.fn().mockResolvedValue([past, { ...future, attendance }]);
+    sources.local.mockReturnValue({ records });
+    const result = await buildBackfill(salonId, 5, 5);
+    expect(sources.local).toHaveBeenCalledWith({ id: salonId });
+    expect(records).toHaveBeenCalledWith('2031-01-30', '2031-05-05');
+    expect(result.out.rows).toMatchObject([{ recordId: -20, skipReason }]);
+    expect(ycGet).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  test('foreign rule returns before reading any salon visits', async () => {
+    await expect(buildBackfill(9, 5, 5)).resolves.toMatchObject({ code: 404 });
+    expect(sources.local).not.toHaveBeenCalled();
+    expect(db.any).not.toHaveBeenCalled();
+  });
+
+  test('test anchor uses a current local client without an external identifier', async () => {
+    identity.clientRecords.mockResolvedValue([past, { ...future, attendance: 1 }]);
+    await expect(loadTestAnchor(salonId, client, conditions)).resolves.toMatchObject({ recordId: -20 });
+    expect(identity.clientRecords).toHaveBeenCalledWith(salonId, client);
+    expect(identity.resolveYclientsClientId).not.toHaveBeenCalled();
+    expect(ycGet).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
   });
 });

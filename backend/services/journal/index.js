@@ -4,9 +4,9 @@ const yc = require('./yclients');
 const m = require('./model');
 const localCatalog = require('../service-catalog');
 const sources = require('./sources');
+const { canonicalDay, versionOf } = require('./staff-schedule');
 const overlay = require('./overlay');
 const audit = require('./audit');
-const mirror = require('./mirror');
 const prefs = require('./record-prefs');
 async function salonFor(salonId) {
   const salon = await db.oneOrNone('SELECT * FROM salons WHERE id=$1', [salonId]);
@@ -14,7 +14,7 @@ async function salonFor(salonId) {
   return salon;
 }
 const shiftDate = (date, days) => new Date(Date.parse(date + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
-async function catalog(salon, src = sources.live(salon)) {
+async function catalog(salon, src = sources.local(salon)) {
   const [staff, services] = await Promise.all([src.staff(), src.services()]);
   return { staff: staff.filter(s => !s.fired && !m.isAdministrator(s)), services };
 }
@@ -27,8 +27,10 @@ function staffProfile(s) {
   if (/^https:\/\//.test(avatar) && !/no-master/.test(avatar)) out.avatar = avatar;
   return out;
 }
-// Schedules of a staff list for one date with bounded concurrency (a burst
-// against the shared YClients quota is avoided; cached schedules are local).
+function staffDay(schedule, staffId, date) {
+  return { ...m.staffSchedule(schedule, date), baseVersion: versionOf(canonicalDay(staffId, date, schedule)) };
+}
+// Keep the batched lookup and the single-day fallback on one schedule projection.
 async function staffForDate(src, list, date) {
   const lookup = src.kind === 'local' && src.schedules
     ? await src.schedules(list.map(s => s.id), date, date) : null;
@@ -39,7 +41,7 @@ async function staffForDate(src, list, date) {
     while (next < list.length) {
       const index = next++, s = list[index];
       const schedule = lookup ? lookup(s.id, date) : await src.schedule(s.id, date);
-      staff[index] = { id: Number(s.id), name: String(s.name || 'Сотрудник'), ...staffProfile(s), ...m.staffSchedule(schedule, date) };
+      staff[index] = { id: Number(s.id), name: String(s.name || 'Сотрудник'), ...staffProfile(s), ...staffDay(schedule, s.id, date) };
     }
   }));
   return staff;
@@ -70,8 +72,8 @@ async function day(salonId, date, src) {
     services: local.services, categories: local.categories, serviceSource: 'internal',
     labels: m.normalizeLabels(labels), resources,
     records: m.recordsForDay(records, date),
-    freshness: await mirror.freshness(salonId),
-    unsent: await require('./dispatch').summary(salonId).catch(() => null),
+    freshness: null,
+    unsent: null,
     source: src.kind,
   };
 }
@@ -104,7 +106,7 @@ async function week(salonId, date, staffId, src, scope, includeHistory = false) 
   }
   chosen = chosen || list.find(s => past.some(r => r.staffId === Number(s.id))) || list[0] || null;
   const base = { from, to: dates[6], allStaff, labels: m.normalizeLabels(labels), resources, fetchedAt: new Date().toISOString(),
-    freshness: await mirror.freshness(salonId), source: src.kind };
+    freshness: null, source: src.kind };
   if (!chosen) return { ...base, staff: null, days: dates.map(d => ({ date: d, working: false, workRanges: [], records: [] })) };
   const id = Number(chosen.id);
   const days = [];
@@ -113,7 +115,7 @@ async function week(salonId, date, staffId, src, scope, includeHistory = false) 
       days.push({ date: d, working: false, workRanges: [], records: [], restricted: true });
       continue;
     }
-    const sched = chosen.archiveOnly ? { working: false, workRanges: [] } : m.staffSchedule(lookup ? lookup(id, d) : await src.schedule(id, d), d);
+    const sched = chosen.archiveOnly ? { working: false, workRanges: [] } : staffDay(lookup ? lookup(id, d) : await src.schedule(id, d), id, d);
     days.push({ date: d, ...sched,
       records: m.recordsForDay(records, d).concat(history.filter(r => r.date === d)).filter(r => r.staffId === id && (!scope || scope.visible(r))) });
   }
@@ -195,9 +197,8 @@ async function detail(salonId, id) {
 async function notifyPref(salonId, id) {
   return (await prefs.get(salonId, id).catch(() => null))?.notify_client ?? true;
 }
-// `src` defaults to live YClients: the write path (prepare) must verify against
-// the source of truth. Only slots() (a UI read) passes the local source.
-async function availability(salon, draft, record, src = sources.live(salon), appointmentAccess) {
+// Both availability checks and saves use the same local source.
+async function availability(salon, draft, record, src = sources.local(salon), appointmentAccess) {
   const { staff, services } = await catalog(salon, src);
   if (!staff.some(s => Number(s.id) === draft.staffId)) m.fail('Сотрудник недоступен.', 409);
   const includeLocal = src.kind === 'local';
@@ -215,7 +216,7 @@ async function availability(salon, draft, record, src = sources.live(salon), app
   const localOnly = includeLocal && localIds.length
     ? (local || await localCatalog.resolve(salon, localIds, { includeLocal })).filter(s => s.yclients_id == null)
     : [];
-  const selected = ids.map(id => id < 0 ? localOnly.find(s => Number(s.id) === -id) : services.find(s => Number(s.id) === id));
+  const selected = ids.map(id => services.find(s => Number(s.id) === id) || (id < 0 ? localOnly.find(s => Number(s.id) === -id) : undefined));
   const policy = require('../service-catalog-policy');
   const managed = !local && (!record || Number(record.staff_id) !== draft.staffId) ? await policy.load(salon.id) : new Map();
   const effective = ids.map(id => policy.pair(managed, id, draft.staffId));
@@ -223,7 +224,7 @@ async function availability(salon, draft, record, src = sources.live(salon), app
   // Staff journal uses the full management catalog (including services hidden
   // from online booking). Unknown assignments fail closed.
   if (selected.some(s => !Array.isArray(s.staff) || !s.staff.some(x => Number(x.id || x) === draft.staffId))) {
-    m.fail('Не подтверждена доступность услуг у сотрудника. Проверьте настройки YClients.', 409);
+    m.fail('Не подтверждена доступность услуг у сотрудника. Проверьте назначения в каталоге.', 409);
   }
   const computed = record ? Number(record.seance_length) / 60 : local ? local.reduce((sum,s) => { const info=localCatalog.journalService(s);return sum+(info.staffDetails.find(x=>x.id===draft.staffId)?.duration || info.duration)*(draft.lines?.find(l=>l.serviceId===Number(s.id))?.quantity || draft.quantities?.[s.id] || 1); },0) : selected.reduce((total, s, index) => {
     const specific = (s.staff || []).find(x => Number(x.id) === draft.staffId);
@@ -305,7 +306,7 @@ async function prepare(salon, draft, opts = {}) {
     if (draft.action !== 'edit') editable(record);
   }
   if (draft.action === 'edit') {
-    const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.live(salon), availability, opts.paid === true, opts.appointmentAccess);
+    const patch = await require('./record-edit').patch(salon, record, draft.edit, sources.local(salon), availability, opts.paid === true, opts.appointmentAccess);
     if (Array.isArray(patch.record_labels)) patch.record_labels = m.recordExtras(patch).record_labels;
     if (draft.edit.client) {
       const { name, phone } = draft.edit.client;
@@ -316,7 +317,7 @@ async function prepare(salon, draft, opts = {}) {
       attendance: record.attendance, ...m.recordExtras(record), ...patch, save_if_busy: false, send_sms: false };
   }
   if (draft.action === 'create' || draft.action === 'move') {
-    const available = await availability(salon, draft, record, sources.live(salon), opts.appointmentAccess);
+    const available = await availability(salon, draft, record, sources.local(salon), opts.appointmentAccess);
     if (!available.slots.includes(draft.time)) m.fail('Время уже занято или вне графика. Выберите другое.', 409, 'slot_taken');
     return {
       ...(record ? {

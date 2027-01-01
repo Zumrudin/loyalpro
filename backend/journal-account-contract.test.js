@@ -80,7 +80,7 @@ describe('current journal payment contract', () => {
       }
       if (sql.includes('FROM journal_outbox') && sql.includes('session_id=$2')) return { rows: [] };
       if (sql.includes('SELECT source_version FROM notification_settings')) {
-        expect(args).toEqual([salon.id]);
+        expect(args).toEqual([salon.id, 8]);
         return { rows: [] };
       }
       if (sql.includes('INSERT INTO journal_outbox')) {
@@ -217,8 +217,10 @@ function setupLegacyAdapter() {
     if (path === '/company/30/sale/80') return clone(sale);
     throw new Error('Unexpected synthetic YClients read');
   });
-  // The retired writer can still verify historical receipts. Simulate its two
-  // former side effects at the adapter boundary, keeping real readback/ledger logic.
+  // The production adapter is disabled for historical record reads as well.
+  // Simulate that old contract to retain coverage of historical receipts.
+  jest.spyOn(adapter, 'getRecord').mockImplementation((salon, id, options) =>
+    ycGet(salon, `/record/${salon.yclients_company_id}/${id}`, options?.includeConsumables ? { include_consumables: 1 } : undefined));
   jest.spyOn(adapter, 'markArrived').mockImplementation(async (salon, plain) => {
     expect(salon.yclients_company_id).toBe(30);
     expect(plain).toEqual(record);

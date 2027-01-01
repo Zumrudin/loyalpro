@@ -134,12 +134,7 @@ const defaultDeps = {
   sentTodayExists: (salonId, phone) => dailyLimit.sentTodayExists(realDb, salonId, phone),
   lastPlannedSendAt: (salonId) => sendPacing.lastPlannedSendAt(realDb, salonId),
   loadClientRecords: careContext.loadClientRecords,
-  getCatMap: async (salonId) => {
-    const salon = await realDb.one(
-      `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-         FROM salons WHERE id=$1`, [salonId]);
-    return notifications.getServiceCategoryMap(salon);
-  },
+  getCatMap: careContext.loadCategoryMap,
   // yclients_card_type_id ОБЯЗАТЕЛЕН в этом SELECT: bonus.applyBonus выбирает
   // карту СТРОГО по типу, настроенному в салоне (как services/loyalty.js и
   // routes/clients.js), а не «у кого больше баланс». Без этого поля
@@ -414,12 +409,11 @@ async function processOne(row, deps = defaultDeps) {
       }
     }
 
-    // Проверки по живым записям YClients. Fail-open: перманентный сбой API не
-    // должен молча остановить все напоминания (тот же размен, что в «Заботе»).
+    // Сохраняем fail-open проверки будущих и повторных визитов при сбое чтения журнала.
     const anchorMs = row.anchor_visit_at ? new Date(row.anchor_visit_at).getTime() : Date.now();
     let records = { completedAfter: [], future: [] };
     try { records = await d.loadClientRecords(sid, row.phone, anchorMs, Date.now()); }
-    catch (e) { d.log.warn(`row #${row.id}: записи YClients недоступны (${e.message}) — без проверки записей`); }
+    catch (e) { d.log.warn(`row #${row.id}: записи журнала недоступны (${e.code || 'read_failed'}) — без проверки записей`); }
     let catMap = await d.getCatMap(sid).catch(e => {
       d.log.warn(`row #${row.id}: карта категорий недоступна (${e.message})`);
       return new Map();

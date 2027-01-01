@@ -111,6 +111,15 @@ test('условия нормализуются: logic, числовые id, п�
   const v = parseRuleBody(ok({ conditions: { logic: 'or', items: [{ type: 'staff', ids: ['5', 'x', 7] }, { type: 'service', ids: [] }] } })).value;
   expect(v.conditions).toEqual({ logic: 'or', items: [{ type: 'staff', ids: [5, 7] }] });
 });
+
+test('условия сохраняют отрицательные идентификаторы локальных услуг и категорий', () => {
+  const v = parseRuleBody(ok({ conditions: { items: [
+    { type: 'service', ids: ['-42', 41] }, { type: 'category', ids: [-70, '13'] },
+  ] } })).value;
+  expect(v.conditions.items).toEqual([
+    { type: 'service', ids: [-42, 41] }, { type: 'category', ids: [-70, 13] },
+  ]);
+});
 test('поля чужого типа обнуляются: hoursBefore только у visit_reminder, delayMinutes только у review/after', () => {
   const v = parseRuleBody(ok({ triggerType: 'record_created', hoursBefore: 5, delayMinutes: 5 })).value;
   expect(v.hoursBefore).toBeNull();
@@ -670,21 +679,25 @@ describe('правила', () => {
 });
 
 describe('справочники', () => {
-  test('GET /dictionaries: специалисты из БД, категории/услуги из YClients', async () => {
-    mockDb.oneOrNone.mockResolvedValueOnce({ id: 1, yclients_company_id: 77 });
-    mockDb.any.mockResolvedValueOnce([{ id: 5, name: 'Юлия', specialization: 'косметолог' }]);
-    mockYcGet.mockImplementation(async (salon, p) => (p.startsWith('/service_categories')
-      ? [{ id: 1, title: 'Лазер', extra: 'x' }] : [{ id: 9, title: 'Эпиляция', category_id: 1, extra: 'y' }]));
-    const r = await call('GET', '/dictionaries');
-    expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({
+  test('GET /dictionaries читает специалистов, услуги и категории салона локально', async () => {
+    mockDb.oneOrNone.mockResolvedValueOnce({ id: 7 }).mockResolvedValueOnce(null);
+    mockDb.any.mockResolvedValueOnce([{ id: 5, name: 'Юлия', specialization: 'косметолог' }])
+      .mockResolvedValueOnce([{ id: -42, title: 'Услуга', category_id: -70 }])
+      .mockResolvedValueOnce([{ id: -70, title: 'Категория' }]);
+    const handler = router.stack.find(layer => layer.route?.path === '/dictionaries').route.stack.at(-1).handle;
+    const res = { status: jest.fn(), json: jest.fn() };
+    await handler({ user: { salonId: 7 }, query: { salonId: 99 } }, res);
+
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({
       staff: [{ id: 5, name: 'Юлия', specialization: 'косметолог' }],
-      categories: [{ id: 1, title: 'Лазер' }],
-      services: [{ id: 9, title: 'Эпиляция', category_id: 1 }],
+      categories: [{ id: -70, title: 'Категория' }],
+      services: [{ id: -42, title: 'Услуга', category_id: -70 }],
+      channels: expect.any(Array),
     });
-    expect(Array.isArray(r.body.channels)).toBe(true);
-    expect(mockDb.oneOrNone.mock.calls[0][1]).toEqual([1]);
-    expect(mockDb.any.mock.calls[0][1]).toEqual([1]);
+    expect(mockDb.oneOrNone.mock.calls.map(([, p]) => p)).toEqual([[7], [7]]);
+    expect(mockDb.any.mock.calls.map(([, p]) => p)).toEqual([[7], [7], [7]]);
+    expect(mockYcGet).not.toHaveBeenCalled();
   });
 
   test('GET /dictionaries: нет салона → 404', async () => {

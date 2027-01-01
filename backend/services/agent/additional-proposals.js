@@ -5,15 +5,17 @@
 const { randomUUID } = require('crypto');
 const { stripAllStamps } = require('./transcript-time');
 const { applyReplyStyle } = require('./reply-style');
+const { normalizePhoneKey } = require('../agent-gate');
 const TTL_MS = 30 * 60 * 1000;
 const MAX_DIALOGS = 500;
 const store = new Map();
 const key = (salon, dialog) => JSON.stringify([String(salon), String(dialog)]);
 const normalize = text => stripAllStamps(String(text || '')).replace(/\s+/g, ' ').trim();
 const phoneKey = value => {
-  const raw = String(value || '');
+  const raw = String(value || '').trim();
   const digits = raw.replace(/\D/g, '');
-  return digits.length >= 10 ? digits.slice(-10) : raw;
+  if (digits.length < 10) return raw;
+  return raw.startsWith('+') ? digits : normalizePhoneKey(digits);
 };
 const snapshot = rows => JSON.stringify(rows.map(b => ({ id: b.record_id,
   at: Date.parse(b.datetime), staff: Number(b.staff_yc_id),
@@ -63,7 +65,7 @@ function rejection(salon, input, ctx) {
   if (!Array.isArray(ctx.liveBookings) || ctx.liveBookings.some(b => !Array.isArray(b.service_yc_ids))) return reject('proposal_bookings_unverified');
   if (snapshot(ctx.liveBookings) !== p.existing) {
     // A successful earlier attempt (including a lost response) may now be in
-    // CRM. Permit only this exact extra visit; the write guard returns its ID.
+    // the journal. Permit only this exact extra visit; the write guard returns its ID.
     const originalIds = new Set(JSON.parse(p.existing).map(b => String(b.id)));
     const added = ctx.liveBookings.filter(b => !originalIds.has(String(b.record_id)));
     const isTarget = b => b.service_yc_ids.length === 1 && Number(b.service_yc_ids[0]) === p.service_yc_id

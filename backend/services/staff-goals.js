@@ -5,6 +5,7 @@
 // category='goods' через связь с визитом), чтобы цифры совпадали.
 'use strict';
 const { db } = require('../db');
+const { totals } = require('./journal/staff-schedule');
 
 // ── Чистые помощники (unit-тесты: staff-goals.test.js) ─────────────
 
@@ -25,9 +26,8 @@ function elapsedDaysInMonth(month, todayIso) {
   return parseInt(todayIso.slice(8, 10), 10);
 }
 
-// Прогноз выручки на конец месяца. Приоритет — рабочие дни мастера из
-// staff_schedule (честнее при графике 2/2); если расписание не
-// синхронизировано — линейный run-rate по календарным дням.
+// Прогноз выручки учитывает смены журнала. Без графика прогноз строится
+// по календарным дням.
 function forecastMonthEnd(fact, workedDays, plannedDays, elapsedDays, totalDays) {
   const f = parseFloat(fact) || 0;
   if (workedDays > 0 && plannedDays > 0) return Math.round(f / workedDays * plannedDays);
@@ -39,7 +39,7 @@ function forecastMonthEnd(fact, workedDays, plannedDays, elapsedDays, totalDays)
 // Спека: docs/superpowers/specs/2026-06-12-goal-pace-analysis-design.md
 // → null            план не задан
 // → {status:'done', overPct}                 факт ≥ плана
-// → {status:'no_schedule', ratio}            график не синхронизирован
+// → {status:'no_schedule', ratio}            рабочие смены не указаны
 // → {status:'ahead'}                          прогноз ≥ 105% плана
 // → {status:'tight'|'behind', perShiftNeeded, remainingShifts}
 //   tight: 95–105%, behind: <95%. perShiftNeeded=null если смен не осталось.
@@ -94,19 +94,6 @@ async function fetchMonthFacts(salonId, from, to) {
   return map;
 }
 
-// Рабочие дни мастеров за месяц: planned — все дни с work_minutes>0,
-// worked — из них прошедшие (date <= uptoIso). Map<yc, {planned, worked}>.
-async function fetchScheduleDays(salonId, from, to, uptoIso) {
-  const rows = await db.any(
-    `SELECT yclients_staff_id AS yc,
-            COUNT(*) FILTER (WHERE work_minutes > 0)                      AS planned,
-            COUNT(*) FILTER (WHERE work_minutes > 0 AND date <= $4::date) AS worked
-     FROM staff_schedule
-     WHERE salon_id=$1 AND date BETWEEN $2::date AND $3::date
-     GROUP BY 1`, [salonId, from, to, uptoIso]);
-  return new Map(rows.map(r => [r.yc, { planned: parseInt(r.planned), worked: parseInt(r.worked) }]));
-}
-
 // ── Публичное API сервиса ───────────────────────────────────────────
 
 // Сводка для админки: все активные мастера салона с планами, фактами
@@ -114,20 +101,20 @@ async function fetchScheduleDays(salonId, from, to, uptoIso) {
 async function getGoalsOverview(salonId, month, todayIso) {
   const { from, to, daysTotal } = monthBounds(month);
   const elapsed = elapsedDaysInMonth(month, todayIso);
-  const upto = todayIso < to ? todayIso : to;
+  const roster = db.any(`SELECT id, yclients_staff_id, name, specialization FROM staff_members
+                        WHERE salon_id=$1 AND is_active=TRUE ORDER BY display_order, name`, [salonId]);
   const [staff, goalRows, facts, sched] = await Promise.all([
-    db.any(`SELECT id, yclients_staff_id, name, specialization FROM staff_members
-            WHERE salon_id=$1 AND is_active=TRUE ORDER BY display_order, name`, [salonId]),
+    roster,
     db.any(`SELECT staff_member_id, services_target, goods_target FROM staff_goals
             WHERE salon_id=$1 AND month=$2::date`, [salonId, from]),
     fetchMonthFacts(salonId, from, to),
-    fetchScheduleDays(salonId, from, to, upto),
+    roster.then(rows => totals(salonId, rows.map(s => s.yclients_staff_id), from, to, todayIso)),
   ]);
   const goalMap = new Map(goalRows.map(g => [g.staff_member_id, g]));
   return staff.map(sm => {
     const g  = goalMap.get(sm.id);
     const f  = facts.get(sm.yclients_staff_id) || { services: 0, goods: 0 };
-    const sc = sched.get(sm.yclients_staff_id) || { planned: 0, worked: 0 };
+    const sc = sched.get(Number(sm.yclients_staff_id)) || { planned: 0, worked: 0 };
     return {
       staff_member_id:   sm.id,
       name:              sm.name,
@@ -173,13 +160,12 @@ async function getGoalForStaff(salonId, staffMemberId, ycStaffId, month, todayIs
 
   const { from, to, daysTotal } = monthBounds(month);
   const elapsed = elapsedDaysInMonth(month, todayIso);
-  const upto = todayIso < to ? todayIso : to;
   const [facts, sched] = await Promise.all([
     fetchMonthFacts(salonId, from, to),
-    fetchScheduleDays(salonId, from, to, upto),
+    totals(salonId, [ycStaffId], from, to, todayIso),
   ]);
   const f  = facts.get(ycStaffId) || { services: 0, goods: 0 };
-  const sc = sched.get(ycStaffId) || { planned: 0, worked: 0 };
+  const sc = sched.get(Number(ycStaffId)) || { planned: 0, worked: 0 };
   const servicesForecast = forecastMonthEnd(f.services, sc.worked, sc.planned, elapsed, daysTotal);
   const goodsForecast    = forecastMonthEnd(f.goods,    sc.worked, sc.planned, elapsed, daysTotal);
   return {

@@ -23,8 +23,8 @@ async function run(salonId, input, ctx = {}) {
       || !ctx.liveBookings.length || ctx.liveBookings.some(b => !b.record_id || !Array.isArray(b.service_yc_ids) || !b.service_yc_ids.length)) {
     return reject('Сначала проверь номер пациента и его существующие записи. Дополнительный визит пока не подготовлен.');
   }
-  if (!Number.isInteger(input.service_yc_id) || input.service_yc_id <= 0
-      || !Number.isInteger(input.staff_yc_id) || input.staff_yc_id <= 0
+  if (!Number.isSafeInteger(input.service_yc_id) || input.service_yc_id === 0
+      || !Number.isSafeInteger(input.staff_yc_id) || input.staff_yc_id <= 0
       || !Number.isFinite(Date.parse(input.datetime))
       || (input.seance_length !== undefined && (!Number.isInteger(input.seance_length) || input.seance_length <= 0))) return reject('Некорректные параметры визита.');
   if (!ctx.slotEvidence || !ctx.slotEvidence.has(input.datetime, {

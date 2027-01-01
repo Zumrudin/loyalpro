@@ -27,9 +27,8 @@ async function load(query, id, lock) {
 async function inspect(query, id, target, cfg) {
   const salon = (await query('SELECT id,name FROM salons WHERE id=$1',[id])).rows[0];
   if (!salon) reject();
-  const local = await future(id,query);
-  const records = target === 'loyalpro' ? local : (await query(`SELECT raw_payload FROM records
-    WHERE salon_id=$1 AND visit_datetime>now() AND status<>'deleted' AND raw_payload IS NOT NULL`,[id])).rows.map(r=>r.raw_payload);
+  if (target !== 'loyalpro') reject();
+  const records = await future(id,query);
   const visits = new Map();
   let conflicts = 0;
   for (const raw of records) {
@@ -43,16 +42,6 @@ async function inspect(query, id, target, cfg) {
     .map(s=>key(s.staffId,s.phone,s.visitAt)));
   for (const s of visits.values()) {
     if (s.recordId<0 && !s.deleted && s.attendance!==-1 && positive.has(key(s.staffId,s.phone,s.visitAt))) conflicts++;
-  }
-  // An unlinked local record cannot safely be handed back to the YC mirror.
-  if (target === 'yclients' && cfg.event_source === 'loyalpro') {
-    for (const raw of local) {
-      const current = recordSnapshot({data:raw});
-      const other = visits.get(current.recordId);
-      if (!other && (current.deleted || current.attendance===-1)) continue;
-      if (!other || current.visitAt !== other.visitAt || current.phone !== other.phone ||
-          current.attendance !== other.attendance || current.deleted !== other.deleted) conflicts++;
-    }
   }
   const jobs = (await query(`SELECT id,rule_id,trigger_type,yclients_record_id,visit_datetime,status,
       phone,decision_reason,channel_used,sent_at,scheduled_at FROM notification_jobs WHERE salon_id=$1
@@ -152,7 +141,9 @@ function changeMode(id,previous,next,write) {
     if (next==='off') {
       await query(`UPDATE notification_jobs SET status='cancelled',decision_reason='режим выключен'
         WHERE salon_id=$1 AND status='pending' AND trigger_type<>'visit_reminder'`,[id]);
-      await query(`UPDATE notification_local_events SET processed_at=now(),snapshot=NULL
+      await query(`UPDATE notification_local_events SET source_version=0,
+          processed_at=CASE WHEN snapshot->>'postVisit'='true' THEN NULL ELSE now() END,
+          snapshot=CASE WHEN snapshot->>'postVisit'='true' THEN snapshot ELSE NULL END
         WHERE salon_id=$1 AND processed_at IS NULL`,[id]);
     } else if (previous==='off') {
       await query(`UPDATE notification_jobs SET status='cancelled',decision_reason='пропущено при отключении'

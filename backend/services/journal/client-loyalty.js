@@ -1,11 +1,6 @@
 'use strict';
-// «Лояльность» клиента в карточке записи журнала: карты лояльности, абонементы
-// и сертификаты. К живым данным YClients добавляем локальные абонементы
-// и историю операций карты из loyalty_card_transactions.
-// Каждая часть читается отдельно: сбой одной (null + текст в errors) не прячет
-// остальные. Отдаются ВСЕ элементы с флагом active, фильтр «только активные» — на фронте.
+// Local balances, passes and masked certificate data for the visit card.
 const { db } = require('../../db');
-const { ycGet, ycGetClientCardsStrict, ycSearchClientIdByPhone } = require('../yclients');
 const passes = require('../abonements/journal');
 const clientSummary = require('./client-summary');
 const m = require('./model');
@@ -78,46 +73,36 @@ function historyFor(card, rows, linkedCardId) {
 }
 
 async function load(salonId, query = {}, deps = {}) {
-  const yc = { ycGet, ycGetClientCardsStrict, ycSearchClientIdByPhone, ...deps };
-  const { salon, client, yc: resolvedYcId, ph } = await clientSummary.resolveClient(salonId, query);
-  const requestedYcId = query.ycClientId != null && query.ycClientId !== '' ? Number(query.ycClientId) : null;
-  // The cards endpoint has no company id in its path. Never send it a client id
-  // unless that id was linked by a tenant-scoped clients lookup. A phone can be
-  // resolved safely below through YClients' company-scoped client search.
-  if (requestedYcId != null && (!client || Number(client.yclients_client_id) !== requestedYcId) && !ph) {
-    m.fail('Клиент не найден.', 404);
-  }
-  const ycId0 = requestedYcId != null && (!client || Number(client.yclients_client_id) !== requestedYcId)
-    ? null : resolvedYcId;
+  const { client, ph } = await clientSummary.resolveClient(salonId, query);
+  if (!client && query.ycClientId) m.fail('Клиент не найден.', 404);
   const todayKey = mskToday(deps.now || new Date());
   const errors = {};
-  const live = !!salon.yclients_company_id;
-
-  let linkedCardId = null;
-  let historyRows = [];
+  let cards = [], certificates = [];
   if (client) {
-    linkedCardId = (await db.oneOrNone(LINKED_CARD_SQL, [salonId, client.id]))?.yclients_card_id ?? null;
-    historyRows = await db.any(HISTORY_SQL, [salonId, client.id]);
-  }
-
-  let cards = null;
-  if (live) {
     try {
-      let ycId = ycId0;
-      if (!ycId && ph) ycId = await yc.ycSearchClientIdByPhone(salon, ph);
-      cards = ycId ? (await yc.ycGetClientCardsStrict(salon, ycId)).map(c => cardView(c, linkedCardId)) : [];
-      for (const c of cards) c.history = historyFor(c, historyRows, linkedCardId);
-    } catch (_) { cards = null; errors.cards = 'Не удалось получить карты лояльности.'; }
-  } else errors.cards = 'Салон не подключён к YClients.';
-
-  let certificates = null;
-  if (live && ph) {
-    try {
-      const list = await yc.ycGet(salon, '/loyalty/certificates/', { company_id: salon.yclients_company_id, phone: ph });
-      certificates = (Array.isArray(list) ? list : []).map(c => certificateView(c, todayKey));
-    } catch { errors.certificates = 'Не удалось получить сертификаты.'; }
-  } else {
-    errors.certificates = live ? 'Телефон клиента неизвестен.' : 'Салон не подключён к YClients.';
+      const linked = await db.oneOrNone(LINKED_CARD_SQL, [salonId, client.id]);
+      if (linked?.yclients_card_id != null || client.bonus_balance != null) {
+        const card = cardView({ id: linked?.yclients_card_id, balance: client.bonus_balance,
+          visits_count: client.visits_count }, linked?.yclients_card_id);
+        card.history = historyFor(card, await db.any(HISTORY_SQL, [salonId, client.id]), linked?.yclients_card_id);
+        cards.push(card);
+      }
+    } catch {
+      cards = null;
+      errors.cards = 'Не удалось загрузить баланс.';
+    }
+    if (deps.viewCertificates) {
+      try {
+        const result = await require('../certificates').forClient(require('../../db').pool, salonId, null, { id: client.id });
+        certificates = result.items.map(item => certificateView({
+          id: item.id, number: item.code, balance: item.balance, status: { slug: item.status },
+          created_date: mskToday(new Date(item.soldAt)), expiration_date: item.expiresOn,
+        }, todayKey));
+      } catch {
+        certificates = null;
+        errors.certificates = 'Не удалось загрузить сертификаты.';
+      }
+    }
   }
 
   let abonements = [];

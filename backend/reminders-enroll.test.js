@@ -2,6 +2,8 @@
 // Планирование напоминаний по вебхуку записи. Все зависимости инжектируются —
 // БД и сеть не трогаются. Проверки идут по подстрокам SQL в вызовах db, как в
 // care-worker.test.js.
+jest.mock('./services/yclients', () => ({ ycGet: jest.fn(() => { throw new Error('Unexpected external request'); }) }));
+const { ycGet } = require('./services/yclients');
 const enroll = require('./services/reminders/enroll');
 
 const SALON = { id: 1, yclients_company_id: 100 };
@@ -276,5 +278,53 @@ describe('handleAttribution', () => {
     const upd = sqlsOf(calls, /UPDATE reminder_queue[\s\S]*conversion_record_id/i);
     expect(upd).toHaveLength(1);
     expect(upd[0].params[2]).toBe(false);
+  });
+});
+
+describe('local reminder enrollment and attribution', () => {
+  const phone = '70000000000';
+  const data = { id: -20, local_client_id: 8, datetime: '2031-02-02T10:00:00+03:00', attendance: 1,
+    client: { phone }, staff_id: 9, services: [{ id: -7, title: 'Услуга' }] };
+  const conditions = { logic: 'and', items: [{ type: 'category', ids: [-5] }] };
+  function storage() {
+    return {
+      any: jest.fn(async sql => {
+        if (sql.includes('FROM reminder_rules')) return [{ ...RULE, conditions }];
+        if (sql.includes('FROM reminder_queue q')) return [{ id: 11, rule_id: 5, conditions, sent_at: new Date() }];
+        if (sql.includes('FROM service_catalog')) return [{ service: -7, category: -5 }];
+        return [];
+      }),
+      oneOrNone: jest.fn(async sql => sql.includes('FROM clients') ? { id: 8, phone } : null),
+      query: jest.fn(),
+    };
+  }
+
+  test('local completed visit can queue using staff and service IDs without external IDs', async () => {
+    const db = storage();
+    await enroll.handleRecordEvent({ id: 7 }, { status: 'update', data }, { db });
+    expect(db.oneOrNone).toHaveBeenCalledWith(expect.stringMatching(/salon_id = \$1 AND id = \$2/), [7, 8]);
+    expect(db.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO reminder_queue'),
+      [7, 5, RULE.title, 8, phone, null, -20, '2031-02-02T07:00:00.000Z', null,
+       JSON.stringify(data.services), new Date('2031-03-04T08:00:00Z')]);
+    expect(ycGet).not.toHaveBeenCalled();
+  });
+
+  test('attribution uses the local rule category and excludes an already attributed visit in that salon', async () => {
+    const db = storage();
+    await enroll.handleAttribution({ id: 7 }, { status: 'create', data }, { db });
+    expect(db.any).toHaveBeenCalledWith(expect.stringContaining('prev.conversion_record_id = $3'), [7, phone, -20]);
+    expect(db.query).toHaveBeenCalledWith(expect.stringContaining('AND salon_id = $4'), [11, -20, true, 7]);
+    expect(ycGet).not.toHaveBeenCalled();
+  });
+
+  test('deleting a paid local visit cancels its own anchor and leaves attribution alone', async () => {
+    const db = storage();
+    const cancelled = { status: 'delete', data: { ...data, paid_full: 1 } };
+    await enroll.handleRecordEvent({ id: 7 }, cancelled, { db });
+    await enroll.handleAttribution({ id: 7 }, cancelled, { db });
+    expect(db.query).toHaveBeenCalledTimes(1);
+    expect(db.query).toHaveBeenCalledWith(expect.stringContaining('salon_id = $1 AND anchor_record_id = $2'),
+      [7, -20, expect.any(String)]);
+    expect(db.any).not.toHaveBeenCalled();
   });
 });

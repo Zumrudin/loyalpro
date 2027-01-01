@@ -104,11 +104,6 @@ body[data-page="work-schedule"] #pgHero { display:none }
 #work-schedule-root .ws-scroll .ws-shift { background:var(--ws-green); color:var(--ws-ink) }
 .ws-shift hr { margin:4px 0; border:none; border-top:1px solid currentColor; opacity:.35 }
 .ws-bottom { display:flex; align-items:center; justify-content:space-between; width:100%; padding:0 2px; font-weight:600; color:var(--ws-ink) }
-.ws-result [data-sync] { display:inline-block; width:8px; height:8px; border-radius:50%; background:#b46b00 }
-.ws-bottom [data-sync] { margin-left:auto }
-.ws-result [data-sync="failed"] { background:#cc2f37 }
-.ws-result [data-sync="done"] { background:#198242 }
-.ws-result [data-sync="running"] { background:#396bc5 }
 .ws-legend { flex-wrap:wrap; padding:12px 10px; color:var(--t2); font-size:12px }
 @container (max-width:920px) {
   .ws-filter { width:auto }

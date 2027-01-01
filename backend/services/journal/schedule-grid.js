@@ -52,10 +52,8 @@ async function load(salonId, query, scope, showStats, editSchedule) {
       if (!scope.date(date)) return { date, known: false, locked: true, slots: [], records: null };
       const rows = lookup(id, date);
       const day = canonicalDay(id, date, rows);
-      const known = rows.length > 0;
-      const sync = rows[0]?._sync?.status;
-      return { date, known, slots: day.slots, records: showStats ? counts.get(keyOf(id, date)) || 0 : null,
-        ...(sync && { sync }), ...(known && editSchedule && { baseVersion: versionOf(day) }) };
+      return { date, known: true, slots: day.slots, records: showStats ? counts.get(keyOf(id, date)) || 0 : null,
+        ...(editSchedule && { baseVersion: versionOf(day) }) };
     });
     return { id, name: String(s.name || 'Сотрудник'), position: profile.specialization || '', avatar: profile.avatar || null, days };
   });

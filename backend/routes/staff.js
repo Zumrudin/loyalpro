@@ -6,7 +6,7 @@ const multer  = require('multer');
 const { db }  = require('../db');
 const { auth } = require('../middleware/auth');
 const finOps = require('../services/finance-ops');
-const { getStaffList, computeStaffMetrics, computeStaffSparklines, syncStaffData, syncGoodsSales } = require('../services/staff');
+const { getStaffList, computeStaffMetrics, computeStaffSparklines, syncGoodsSales } = require('../services/staff');
 const { imageFileFilter, validateImageBuffer, getExt } = require('../utils/upload-validator');
 const { createLogger } = require('../logger');
 const logger = createLogger('Staff');
@@ -169,14 +169,22 @@ router.get('/staff-analytics/salon-avg', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.post('/staff-analytics/sync', auth, async (req, res) => {
+router.post('/staff-analytics/sync', auth, (_req, res) => res.sendStatus(410));
+
+const directoryHandler = write => async (req, res) => {
+  if (req.user.role !== 'owner') return res.sendStatus(403);
+  res.set('Cache-Control', 'no-store');
   try {
-    const salon = await db.one('SELECT * FROM salons WHERE id=$1', [req.user.salonId]);
-    if (!salon?.yclients_company_id) return res.status(400).json({ error: 'YClients не настроен' });
-    syncStaffData(salon).catch(e => logger.error('StaffSync manual', e.message));
-    res.json({ ok: true, message: 'Синхронизация запущена' });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+    const directories = require('../services/journal/directories');
+    const salonId = req.user.salonId;
+    res.json(write ? await directories.save(salonId, req.params.kind, req.body) : await directories.list(salonId));
+  } catch (e) {
+    if (e instanceof require('../services/journal/model').JournalError) return res.status(e.status).json({ error: e.message });
+    res.status(500).json({ error: 'Ошибка справочника журнала.' });
+  }
+};
+router.get('/journal-directories', auth, directoryHandler(false));
+router.post('/journal-directories/:kind', auth, directoryHandler(true));
 
 // ── Планы на месяц («Цель месяца») ──────────────────────────────
 const { getGoalsOverview, upsertGoal } = require('../services/staff-goals');

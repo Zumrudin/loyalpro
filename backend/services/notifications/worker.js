@@ -102,6 +102,7 @@ const LEASE_SQL = `
    WHERE j.id IN (
      SELECT id FROM notification_jobs
       WHERE status = 'pending' AND scheduled_at <= NOW()
+        AND (event_source='loyalpro' OR meta->>'test'='true')
         AND (last_attempt_at IS NULL OR last_attempt_at < NOW() - make_interval(secs => $1))
         AND salon_id IN (SELECT salon_id FROM notification_settings WHERE mode IN ('shadow','live'))
       ORDER BY scheduled_at ASC, id ASC
@@ -349,6 +350,7 @@ async function processOne(job, cfg) {
   // настроек (30 с) отстал. Отсюда и откат попытки — страховка.
   if (mode !== 'live' && mode !== 'shadow') { await releaseLease(job); return; }
 
+  if (!job.meta?.test && job.event_source === 'yclients') return;
   if (!job.meta?.test && job.source_version &&
       (job.source_version !== cfg.source_version || job.event_source !== cfg.event_source)) return;
   const stale = await staleReason(job);
@@ -549,15 +551,13 @@ let _inFlight = false;
 function startNotificationWorker() {
   if (_running) return;
   _running = true;
-  if (!transport.configured()) {
-    log.warn('ни CHATPUSH_INSTANCE_TOKEN, ни MESSAGING_GATEWAY_URL не заданы — notification worker disabled');
-    return;
-  }
+  const deliver = transport.configured();
+  if (!deliver) log.warn('Delivery disabled. Local enrollment remains active.');
   setInterval(() => {
     if (_inFlight) return;
     _inFlight = true;
     require('./local-consumer').drain().catch(() => log.error('local_notification_tick_failed'))
-      .then(processTick).catch(() => log.error('notification_tick_failed')).finally(() => { _inFlight = false; });
+      .then(() => deliver && processTick()).catch(() => log.error('notification_tick_failed')).finally(() => { _inFlight = false; });
   }, TICK_MS);
   log.info(`Notification worker started (tick=${TICK_MS}ms)`);
 }

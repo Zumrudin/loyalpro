@@ -3,10 +3,8 @@ const router = require('express').Router();
 const { auth, requireRole } = require('../middleware/auth');
 const service = require('../services/journal');
 const m = require('../services/journal/model');
-const payments = require('../services/journal/payments');
 const paymentsLocal = require('../services/journal/payments-local');
 const sessions = require('../services/journal/sessions');
-const dispatch = require('../services/journal/dispatch');
 const month = require('../services/journal/month');
 const history = require('../services/journal/history');
 const clientSummary = require('../services/journal/client-summary');
@@ -69,11 +67,9 @@ const handle = fn => async (req, res) => {
     res.status(502).json({ error: 'Не удалось загрузить данные. Обновите журнал.', code: 'unavailable' });
   }
 };
-router.get('/operations/pending', requireRole('owner'), handle(req => service.pending(req.user.salonId)));
-router.post('/operations/review', requireRole('owner'), handle(req => {
-  if (req.body?.checkedInYclients !== true || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.body.operationId || '')) m.fail('Подтвердите сверку операции в YClients.');
-  return service.review(req.user.salonId, req.user.userId || req.user.id, req.body.operationId);
-}));
+const syncDisabled = handle(() => m.fail('Журнал работает в LoyalPro. Отправка отключена.', 410, 'journal_sync_disabled'));
+router.get('/operations/pending', requireRole('owner'), syncDisabled);
+router.post('/operations/review', requireRole('owner'), syncDisabled);
 const withPassAccess = fn => handle(async req => fn(req, await getAbonementAccess(req.user)));
 async function checkRecord(req, id) {
   if (req.scope.limited) req.scope.check(await service.detail(req.user.salonId, id));
@@ -116,7 +112,7 @@ router.post('/payments/:id/certificates', handle(async req => {
 }));
 const localSessionsOnly = handle(() => m.fail('Сохраните изменения через форму журнала LoyalPro.', 410, 'local_sessions_only'));
 router.post('/payments', localSessionsOnly);
-router.post('/payments/review', requireRole('owner'), handle(req => payments.review(req.user.salonId, req.user.userId || req.user.id, req.body)));
+router.post('/payments/review', requireRole('owner'), syncDisabled);
 // Appointment sessions use local data.
 router.post('/sessions/validate', withPassAccess(async (req, rights) => {
   const session = await paymentSession(req, rights);
@@ -131,25 +127,19 @@ router.post('/sessions', withPassAccess(async (req, rights) => {
 }));
 router.get('/staff-schedule', handle(req => scheduleGrid.load(req.user.salonId, req.query, req.scope,
   req.journalAccess.showStats, req.journalAccess.editSchedule)));
-// Saved locally only; explicit dispatch executes the stored full-day snapshot.
-router.get('/staff-schedule/changes', requireRole('owner', 'admin'), handle(req => staffSchedule.changes(req.user.salonId)));
-for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), handle(req =>
-  staffSchedule.recover(req.user.salonId, m.positiveId(req.params.id), action)));
+router.get('/staff-schedule/changes', requireRole('owner', 'admin'), syncDisabled);
+for (const action of ['retry', 'dismiss']) router.post('/staff-schedule/:id/' + action, requireRole('owner', 'admin'), syncDisabled);
 router.post('/staff-schedule', handle(req => {
   const change = staffSchedule.parse(req.body);
   req.scope.check(change);
   return staffSchedule.enqueue(req.user.salonId, req.user.userId || req.user.id, change);
 }));
-router.get('/dispatch/summary', handle(req => dispatch.summary(req.user.salonId)));
-router.get('/dispatch/preview', handle(req => dispatch.preview(req.user.salonId, req.query)));
-router.post('/dispatch', handle(async req => {
-  const out = await dispatch.release(req.user.salonId, req.body);
-  if (out.packages) require('../services/journal/outbox-worker').kick();
-  return out;
-}));
-router.get('/dispatch/:id', handle(req => dispatch.progress(req.user.salonId, req.params.id)));
-router.post('/sessions/:id/retry', handle(req => sessions.retry(req.user.salonId, m.positiveId(req.params.id))));
-router.post('/sessions/:id/dismiss', handle(req => sessions.dismiss(req.user.salonId, m.positiveId(req.params.id))));
+router.get('/dispatch/summary', syncDisabled);
+router.get('/dispatch/preview', syncDisabled);
+router.post('/dispatch', syncDisabled);
+router.get('/dispatch/:id', syncDisabled);
+router.post('/sessions/:id/retry', syncDisabled);
+router.post('/sessions/:id/dismiss', syncDisabled);
 function allowedDate(req) {
   const day = m.dateKey(req.query.date);
   if (!req.scope.date(day)) scope.deny();
@@ -246,7 +236,9 @@ router.get('/clients/visits', handle(async req => {
   if (!['owner', 'admin'].includes(req.user.role)) delete data.clientId;
   return req.scope.limited ? { ...data, entries: data.entries.filter(req.scope.visible) } : data;
 }));
-router.get('/clients/loyalty', withPassAccess((req, rights) => clientLoyalty.load(req.user.salonId, req.query, passAccess(rights))));
+router.get('/clients/loyalty', withPassAccess(async (req, rights) => clientLoyalty.load(req.user.salonId, req.query, {
+  ...passAccess(rights), viewCertificates: (await getCertificateAccess(req.user)).viewCertificates,
+})));
 router.get('/slots', handle(async req => {
   const draft = { date: m.dateKey(req.query.date), staffId: m.positiveId(req.query.staffId) };
   if (req.query.recordId) draft.recordId = m.nonZeroId(req.query.recordId);

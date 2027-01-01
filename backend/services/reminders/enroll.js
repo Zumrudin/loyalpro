@@ -1,7 +1,6 @@
 'use strict';
 // Планирование напоминаний о повторном визите и атрибуция конверсии.
-// Зовётся из routes/webhook.js на resource='record', в собственном try/catch:
-// падение напоминаний не должно ронять «Заботу» и начисление кэшбэка.
+// Обработчики сохраняют изменения в том же хранилище, что и вызывающая транзакция.
 //
 // Планирование ЧИСТО СОБЫТИЙНОЕ — бэкфилла нет, для догона по базе есть
 // отдельная ручка (services/reminders/preview.js + routes/reminders.js).
@@ -12,17 +11,18 @@
 // attendance=-1.
 
 const { db: realDb } = require('../../db');
-const { evaluateRule, getServiceCategoryMap } = require('../notifications');
+const { evaluateRule } = require('../notifications');
 const { normalizePhoneKey } = require('../agent-gate');
-const { parseVisitAt, computeScheduledAt } = require('../care/schedule');
-const { classifyRecordEvent } = require('../care/enroll');
+const { computeScheduledAt } = require('../care/schedule');
+const { loadCategoryMap, visitAt: journalVisitAt } = require('../care/context');
+const { classifyRecordEvent, enrollmentContact, localClientId } = require('../care/enroll');
 const { recordContext, visitReallyHappened } = require('./eligibility');
 const { pickAttributionRow } = require('./attribution');
 const { createLogger } = require('../../logger');
 
 const defaultDeps = {
   db: realDb,
-  getCatMap: (salon) => getServiceCategoryMap(salon),
+  getCatMap: (salon, db) => loadCategoryMap(salon.id, db),
   log: createLogger('Reminders'),
 };
 
@@ -39,11 +39,12 @@ async function handleRecordEvent(salon, payload, deps = defaultDeps) {
   const d = { ...defaultDeps, ...deps };
   const { db, log } = d;
   const data = (payload && payload.data) || {};
-  if (!data.id) return;
+  const recordId = Number(data.id);
+  if (!Number.isSafeInteger(recordId) || recordId === 0) return;
 
   const kind = classifyRecordEvent(data, payload && payload.status);
   if (kind === 'unenroll') {
-    await cancelForRecord(db, salon.id, data.id, 'запись отменена/неявка');
+    await cancelForRecord(db, salon.id, recordId, 'запись отменена/неявка');
     return;
   }
   if (kind !== 'enroll') return;
@@ -53,10 +54,12 @@ async function handleRecordEvent(salon, payload, deps = defaultDeps) {
     [salon.id]);
   if (!rules.length) return;
 
-  const phone = normalizePhoneKey(data.client && data.client.phone);
-  if (!phone) { log.info(`record=${data.id}: нет телефона — напоминание невозможно`); return; }
+  const contact = await enrollmentContact(db, salon.id, data);
+  if (!contact) return;
+  const { client, phone } = contact;
+  const ycClientId = localClientId(data) == null ? data.client?.id : client?.yclients_client_id;
 
-  const catMap = await d.getCatMap(salon).catch(() => new Map());
+  const catMap = await d.getCatMap(salon, db);
   const ctx = recordContext(data, catMap);
   const matched = rules.filter(r => {
     try { return evaluateRule(r.conditions, ctx); }
@@ -64,19 +67,7 @@ async function handleRecordEvent(salon, payload, deps = defaultDeps) {
   });
   if (!matched.length) return;
 
-  // Фолбэк по телефону — как в care/enroll.js: несинкнутый клиент не должен
-  // проскочить мимо чёрного списка.
-  const client = await db.oneOrNone(
-    `SELECT id, name, is_blacklisted FROM clients
-      WHERE salon_id = $1 AND (yclients_client_id = $2 OR phone = $3)
-      ORDER BY (yclients_client_id = $2) DESC NULLS LAST
-      LIMIT 1`,
-    [salon.id, data.client && data.client.id, phone]);
-  if (client && client.is_blacklisted) {
-    log.info(`record=${data.id}: клиент в ЧС — напоминания не планируем`); return;
-  }
-
-  const visitAt = parseVisitAt(data.date);
+  const visitAt = journalVisitAt(data);
   const services = (Array.isArray(data.services) ? data.services : [])
     .map(s => ({ id: s && s.id, title: s && s.title })).filter(s => s.title);
 
@@ -114,8 +105,8 @@ async function handleRecordEvent(salon, payload, deps = defaultDeps) {
       `UPDATE reminder_suppressions
           SET muted = FALSE, reset_at = NOW(), updated_at = NOW(),
               reason = 'клиент пришёл на визит'
-        WHERE rule_id = $1 AND phone = $2 AND muted = TRUE AND source = 'auto'`,
-      [rule.id, phone]);
+        WHERE rule_id = $1 AND phone = $2 AND muted = TRUE AND source = 'auto' AND salon_id = $3`,
+      [rule.id, phone, salon.id]);
 
     // 2) Прежние запланированные строки от БОЛЕЕ РАННИХ визитов устарели.
     //    Условие по anchor_visit_at обязательно: правка старой записи может
@@ -128,7 +119,7 @@ async function handleRecordEvent(salon, payload, deps = defaultDeps) {
           WHERE salon_id = $1 AND rule_id = $2 AND phone = $3
             AND status = 'scheduled' AND anchor_record_id <> $4
             AND (anchor_visit_at IS NULL OR anchor_visit_at < $5)`,
-        [salon.id, rule.id, phone, data.id, visitAt]);
+        [salon.id, rule.id, phone, recordId, visitAt]);
     }
 
     // 3) Планируем. ON CONFLICT — дедуп ретраев вебхука.
@@ -142,10 +133,10 @@ async function handleRecordEvent(salon, payload, deps = defaultDeps) {
          (salon_id, rule_id, rule_title, client_id, phone, yclients_client_id,
           anchor_record_id, anchor_visit_at, anchor_staff_name, anchor_services,
           scheduled_at, source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,'webhook')
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,'loyalpro')
        ON CONFLICT (rule_id, anchor_record_id) DO NOTHING`,
       [salon.id, rule.id, rule.title, client ? client.id : null, phone,
-       (data.client && data.client.id) || null, data.id, visitAt ? visitAt.toISOString() : null,
+       ycClientId || null, recordId, visitAt ? visitAt.toISOString() : null,
        (data.staff && data.staff.name) || null, JSON.stringify(services), at]);
     log.info(`rule #${rule.id} «${rule.title}»: напоминание record=${data.id} на ${at.toISOString()}`);
   }
@@ -161,7 +152,8 @@ async function handleAttribution(salon, payload, deps = defaultDeps) {
   const d = { ...defaultDeps, ...deps };
   const { db, log } = d;
   const data = (payload && payload.data) || {};
-  if (!data.id) return;
+  const recordId = Number(data.id);
+  if (!Number.isSafeInteger(recordId) || recordId === 0) return;
 
   // Визит по приведённой записи состоялся — размечаем «дошёл». Не на
   // status='create': на этот момент ни у одной строки ещё не может стоять
@@ -176,11 +168,12 @@ async function handleAttribution(salon, payload, deps = defaultDeps) {
     await db.query(
       `UPDATE reminder_queue SET visited_at = NOW()
         WHERE salon_id = $1 AND conversion_record_id = $2 AND visited_at IS NULL`,
-      [salon.id, data.id]);
+      [salon.id, recordId]);
   }
-  if (payload && payload.status === 'delete') return;
+  if (payload?.status === 'delete' || data.deleted === true) return;
 
-  const phone = normalizePhoneKey(data.client && data.client.phone);
+  const phone = localClientId(data) == null ? normalizePhoneKey(data.client?.phone)
+    : (await enrollmentContact(db, salon.id, data))?.phone;
   if (!phone) return;
 
   // Кандидаты: отправленные напоминания клиента без отметки конверсии.
@@ -190,15 +183,17 @@ async function handleAttribution(salon, payload, deps = defaultDeps) {
     `SELECT q.id, q.rule_id, q.sent_at, q.conversion_record_id,
             r.conditions, r.attribution_days
        FROM reminder_queue q
-       JOIN reminder_rules r ON r.id = q.rule_id
+       JOIN reminder_rules r ON r.id = q.rule_id AND r.salon_id = q.salon_id
       WHERE q.salon_id = $1 AND q.phone = $2 AND q.status = 'sent'
         AND q.conversion_record_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM reminder_queue prev
+          WHERE prev.salon_id = q.salon_id AND prev.conversion_record_id = $3)
       ORDER BY q.sent_at DESC
       LIMIT 20`,
-    [salon.id, phone]);
+    [salon.id, phone, recordId]);
   if (!rows.length) return;
 
-  const catMap = await d.getCatMap(salon).catch(() => new Map());
+  const catMap = await d.getCatMap(salon, db);
   const win = pickAttributionRow(rows, data, catMap, Date.now());
   if (!win) return;
 
@@ -209,8 +204,8 @@ async function handleAttribution(salon, payload, deps = defaultDeps) {
             -- числом): отметить «дошёл» больше будет негде — отдельный UPDATE
             -- visited_at на status='create' не выполняется (см. гейт выше).
             visited_at = CASE WHEN $3 THEN NOW() ELSE visited_at END
-      WHERE id = $1 AND conversion_record_id IS NULL`,
-    [win.id, data.id, visitReallyHappened(data, payload && payload.status)]);
+      WHERE id = $1 AND conversion_record_id IS NULL AND salon_id = $4`,
+    [win.id, recordId, visitReallyHappened(data, payload?.status), salon.id]);
   log.info(`конверсия: напоминание #${win.id} привело запись ${data.id}`);
 }
 

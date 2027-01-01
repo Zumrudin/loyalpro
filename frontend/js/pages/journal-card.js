@@ -41,7 +41,7 @@ function jrExtraComment(id, record, canEdit) {
   if (record.comment && (record.appointmentAccess || journal.data?.appointmentAccess)) {
     const parts = record.recordComments || [{ text: record.comment }];
     const canRemove = id !== 'jrComment' && record.id && jrAppointmentAllows('deleteOwnRecordComment', record)
-      && !record.deleted && !record.paid && !jrLocked(record);
+      && !record.deleted && !record.paid && !jrNeedsReview(record);
     const saved = parts.map(part => `<span style="display:block;white-space:pre-wrap;overflow-wrap:anywhere">${jrEscape(part.text)}${part.removeKey && canRemove
       ? ` <button type="button" class="btn btn-sec" data-jr-remove-comment="${jrEscape(part.removeKey)}">Удалить свой комментарий</button>` : ''}</span>`).join('');
     return saved + `<textarea id="${id}" rows="3" maxlength="1000" placeholder="Добавить комментарий"${canEdit ? '' : ' hidden readonly'}>${jrEscape(record.appendComment || '')}</textarea>`;
@@ -377,7 +377,7 @@ const jrRecordTotal = record => (record?.services || []).reduce((sum, s) => sum 
 const jrRecordDue = record => record?.paymentSummary?.due ?? jrRecordTotal(record);
 // live: the record card (quick buttons work); otherwise a read-only copy (move form).
 function jrPaymentPanel(record, live = false) {
-  const payable = live && record && !record.deleted && record.attendance !== -1;
+  const payable = live && record && !record.deleted && record.attendance !== -1 && !jrNeedsReview(record);
   const due = jrRecordDue(record);
   if (record?.paidFull && !record.paymentSync) {
     const amount = record.paymentSummary?.paidConfirmed ?? jrRecordTotal(record);
@@ -390,18 +390,17 @@ function jrPaymentPanel(record, live = false) {
     : `<button type="button" class="jr-quick-pay jr-placeholder" disabled title="${record ? 'Оплата этой записи недоступна' : 'Оплата после создания записи'}">${jrIcon(icon)}<span>${title}</span><small>${sub}</small></button>`;
   return `<section class="jr-payment-panel"><div class="jr-pay-due">${head}</div>${record?.paid && !record.paidFull ? '<p class="jr-hint">Есть оплаты — подробности в «Все способы».</p>' : ''}
     ${(record?.paymentDetails || []).map(p => `<div class="jr-paid-row"><span>${jrEscape(p.title)}</span><strong>${jrRub(p.amount)}</strong></div>`).join('')}
-    ${record?.paymentSummary?.breakdownIncomplete ? '<p class="jr-hint">Оплата учтена. Детализация из YClients получена не полностью.</p>' : ''}
+    ${record?.paymentSummary?.breakdownIncomplete ? '<p class="jr-hint">Оплата учтена. Полная детализация недоступна.</p>' : ''}
     <div class="jr-pay-quick-head"><span>Быстрая оплата</span><button type="button" class="jr-link-btn jr-placeholder" disabled title="Настройка быстрой оплаты — скоро появится в журнале">${jrIcon('sliders')}<span>Настроить</span></button></div>
     <div class="jr-pay-quick">${tile('card', 'card', 'Карта', 'Расчётный счёт')}${tile('cash', 'cash', 'Наличные', 'Основная касса')}${tile('all', 'wallet', 'Все способы', 'Бонусы, частичная оплата', 'jrPaymentOpen')}</div></section>`;
 }
 function jrStatusBar(record, canEdit = false) {
-  if (record?.deleted) return `<div class="jr-status-bar"><span class="jr-state-pill is-current">${['queued', 'running'].includes(record.sync?.status) ? record.sync?.status === 'running' ? 'Удаляется…' : 'Удалена (ждёт отправки)' : 'Запись удалена'}</span></div>`;
+  if (record?.deleted) return '<div class="jr-status-bar"><span class="jr-state-pill is-current">Запись удалена</span></div>';
   const current = record ? record.attendance : 0;
   const states = [[0,'Ожидание','clock'],[1,'Пришёл','plus'],[-1,'Не пришёл','minus'],[2,'Подтвердил','check']];
   return `<div class="jr-status-bar" aria-label="Статус визита">${states.map(([value,label,icon]) => {
     if (value === current && !canEdit) return `<span class="jr-state-pill is-current" aria-current="true">${jrIcon(icon)}${label}</span>`;
     if (canEdit) return `<button type="button" data-attendance="${value}" class="jr-state-pill${value === current ? ' is-current' : ''}"${value === current ? ' aria-current="true"' : ''}>${jrIcon(icon)}${label}</button>`;
-    if (jrSyncing(record)) return `<button type="button" class="jr-state-pill" disabled title="Идёт отправка изменений">${jrIcon(icon)}${label}</button>`;
     if (record?.paid) return `<button type="button" class="jr-state-pill" disabled title="Сначала удалите оплаты визита">${jrIcon(icon)}${label}</button>`;
     return jrStub(label,icon,'jr-state-pill');
   }).join('')}</div>`;
@@ -452,31 +451,22 @@ function jrCardServiceMeta(service, staffId) {
   const price = specific?.priceMin ?? service.priceMin, max = specific?.priceMax ?? service.priceMax;
   return [duration, price != null ? (max > price ? 'от ' : '') + Number(price).toLocaleString('ru-RU') + ' ₽' : ''].filter(Boolean).join(' · ');
 }
-// Outbox package that could not be delivered to YClients: reason + safe next steps.
-function jrSyncAlert(record) {
-  const sync = record?.sync;
-  if (sync?.status !== 'failed') return '';
-  const uncertain = sync.errorCode === 'uncertain';
-  const canRecover = !uncertain && jrCanDispatchSchedule() && jrCanMove(record);
-  return `<div class="jr-sync-alert" role="alert"><strong>Ошибка отправки: ${jrEscape(sync.errorText || 'причина неизвестна')}</strong>${uncertain ? '<p>Нужна сверка — владелец: кнопка «Сверка операций».</p>' : ''}<div class="jr-actions">${!canRecover ? '' : '<button type="button" class="btn btn-sec" id="jrSyncRetry">Повторить отправку</button>'}${!canRecover ? '' : `<button type="button" class="btn btn-sec" id="jrSyncDismiss">${Number(record.id) < 0 ? 'Убрать из журнала' : 'Отменить неотправленные изменения'}</button>`}</div></div>`;
-}
-// A record whose changes are only saved locally stays editable (also a new
-// record not yet in YClients); a package on its way or failed locks it.
-const jrLocked = record => jrSyncing(record) || record.sync?.status === 'failed';
-const jrCanChange = record => jrCanEditJournal() && !record.deleted && !record.paid && !jrLocked(record);
+const jrReviewNotice = record => jrNeedsReview(record)
+  ? '<p class="jr-hint" role="status">Изменения этой записи требуют проверки администратором.</p>' : '';
+const jrCanChange = record => jrCanEditJournal() && !record.deleted && !record.paid && !jrNeedsReview(record);
 // Duration, client and deletion additionally exclude an arrived visit (spec §4.1).
 const jrCanReshape = record => jrCanChange(record) && record.attendance !== 1;
 // A new record saved only in the journal is deleted locally whatever its status
 // and payments: nothing about it has left LoyalPro (sessions.deleteUnsent).
-const jrCanDeleteUnsent = record => jrCanEditJournal() && !record.deleted && Number(record.id) < 0 && jrUnsent(record);
-const jrMovableStatus = record => !record.deleted && record.attendance !== -1 && record.attendance !== 1 && !record.paid && !jrLocked(record);
+const jrCanDeleteUnsent = record => jrCanEditJournal() && !record.deleted && Number(record.id) < 0 && !jrNeedsReview(record);
+const jrMovableStatus = record => !record.deleted && record.attendance !== -1 && record.attendance !== 1 && !record.paid && !jrNeedsReview(record);
 const jrCanEdit = record => jrCanEditJournal() && jrMovableStatus(record);
 function jrSpecialistCanEditLines(record) {
-  return jrRole() === 'specialist' && !record.deleted && !record.paid && !jrLocked(record) &&
+  return jrRole() === 'specialist' && !record.deleted && !record.paid && !jrNeedsReview(record) &&
     ['editComposition', 'editPrice', 'editDiscount'].some(key => jrAppointmentAllows(key, record));
 }
 function jrSpecialistComments(record) {
-  return jrRole() === 'specialist' && !record.deleted && !record.paid && !jrLocked(record) &&
+  return jrRole() === 'specialist' && !record.deleted && !record.paid && !jrNeedsReview(record) &&
     (jrAppointmentAllows('addRecordComment', record) || record.recordComments?.some(p => p.removeKey));
 }
 function jrReadonlyAppointmentCard(record) {
@@ -486,7 +476,7 @@ function jrReadonlyAppointmentCard(record) {
   const history = jrAppointmentAllows('addHistoryComment', record) || jrAppointmentAllows('deleteOwnHistoryComment', record);
   const move = jrCanMove(record) && jrMovableStatus(record);
   const prescription = jrCanViewPrescription(record);
-  return `<section class="jr-booking-panel jr-readonly-card">${editLines || move || comments || history ? '' : '<p class="jr-hint">Только просмотр записи</p>'}
+  return `<section class="jr-booking-panel jr-readonly-card">${jrReviewNotice(record)}${editLines || move || comments || history ? '' : '<p class="jr-hint">Только просмотр записи</p>'}
     <div class="jr-booking-client"><h3>${jrEscape(record.clientName || 'Клиент')}</h3>${jrPhoneHtml(record)}
       ${prescription ? '<button type="button" class="btn btn-sec" id="jrPrescriptionsOpen">Лист назначения</button>' : ''}</div>
     <p>${jrEscape(record.date || '')} · ${jrEscape(jrTimeRange(record))} · ${jrEscape(staff?.name || record.staffName || 'Сотрудник')}</p>
@@ -503,15 +493,11 @@ function jrAppointmentCard(record) {
   if (!jrCanEditJournal() || record.capabilities?.canEdit === false) return jrReadonlyAppointmentCard(record);
   const canEdit = jrCanEdit(record),
     canChange = jrCanChange(record);
-  const editNote = jrSyncing(record)
-    ? "Идёт отправка изменений — карточка обновится автоматически."
-    : record.sync?.status === "failed"
-      ? "Сначала повторите или отмените неотправленные изменения."
-      : canChange
-        ? `Перенос и отмена недоступны для визита со статусом «${record.attendance === 1 ? "Пришёл" : "Не пришёл"}». Статус, услуги и стоимость можно менять.`
-        : record.paid
-          ? "Визит оплачен: чтобы изменить статус, услуги или стоимость, сначала удалите оплаты («Все способы»)."
-          : "Этот визит сейчас изменить нельзя.";
+  const editNote = canChange
+    ? `Перенос и отмена недоступны для визита со статусом «${record.attendance === 1 ? "Пришёл" : "Не пришёл"}». Статус, услуги и стоимость можно менять.`
+    : record.paid
+      ? "Визит оплачен: чтобы изменить статус, услуги или стоимость, сначала удалите оплаты («Все способы»)."
+      : "Этот визит сейчас изменить нельзя.";
   const staff = journal.data?.staff?.find((s) => s.id === record.staffId);
   const staffName = staff?.name || record.staffName || "Сотрудник";
   const initials = staffName
@@ -537,9 +523,9 @@ function jrAppointmentCard(record) {
   const canCompose = canChange && jrAppointmentAllows('editComposition', record);
   const canEditLine = canCompose || canChange && (jrAppointmentAllows('editPrice', record) || jrAppointmentAllows('editDiscount', record));
   const canDelete = jrCanReshape(record) || jrCanDeleteUnsent(record);
-  const canPay = !record.deleted && record.attendance !== -1 && !(record.paidFull && !record.paymentSync);
+  const canPay = !record.deleted && !jrNeedsReview(record) && record.attendance !== -1 && !(record.paidFull && !record.paymentSync);
   const count = (record.services || []).length;
-  return `${jrSyncAlert(record)}<div class="jr-booking-layout"><aside class="jr-booking-side jr-card-details">
+  return `<div class="jr-booking-layout"><aside class="jr-booking-side jr-card-details">
     <div class="jr-card-mobile jr-card-section-heading"><h3>Детали записи</h3><button type="button" id="jrMobileEditDetails" class="jr-card-link" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon('pencil')} Редактировать</button></div>
     <div class="jr-visit-summary"><div class="jr-staff-identity">${avatar}<div><strong>${jrEscape(staffName)}</strong><small>${jrEscape(staff?.specialization||"Специалист")}</small></div></div><div class="jr-visit-date"><span class="jr-date-icon">${jrIcon("calendar")}</span><div><strong>${jrEscape(day)}</strong><small data-visit-time>${jrEscape(jrTimeRange(record))}</small></div></div>
       <div class="jr-move-row">${!jrCanMove(record) ? '' : canEdit?`<button type="button" class="btn btn-sec jr-move-btn" id="jrMove">${jrIcon("move")}Перенести запись</button>`:`<button type="button" class="btn btn-sec jr-move-btn" disabled title="${jrEscape(editNote)}">${jrIcon("move")}Перенести запись</button>`}<button type="button" class="btn btn-sec jr-pencil" id="jrExtraToggle" title="Длительность, перерыв, уведомления" aria-label="Длительность, перерыв, уведомления" aria-expanded="false" aria-controls="jrExtraBox">${jrIcon("pencil")}</button></div></div>
@@ -551,7 +537,7 @@ function jrAppointmentCard(record) {
     <div class="jr-card-masthead">
       <div class="jr-card-mobile jr-card-title"><button type="button" id="jrMobileClose" class="jr-card-icon" aria-label="Закрыть карточку">×</button><div><strong>${jrEscape(heading)}</strong><small data-visit-time>${jrEscape(jrTimeRange(record))}</small></div><div class="jr-card-header-actions"><button type="button" id="jrMobileMove" class="jr-card-icon" aria-label="Перенести запись"${!jrCanMove(record) ? ' hidden disabled' : canEdit ? '' : ' disabled'}>${jrIcon('calendar')}</button><button type="button" id="jrMobileDelete" class="jr-card-icon" aria-label="Удалить запись"${canDelete ? '' : ' disabled'}>${jrIcon('trash')}</button></div></div>
       ${jrStatusBar(record,canChange)}
-    </div>${!canEdit?`<p class="jr-hint jr-card-edit-note">${jrEscape(editNote)}</p>`:""}<section class="jr-card-services">
+    </div>${jrReviewNotice(record)}${!canEdit && !jrNeedsReview(record)?`<p class="jr-hint jr-card-edit-note">${jrEscape(editNote)}</p>`:""}<section class="jr-card-services">
       <div class="jr-card-mobile jr-card-section-heading"><h3>Услуги <span id="jrMobileServiceCount" class="jr-card-count">${count}</span></h3></div>
       ${canCompose ? `<button type="button" class="jr-card-mobile jr-card-link" id="jrMobileAddService" aria-expanded="false" aria-controls="jrServicesPane">${jrIcon('plus')} Добавить услугу</button>` : ''}
       ${jrServicesPanel(record,canEditLine)}
@@ -671,7 +657,6 @@ async function jrOpen(id) {
     const r = await jrApi('records/' + id);
     if (request !== journal.modalRequest) return;
     jrRenderRecord(r);
-    if (jrSyncing(r)) jrWatchRecord(r.id);
 
   } catch (e) { if (request === journal.modalRequest) jrMessage(e.message); }
 }
@@ -735,10 +720,7 @@ function jrRenderRecord(r) {
     };
     if (extraBox && extraToggle) extraToggle.onclick = toggleExtra;
     if (extraBox && jrEl('jrMobileEditDetails')) jrEl('jrMobileEditDetails').onclick = toggleExtra;
-    if (r.sync?.status === 'failed' && jrCanDispatchSchedule() && jrCanMove(r)) {
-      if (r.sync.errorCode !== 'uncertain') jrEl('jrSyncRetry').onclick = () => jrSyncAction(r.sync.outboxId, 'retry');
-      if (r.sync.errorCode !== 'uncertain') jrEl('jrSyncDismiss').onclick = () => jrSyncAction(r.sync.outboxId, 'dismiss');
-    }
+
     if (jrCanChange(r)) jrBindRecordEdit(r);
     const closeExtra = jrBindExtraPanel(r, { canEdit: jrCanChange(r), commentId: 'jrCommentEdit', onEdit: jrCardEdit });
     if (canEdit) {
@@ -793,58 +775,13 @@ function jrSetCardStatus(attendance) {
   if (attendance === null || attendance === undefined) delete modal.dataset.status;
   else modal.dataset.status = String(attendance);
 }
-function jrStopRecordWatch() {
-  clearTimeout(journal.cardTimer);
-  journal.cardTimer = null;
-  journal.cardWatch = null;
-}
-function jrWatchRecord(id) {
-  jrStopRecordWatch();
-  const watch = { id, request: journal.modalRequest };
-  journal.cardWatch = watch;
-  const current = () => journal.cardWatch === watch && journal.modalRequest === watch.request && jrEl('jrModal').open;
-  const schedule = () => { journal.cardTimer = setTimeout(refresh, 2000); };
-  const refresh = async () => {
-    journal.cardTimer = null;
-    if (!current()) return;
-    if (document.hidden || journal.busy) { schedule(); return; }
-    try {
-      const record = await jrApi('records/' + id);
-      if (!current()) return;
-      jrRenderRecord(record);
-      if (!jrSyncing(record)) { jrStopRecordWatch(); return; }
-    } catch (error) {
-      // A transient read failure must not permanently freeze the open card.
-      if (!current()) return;
-      if (error.status === 403) {
-        jrStopRecordWatch();
-        jrEl('jrModalBody').innerHTML = '';
-        jrMessage(error.message);
-        return;
-      }
-    }
-    schedule();
-  };
-  schedule();
-}
-async function jrSyncAction(outboxId, action) {
-  if (!jrCanDispatchSchedule() || !jrCanMove()) return false;
-  let ok = false;
-  await jrWithBusy(action === 'retry' ? 'Отправляем повторно…' : 'Убираем…', async () => {
-    try { await jrApi(`sessions/${encodeURIComponent(outboxId)}/${action}`, {}); ok = true; }
-    catch (e) { jrMessage(e.message); }
-  });
-  if (!ok) return false;
-  jrMessage(''); jrClose(true); loadJournal({ silent: true });
-  return true;
-}
 function jrConfirmAction(r, action) {
   if (!jrCanEditJournal()) return false;
   jrShowModal(action === 'cancel' ? 'Отменить запись' : 'Подтвердить запись');
   journal.draft = { action, recordId: r.id };
   journal.session = jrNewSession({ recordId: r.id });
   journal.payment = null;
-  jrEl('jrModalBody').innerHTML = `<p>${jrEscape(r.clientName)} · ${jrEscape(r.date)} ${jrEscape(r.time)}</p><p>${action === 'cancel' ? 'Отменить визит? Будет установлен статус «Не пришёл», длительность сократится до 5 минут.' : 'Подтвердить запись?'}</p><div class="jr-actions"><button class="btn btn-pri" id="jrApply">${action === 'cancel' ? 'Да, отменить запись' : 'Подтвердить запись'}</button><button class="btn btn-sec" id="jrBack">Назад</button></div>`;
+  jrEl('jrModalBody').innerHTML = `<p>${jrEscape(r.clientName)} · ${jrEscape(r.date)} ${jrEscape(r.time)}</p><p>${action === 'cancel' ? 'Отменить визит? Будет установлен статус «Не пришёл». Время освободится для записи.' : 'Подтвердить запись?'}</p><div class="jr-actions"><button class="btn btn-pri" id="jrApply">${action === 'cancel' ? 'Да, отменить запись' : 'Подтвердить запись'}</button><button class="btn btn-sec" id="jrBack">Назад</button></div>`;
   jrEl('jrApply').onclick = () => jrSave({ sessionId: journal.session.sessionId, recordId: r.id, status: action });
   jrEl('jrBack').onclick = () => jrOpen(r.id);
 }

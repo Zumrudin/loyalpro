@@ -27,8 +27,8 @@ test('lookup requires search permissions and omits the private source snapshot',
   expect(data.clients[0]).not.toHaveProperty('local_profile');
   expect(db.any.mock.calls[0][1][0]).toBe(9);
 });
-test('dispatch of a linked edited profile uses current upstream identity', async () => {
+test('linked profiles use the current local identity without any upstream lookup', async () => {
   db.any.mockResolvedValue([{...client,local_profile:{name:{value:client.name}}}]);
-  ycGet.mockResolvedValue({id:21,name:'Исходное имя',phone:'+12025550101'});
-  expect(await forDispatch({id:2},{...draft,selectedClientId:8})).toEqual({id:21,name:'Исходное имя',phone:'+12025550101'});
+  expect(await forDispatch({id:2},{...draft,selectedClientId:8})).toEqual({localId:8,name:client.name,phone:draft.clientPhone});
+  expect(ycGet).not.toHaveBeenCalled();
 });

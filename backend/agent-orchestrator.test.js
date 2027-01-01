@@ -92,6 +92,84 @@ const toolResp = (name, input, id = 'c1', text = '') => ({
     tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(input) } }] },
 });
 
+describe('передача администратору при ошибке локального журнала', () => {
+  const unavailable = { error: 'Ошибка чтения журнала', schedule_unavailable: true };
+  function journalDeps(overrides, promptVersion = 'v1') {
+    const deps = makeDeps(overrides);
+    deps.config = { AGENT_PROMPT_VERSION: promptVersion };
+    return deps;
+  }
+
+  test('сбой подбора останавливает пакет инструментов до записи', async () => {
+    const deps = journalDeps({
+      handlers: { get_available_slots: jest.fn(async () => unavailable) },
+    });
+    const response = toolResp('get_available_slots', { service_yc_id: -3, date: '2027-01-05' });
+    response.toolCalls.push({ id: 'later', name: 'create_booking', input: {} });
+    deps.provider.createMessage.mockResolvedValueOnce(response);
+
+    const out = await orchestrator.runDialog(2, 'synthetic-schedule-failure', { deps });
+
+    expect(out).toMatchObject({ replies: [], escalated: true, sideEffect: true });
+    expect(deps.registry.handlers.escalate_to_operator).toHaveBeenCalledTimes(1);
+    expect(deps.registry.handlers.create_booking).not.toHaveBeenCalled();
+    expect(deps.provider.createMessage).toHaveBeenCalledTimes(1);
+  });
+
+  test('сбой предвызова графика передаёт вопрос администратору без запроса к модели', async () => {
+    const deps = journalDeps({
+      history: { loadTranscript: jest.fn(async () => ({
+        messages: [{ role: 'user', content: 'Анна работает завтра?' }], watermark: 100,
+      })) },
+      handlers: {
+        list_staff: jest.fn(async () => ({ staff: [{ yc_id: 7, name: 'Анна' }] })),
+        get_available_dates: jest.fn(async () => unavailable),
+      },
+    }, 'v2');
+    const out = await orchestrator.runDialog(2, 'synthetic-preflight-failure', { deps });
+
+    expect(out).toMatchObject({ replies: [], escalated: true, sideEffect: true });
+    expect(deps.registry.handlers.escalate_to_operator).toHaveBeenCalledTimes(1);
+    expect(deps.provider.createMessage).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['list_client_bookings', { error: 'Ошибка чтения журнала', review_required: true }],
+    ['get_client_visit_history', { error: 'Ошибка чтения журнала', review_required: true }],
+    ['reschedule_booking', unavailable],
+  ])(
+    'ошибка явного запроса %s передаёт ход администратору',
+    async (name, result) => {
+      const deps = journalDeps({
+        handlers: { [name]: jest.fn(async () => result) },
+      });
+      deps.provider.createMessage.mockResolvedValueOnce(toolResp(name, {}));
+
+      const out = await orchestrator.runDialog(2, 'synthetic-journal-failure', { deps });
+
+      expect(out).toMatchObject({ replies: [], escalated: true, sideEffect: true });
+      expect(deps.registry.handlers.escalate_to_operator).toHaveBeenCalledTimes(1);
+      expect(deps.provider.createMessage).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test('неясный результат переноса передаётся диспетчеру для ручной проверки', async () => {
+    const deps = journalDeps({
+      handlers: { reschedule_booking: jest.fn(async () => ({ error: 'Неизвестный результат', review_required: true })) },
+    });
+    const response = toolResp('reschedule_booking', {});
+    response.toolCalls.push({ id: 'later', name: 'create_booking', input: {} });
+    deps.provider.createMessage.mockResolvedValueOnce(response);
+
+    const out = await orchestrator.runDialog(2, 'synthetic-move-review', { deps });
+
+    expect(out).toMatchObject({ replies: [], bookingReviewRequired: true, sideEffect: true });
+    expect(deps.registry.handlers.create_booking).not.toHaveBeenCalled();
+    expect(deps.registry.handlers.escalate_to_operator).not.toHaveBeenCalled();
+    expect(deps.provider.createMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('контекстные приглашения: реальный оркестратор, синтетическая история', () => {
   const NOW = Date.parse('2026-10-09T20:00:00+03:00');
   const { STEP_QUESTION } = require('./services/agent/booking-interest');
@@ -207,8 +285,9 @@ describe('chain booking incident: truthful staff and enforced choice', () => {
       { service_yc_id: 102, service_title: 'Услуга Б', staff_yc_id: 8, staff_name: 'Мария', datetime: '2026-10-02T15:30:00+03:00', seance_length: 1800 },
     ];
     seqOffers.remember(1, 'k', { o1: { booking_mode: 'separate_records', chain } }, { nowMs });
-    const writes = { createBooking: jest.fn(), modifyServices: jest.fn(),
-      rescheduleBooking: jest.fn(async (_salon, input) => ({ rescheduled: true, record_id: input.record_id, datetime: input.datetime })) };
+    const writes = { prepareCreate: jest.fn(), saveCreates: jest.fn(),
+      prepareMove: jest.fn(async (_salon, input) => ({ session: { recordId: input.recordId } })),
+      saveMoves: jest.fn(async (_salon, moves) => ({ records: moves.map(({ session }) => ({ record_id: session.recordId })) })) };
     let messages = [{ role: 'assistant', content: '2 октября: 15:00 у Анны, затем 15:30 у Марии. Записать?' },
       { role: 'user', content: 'Да' }];
     const deps = makeDeps({
@@ -220,19 +299,19 @@ describe('chain booking incident: truthful staff and enforced choice', () => {
       })) })) },
     });
     deps.provider.createMessage.mockResolvedValueOnce(toolResp('book_chain', { option_id: 'o1' }));
-    const opts = { deps, nowMs, ctx: { phone: 'test-owner' } };
+    const opts = { deps, nowMs, ctx: { phone: '70000000000' } };
     const pending = await orchestrator.runDialog(1, 'k', opts);
     expect(pending.replies.join('\n')).toContain('Перенести существующие записи');
-    expect(writes.rescheduleBooking).not.toHaveBeenCalled();
-    expect(writes.createBooking).not.toHaveBeenCalled();
+    expect(writes.prepareMove).not.toHaveBeenCalled();
+    expect(writes.prepareCreate).not.toHaveBeenCalled();
     messages = [...messages, { role: 'assistant', content: pending.replies.join('\n') }, { role: 'user', content: 'Да' }];
     deps.provider.createMessage.mockResolvedValueOnce(toolResp('book_chain', { option_id: 'o1' }));
     const moved = await orchestrator.runDialog(1, 'k', opts);
     expect(moved.writeSucceeded).toBe(true);
     expect(moved.replies.join('\n')).toContain('Записи перенесены');
-    expect(writes.rescheduleBooking.mock.calls.map(c => c[1].record_id)).toEqual([501, 502]);
-    expect(writes.createBooking).not.toHaveBeenCalled();
-    expect(writes.modifyServices).not.toHaveBeenCalled();
+    expect(writes.prepareMove.mock.calls.map(c => c[1].recordId)).toEqual([501, 502]);
+    expect(writes.prepareCreate).not.toHaveBeenCalled();
+    expect(writes.saveCreates).not.toHaveBeenCalled();
   });
 
   test('blocked transfer stops a batch before a fallback create_booking', async () => {
@@ -258,8 +337,10 @@ describe('chain booking incident: truthful staff and enforced choice', () => {
       o5: { booking_mode: 'single_record', chain: [{ ...first, staff_yc_id: 8, staff_name: 'Мария' }, second] },
       o13: { booking_mode: 'separate_records', chain: [first, second] },
     }, { nowMs: Date.parse('2026-09-30T10:00:00Z') });
-    const writes = { createBooking: jest.fn(async (_salon, input) => ({ created: true, record_id: input.service_yc_id })),
-      modifyServices: jest.fn() };
+    const writes = {
+      prepareCreate: jest.fn(async (_salon, input) => ({ draft: { serviceYcId: input.service_yc_id } })),
+      saveCreates: jest.fn(async (_salon, drafts) => ({ results: drafts.map(draft => ({ created: true, record_id: draft.serviceYcId })) })),
+    };
     let messages = [{ role: 'assistant', content: '01.10: 15:00 у Анны, затем 15:30 у Марии. Записать?' },
       { role: 'user', content: 'Да' }];
     const deps = makeDeps({
@@ -269,14 +350,14 @@ describe('chain booking incident: truthful staff and enforced choice', () => {
     if (!correctFirstChoice) {
       deps.provider.createMessage.mockResolvedValueOnce(toolResp('book_chain', { option_id: 'o5' }));
       const rejected = await orchestrator.runDialog(1, 'k', { deps, nowMs: Date.parse('2026-09-30T10:00:00Z') });
-      expect(writes.createBooking).not.toHaveBeenCalled();
+      expect(writes.prepareCreate).not.toHaveBeenCalled();
       expect(rejected.replies.join('\n')).toContain('Подтвердите');
       messages = messages.concat([{ role: 'assistant', content: rejected.replies.join('\n') }, { role: 'user', content: 'Да' }]);
     }
     deps.provider.createMessage.mockResolvedValueOnce(toolResp('book_chain', { option_id: 'o13' }));
     const booked = await orchestrator.runDialog(1, 'k', { deps, nowMs: Date.parse('2026-09-30T10:00:00Z') });
-    expect(writes.createBooking.mock.calls.map(c => c[1].staff_yc_id)).toEqual([7, 8]);
-    expect(writes.modifyServices).not.toHaveBeenCalled();
+    expect(writes.prepareCreate.mock.calls.map(c => c[1].staff_yc_id)).toEqual([7, 8]);
+    expect(writes.saveCreates).toHaveBeenCalledTimes(1);
     expect(booked.writeSucceeded).toBe(true);
     expect(booked.replies.join('\n')).toContain('Анна');
     expect(booked.replies.join('\n')).toContain('Мария');
@@ -2043,32 +2124,30 @@ describe('журнал инструментов (tool-events/tool-memory)', () =
   });
 });
 
-// ── Сверка записей пациента с CRM ───────────────────────────────────────────
-// Инцидент 2026-08-04 (79200255591): запись оформлена в 23:06, удалена в CRM в
-// 23:35, а в 23:40 Мила без единого вызова инструмента заявила «вы уже записаны
-// на завтра, 12:00» — и транскрипт, и журнал действий это ИСТОРИЯ, об отмене они
-// не знают. Оркестратор теперь сверяется с CRM сам, каждый ход.
+// Промпт получает сверенные с журналом записи текущего пациента.
 describe('блок актуальных записей в промпте', () => {
-  const HEAD = 'АКТУАЛЬНЫЕ ЗАПИСИ ПАЦИЕНТА (сверено с CRM';
+  const HEAD = 'АКТУАЛЬНЫЕ ЗАПИСИ ПАЦИЕНТА (сверено с журналом клиники';
   const NOW = Date.parse('2026-08-04T23:40:00+03:00');
+  const phone = String(7 * 10 ** 10);
   const REC = {
-    record_id: 1886730339, datetime: '2026-08-05T12:00:00+03:00',
-    services: ['Лазерное удаление сосудов'], staff_name: 'Гатауллина Юлия',
+    datetime: '2026-08-05T12:00:00+03:00',
+    services: ['Услуга'], staff_name: 'Специалист',
   };
   const sysOf = (deps) => deps.provider.createMessage.mock.calls[0][0].system;
 
-  async function run(overrides, ctx = { phone: '79200255591' }) {
+  async function run(overrides, ctx = { phone }) {
     const deps = makeDeps(overrides);
+    deps.config = { AGENT_PROMPT_VERSION: 'v1' };
     deps.provider.createMessage.mockResolvedValueOnce(textResp('Здравствуйте!'));
     await orchestrator.runDialog(1, 'k', { deps, ctx, nowMs: NOW });
     return deps;
   }
 
-  test('записи пациента попали в промпт', async () => {
-    const deps = await run({ listBookings: { run: jest.fn(async () => ({ bookings: [REC] })) } });
+  test.each([42, -42])('запись пациента с идентификатором %s попала в промпт', async recordId => {
+    const deps = await run({ listBookings: { run: jest.fn(async () => ({ bookings: [{ ...REC, record_id: recordId }] })) } });
     expect(sysOf(deps)).toContain(HEAD);
-    expect(sysOf(deps)).toContain('05.08 (ср) 12:00 — Лазерное удаление сосудов, мастер Гатауллина Юлия [record_id 1886730339]');
-    expect(deps.listBookings.run).toHaveBeenCalledWith(1, {}, { clientPhone: '79200255591', nowMs: NOW });
+    expect(sysOf(deps)).toContain(`05.08 (ср) 12:00 — Услуга, мастер Специалист [record_id ${recordId}]`);
+    expect(deps.listBookings.run).toHaveBeenCalledWith(1, {}, { clientPhone: phone, nowMs: NOW });
   });
 
   // Главное: пустой результат сверки — это УТВЕРЖДЕНИЕ «записей нет», которое
@@ -2085,19 +2164,18 @@ describe('блок актуальных записей в промпте', () =>
     expect(deps.listBookings.run).not.toHaveBeenCalled();
   });
 
-  test('сбой YClients → fail-open: ход идёт, блока нет (а не «записей нет»)', async () => {
+  test('ошибка чтения журнала → fail-open: ход идёт, блока нет (а не «записей нет»)', async () => {
     for (const stub of [
       jest.fn(async () => { throw new Error('ETIMEDOUT'); }),
       jest.fn(async () => ({ bookings: [], error: 'Не удалось получить записи: 502' })),
-      jest.fn(async () => ({ bookings: [], reason: 'no_yclients' })),
+      jest.fn(async () => ({ bookings: [], error: 'Ошибка чтения журнала' })),
     ]) {
       const deps = await run({ listBookings: { run: stub } });
       expect(sysOf(deps)).not.toContain(HEAD);
     }
   });
 
-  // client_not_found — это карточки в YClients нет, то есть записей и правда нет.
-  test('клиент не найден в CRM → это честное «записей нет»', async () => {
+  test('клиент не найден в локальном журнале → актуальных записей нет', async () => {
     const deps = await run({ listBookings: { run: jest.fn(async () => ({ bookings: [], reason: 'client_not_found' })) } });
     expect(sysOf(deps)).toMatch(/Будущих записей у пациента сейчас НЕТ/);
   });
@@ -4183,12 +4261,14 @@ test('chain clarification → contacts → same visit without repeated confirmat
     { role: 'assistant', content: 'Да, начало в 15:00.' },
     { role: 'user', content: 'Давайте в 15:00, запишите.' },
   ];
-  const crm = { createBooking: jest.fn(async (_sid, input) => input.client_phone
-    ? { created: true, record_id: 100 }
-    : { needs_phone: true, needs_name: true, invalid_args: true }),
-  modifyServices: jest.fn(async () => ({ modified: true, services_count: 2 })) };
+  const journal = {
+    prepareCreate: jest.fn(async (_sid, input) => input.client_phone
+      ? { draft: { serviceYcId: input.service_yc_id, clientPhone: input.client_phone } }
+      : { needs_phone: true, needs_name: true, invalid_args: true }),
+    saveCreates: jest.fn(async () => ({ results: [{ created: true, record_id: -100 }] })),
+  };
   const deps = makeDeps({
-    handlers: { book_chain: (sid, input, ctx) => chainTool.run(sid, input, ctx, crm) },
+    handlers: { book_chain: (sid, input, ctx) => chainTool.run(sid, input, ctx, journal) },
     history: { loadTranscript: async () => ({ messages, watermark: messages.length }) },
   });
   deps.registry.schemas.push({ name: 'book_chain' });
@@ -4201,20 +4281,20 @@ test('chain clarification → contacts → same visit without repeated confirmat
   expect(reply.match(/Анна/g)).toHaveLength(1);
   expect(reply).not.toContain('15:30');
   expect(first.bookingFailed).toBeFalsy();
-  expect(crm.modifyServices).not.toHaveBeenCalled();
+  expect(journal.saveCreates).not.toHaveBeenCalled();
   messages.push({ role: 'assistant', content: reply }, { role: 'user', content: 'Тест, номер передан.' });
   deps.provider.createMessage.mockResolvedValueOnce(toolResp('book_chain', {
     option_id: 'one', patient_confirmed: true, client_name: 'Тест', client_phone: '70000000000',
   }));
   const second = await orchestrator.runDialog(1, key, { deps, nowMs });
   expect(second.writeSucceeded).toBe(true);
-  expect(crm.modifyServices).toHaveBeenCalledTimes(1);
+  expect(journal.saveCreates).toHaveBeenCalledTimes(1);
   expect(deps.provider.createMessage).toHaveBeenCalledTimes(2);
   expect(second.replies.join('\n')).toContain('Услуга А, Услуга Б');
   offers._reset();
 });
 
-test.each(['create_booking', 'book_chain'])('%s with unknown outcome stops the batch and requests staff review', async name => {
+test.each(['create_booking', 'book_chain', 'reschedule_booking', 'cancel_booking', 'modify_booking_services'])('%s with unknown outcome stops the batch and requests staff review', async name => {
   const handler = jest.fn(async () => ({ review_required: true, error: 'unverified', partial: name === 'book_chain' }));
   const deps = makeDeps({ handlers: { [name]: handler } });
   const batch = toolResp(name, {}, 'first', 'UNVERIFIED_DRAFT');

@@ -2970,8 +2970,13 @@ ALTER TABLE journal_outbox ADD COLUMN IF NOT EXISTS schedule_key TEXT;
 CREATE INDEX IF NOT EXISTS journal_outbox_schedule ON journal_outbox(salon_id,schedule_key) WHERE schedule_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS journal_outbox_release ON journal_outbox(salon_id,release_id) WHERE release_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS journal_outbox_child ON journal_outbox(create_outbox_id) WHERE create_outbox_id IS NOT NULL;
--- Packages already started or finished before manual dispatch keep going.
-UPDATE journal_outbox SET released_at=updated_at WHERE released_at IS NULL AND (status<>'queued' OR attempts>0);
+-- Preserve schedule snapshots still visible at cutover. Older done rows
+-- already fall back to the corresponding stored day.
+UPDATE journal_outbox o SET overlay=o.overlay || '{"localSchedule":true}'::jsonb
+ FROM salons s WHERE s.id=o.salon_id AND o.schedule_key IS NOT NULL AND o.overlay->>'kind'='schedule'
+   AND o.schedule_key=(o.overlay->>'staffId') || ':' || (o.overlay->>'date')
+   AND o.overlay->>'localSchedule' IS DISTINCT FROM 'true'
+   AND o.status='done' AND o.updated_at > NOW()-interval '5 minutes';
 `;
 // PAPER_FOLDERS_DDL creates the (salon_id,id) client key before journal migrations.
 const JOURNAL_WAITLIST_DDL = `
@@ -4653,8 +4658,9 @@ module.exports.CERTIFICATE_VISIT_DDL = CERTIFICATE_VISIT_DDL;
 const NOTIFICATION_SOURCE_DDL = `
 ALTER TABLE notification_record_state ADD COLUMN IF NOT EXISTS source_seeded BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE notification_settings
-  ADD COLUMN IF NOT EXISTS event_source TEXT NOT NULL DEFAULT 'yclients' CHECK(event_source IN ('yclients','loyalpro')),
+  ADD COLUMN IF NOT EXISTS event_source TEXT NOT NULL DEFAULT 'loyalpro' CHECK(event_source IN ('yclients','loyalpro')),
   ADD COLUMN IF NOT EXISTS source_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE notification_settings ALTER COLUMN event_source SET DEFAULT 'loyalpro';
 ALTER TABLE notification_jobs
   ADD COLUMN IF NOT EXISTS event_source TEXT NOT NULL DEFAULT 'yclients',
   ADD COLUMN IF NOT EXISTS source_version INTEGER NOT NULL DEFAULT 1;

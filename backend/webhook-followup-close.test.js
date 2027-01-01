@@ -37,31 +37,8 @@ beforeEach(() => {
   db.query.mockResolvedValue({ rowCount: 1, rows: [] });
 });
 
-const rec = (status, data = {}) => ({
-  resource: 'record', status,
-  data: { id: 5, attendance: 0, deleted: false, client: { id: 9, phone: '+7 (920) 025-55-91' }, ...data },
-});
-
-test('record create гасит ожидание по канонизированному номеру', async () => {
-  await post(rec('create'));
-  expect(followupQueue.closeByPhone).toHaveBeenCalledWith(1, rec('create').data.client.phone.replace(/\D/g, ''), 'booked_in_crm', { strict: true });
-});
-
-test.each([
-  ['update', {}],
-  ['delete', {}],
-  ['create', { deleted: true }],
-  ['create', { attendance: -1 }],
-  ['create', { client: null }],
-])('status=%s %o — не гасит', async (status, data) => {
-  await post(rec(status, data));
+test.each(['create','update','delete'])('external %s cannot close a local follow-up', async status => {
+  await post({resource:'record',status,data:{id:5}});
   expect(followupQueue.closeByPhone).not.toHaveBeenCalled();
-});
-
-test('сбой гашения не роняет обработку вебхука', async () => {
-  followupQueue.closeByPhone.mockRejectedValueOnce(new Error('boom'));
-  await post(rec('create'));
-  const done = db.query.mock.calls.filter(c => /SET processed=TRUE/.test(c[0]));
-  expect(done).toHaveLength(0);
-  expect(db.query.mock.calls.find(([sql]) => /SET error_message/.test(sql))[1].slice(5)).toEqual(['review', [], ['followup']]);
+  expect(db.one).not.toHaveBeenCalled();
 });

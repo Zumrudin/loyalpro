@@ -48,7 +48,6 @@ function jrClose(force) {
     if (kind) return jrAskClose(kind);
   }
   jrHideCloseAsk();
-  jrStopRecordWatch();
   journal.modalRequest++; journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null; journal.goodsDirty = false; journal.formTouched = false;
   journal.scheduleForm = null;
   jrEl('jrModal').close();

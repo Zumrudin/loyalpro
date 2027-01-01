@@ -9,7 +9,7 @@ const { normalizePhoneKey } = require('../agent-gate');
 // салонам одной ссылкой — push/sort/reverse у одного вызывающего портил бы дефолт остальным.
 const DEFAULTS = Object.freeze({
   mode: 'off',
-  event_source: 'yclients',
+  event_source: 'loyalpro',
   source_version: 1,
   default_channels: Object.freeze(['tdlib', 'whatsapp', 'max']),
   prefer_last_channel: true,
@@ -29,7 +29,7 @@ const DEFAULTS = Object.freeze({
 // Кап списка: это пилот на единицах номеров, а не второй белый список клиентов.
 const MAX_PILOT_PHONES = 50;
 const MODES = ['off', 'shadow', 'live'];
-const EVENT_SOURCES = Object.freeze(['yclients', 'loyalpro']);
+const EVENT_SOURCES = Object.freeze(['loyalpro']);
 const TTL_MS = 30 * 1000;
 const cache = new Map();
 

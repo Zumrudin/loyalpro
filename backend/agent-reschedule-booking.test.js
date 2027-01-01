@@ -10,7 +10,7 @@ jest.mock('./services/agent/booking-modify', () => ({
   rescheduleBookingRecord: jest.fn(async (_s, a) => ({ ok: true, record_id: a.recordId, datetime: a.datetime })),
 }));
 jest.mock('./services/agent/identity', () => ({
-  resolveYclientsClientId: jest.fn(async () => 777),
+  phoneKey: value => value,
 }));
 
 const bookingModify = require('./services/agent/booking-modify');
@@ -33,12 +33,12 @@ function evidenceWith(times, staff = 3356928) {
 
 test('chain source services reach the CRM revalidation through server context', async () => {
   const result = await tool.run(1, { record_id: 5, datetime: DT, patient_confirmed: true }, {
-    ...CONSENT, clientPhone: 'test-owner', nowMs: NOW, expectedServiceYcIds: [101],
+    ...CONSENT, clientPhone: '70000000000', nowMs: NOW, expectedServiceYcIds: [101],
     slotEvidence: evidenceWith(['17:00']), recentDialogText: 'Перенести на 17:00?',
   });
   expect(result.rescheduled).toBe(true);
   expect(bookingModify.rescheduleBookingRecord).toHaveBeenCalledWith(1, expect.objectContaining({
-    recordId: 5, expectedYcClientId: 777, expectedServiceYcIds: [101],
+    recordId: 5, clientPhone: '70000000000', expectedServiceYcIds: [101],
   }));
 });
 

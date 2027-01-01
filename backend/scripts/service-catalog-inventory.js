@@ -1,32 +1,52 @@
 'use strict';
-// Read-only inventory before migration/deployment. Output is aggregate only.
-const {pool}=require('../db');
-const {fetchSource,buildSnapshot}=require('../services/service-catalog-reconcile');
-async function main(){
- const arg=process.argv.slice(2);
- if(arg.length!==1||!/^--salon=[1-9]\d*$/.test(arg[0]))throw new Error('usage');
- const salonId=Number(arg[0].slice(8));
- if(!Number.isSafeInteger(salonId))throw new Error('usage');
- const c=await pool.connect();let salon,state;
- try{
-  await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  await c.query("SET LOCAL statement_timeout='15s'");
-  salon=(await c.query('SELECT * FROM salons WHERE id=$1',[salonId])).rows[0];
-  if(!salon?.yclients_company_id)throw new Error('connection');
-  const services=(await c.query('SELECT * FROM service_catalog WHERE salon_id=$1 ORDER BY id',[salonId])).rows.map(s=>({...s,version:Number(s.version||0),assignments_initialized:!!s.assignments_initialized}));
-  const staff=(await c.query('SELECT id,yclients_staff_id,is_active FROM staff_members WHERE salon_id=$1 ORDER BY id',[salonId])).rows;
-  const exists=(await c.query("SELECT to_regclass('public.service_staff_assignments') IS NOT NULL AS present")).rows[0].present;
-  const assignments=exists?(await c.query('SELECT service_id,staff_member_id,price_min,price_max,duration FROM service_staff_assignments WHERE salon_id=$1',[salonId])).rows:[];
-  state={companyId:String(salon.yclients_company_id),services,staff,assignments};
-  await c.query('COMMIT');
- }finally{await c.query('ROLLBACK').catch(()=>{});c.release();}
- const source=await fetchSource(salon),snapshot=buildSnapshot(state,source);
- const exceptions={};for(const item of snapshot.exceptions)exceptions[item.code]=(exceptions[item.code]||0)+1;
- console.log(JSON.stringify({readOnly:true,capturedAt:snapshot.capturedAt,localServices:state.services.length,
-  localStaff:state.staff.length,activeStaff:state.staff.filter(s=>s.is_active).length,
-  sourceCounts:snapshot.sourceCounts,targetServices:snapshot.targets.length,
-  targetAssignments:snapshot.targets.reduce((sum,s)=>sum+s.target.assignments.length,0),
-  skippedServices:snapshot.skippedServices,removedInactiveAssignments:snapshot.removedInactiveAssignments,
-  canApply:snapshot.canApply,exceptions},null,2));
+
+// Physical counts, not a reconstruction of the effective calendar. An edit
+// can move a base visit across midnight without changing its original row.
+async function inventory(query, salonId) {
+  const { rows } = await query(`WITH boundary AS (
+    SELECT (now() AT TIME ZONE 'Europe/Moscow')::date AS today
+  ) SELECT
+    (SELECT count(*) FROM records WHERE salon_id=$1 AND visit_date < today) AS past_base,
+    (SELECT count(*) FROM records WHERE salon_id=$1 AND visit_date >= today) AS today_future_base,
+    (SELECT count(*) FROM clients WHERE salon_id=$1) AS clients,
+    (SELECT count(*) FROM staff_members WHERE salon_id=$1 AND is_active) AS staff,
+    (SELECT count(*) FROM service_catalog WHERE salon_id=$1 AND active) AS services,
+    (SELECT count(*) FROM service_staff_assignments WHERE salon_id=$1) AS assignments,
+    (SELECT jsonb_array_length(payload) FROM journal_reference_cache WHERE salon_id=$1 AND kind='resources') AS resource_groups,
+    (SELECT count(*) FROM journal_staff_schedule WHERE salon_id=$1) AS base_days,
+    (SELECT count(*) FROM journal_outbox WHERE salon_id=$1 AND schedule_key IS NOT NULL) AS schedule_changes,
+    (SELECT count(*) FROM journal_outbox WHERE salon_id=$1 AND schedule_key IS NULL AND status IN ('queued','running','failed')) AS visit_changes,
+    (SELECT count(*) FROM journal_outbox WHERE salon_id=$1 AND status IN ('running','failed')) AS review,
+    (SELECT count(*) FROM paper_folders WHERE salon_id=$1) AS folders,
+    (SELECT count(*) FROM paper_folders f WHERE f.salon_id=$1 AND (
+      (f.client_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM clients c WHERE c.salon_id=f.salon_id AND c.id=f.client_id))
+      OR (f.outbox_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM journal_outbox o WHERE o.salon_id=f.salon_id AND o.id=f.outbox_id))
+    )) AS broken_folder_links,
+    (SELECT event_source='loyalpro' FROM notification_settings WHERE salon_id=$1) AS local_notifications
+    FROM salons CROSS JOIN boundary WHERE salons.id=$1`, [salonId]);
+  if (!rows.length) throw new Error('unknown salon');
+  return rows[0];
 }
-main().catch(()=>{console.error('Inventory failed. Usage: node scripts/service-catalog-inventory.js --salon=<id>. No changes applied.');process.exitCode=1;}).finally(()=>pool.end());
+
+async function main(pool) {
+  const args = process.argv.slice(2);
+  const id = Number(args[0]?.slice(8));
+  if (args.length !== 1 || !/^--salon=[1-9]\d*$/.test(args[0]) || !Number.isSafeInteger(id)) throw new Error('usage');
+  const conn = await pool.connect();
+  try {
+    await conn.query('BEGIN READ ONLY');
+    await conn.query("SET LOCAL statement_timeout='15s'");
+    console.log(JSON.stringify(await inventory(conn.query.bind(conn), id), null, 2));
+  } finally {
+    try { await conn.query('ROLLBACK'); } finally { conn.release(); }
+  }
+}
+
+if (require.main === module) {
+  const { pool } = require('../db');
+  main(pool).catch(() => {
+    console.error('Inventory failed. Usage: node scripts/service-catalog-inventory.js --salon=<id>');
+    process.exitCode = 1;
+  }).finally(() => pool.end());
+}
+module.exports = { inventory };

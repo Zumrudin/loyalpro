@@ -103,13 +103,19 @@ test.each(['confirm','cancel','move','create'])('legacy %s never calls the YClie
   expect(service.mutate).not.toHaveBeenCalled();
 });
 
-test('only owner may review uncertain operations and must explicitly attest', async () => {
-  const body = { operationId: '12345678-1234-4123-8123-123456789012', checkedInYclients: true };
+test('old review, dispatch and retry endpoints do not act on saved packages', async () => {
+  const body = { operationId: '12345678-1234-4123-8123-123456789012', checkedInYclients: true, salonId: 99 };
   expect((await call('POST', '/operations/review', { user: { role: 'admin', salonId: 3 }, body })).status).toBe(403);
-  expect((await call('POST', '/operations/review', { body: { ...body, checkedInYclients: false } })).status).toBe(400);
-  service.review.mockResolvedValue({ reviewed: true });
-  expect((await call('POST', '/operations/review', { body: { ...body, salonId: 99 } })).status).toBe(200);
-  expect(service.review).toHaveBeenCalledWith(3, 4, body.operationId);
+  for (const [method, path] of [['GET', '/operations/pending'], ['POST', '/operations/review'], ['POST', '/payments/review'],
+    ['GET', '/dispatch/summary'], ['GET', '/dispatch/preview'], ['GET', '/dispatch/1'], ['POST', '/dispatch'],
+    ['POST', '/sessions/1/retry'], ['POST', '/sessions/1/dismiss'],
+    ['GET', '/staff-schedule/changes'], ['POST', '/staff-schedule/1/dismiss'], ['POST', '/staff-schedule/1/retry']]) {
+    expect(await call(method, path, { body })).toMatchObject({ status: 410, body: { code: 'journal_sync_disabled' } });
+  }
+  expect(service.pending).not.toHaveBeenCalled();
+  expect(service.review).not.toHaveBeenCalled();
+  expect(schedule.changes).not.toHaveBeenCalled();
+  expect(schedule.recover).not.toHaveBeenCalled();
 });
 
 test('payment endpoints require role and derive tenant/user from authorization', async () => {
@@ -191,14 +197,10 @@ test('split shift validates breaks at the route and keeps the authenticated tena
   expect((await call('POST','/staff-schedule',{body:{...body,breaks:[{start:'09:00',end:'14:00'}]}})).status).toBe(400);
   expect(schedule.enqueue).not.toHaveBeenCalled();
 });
-test('schedule mutations and recovery derive tenant/user from auth', async () => {
+test('schedule mutations derive tenant/user from auth', async () => {
   const body = { sessionId:'12345678-1234-4123-8123-123456789012', staffId:5, date:'2030-04-01', action:'remove', salonId:99, userId:99 };
   expect((await call('POST','/staff-schedule',{body})).status).toBe(200);
   expect(schedule.enqueue).toHaveBeenCalledWith(3,4,expect.not.objectContaining({salonId:99}));
-  await call('GET','/staff-schedule/changes',{query:{salonId:99}});
-  expect(schedule.changes).toHaveBeenCalledWith(3);
-  await call('POST','/staff-schedule/21/dismiss',{body:{salonId:99}});
-  expect(schedule.recover).toHaveBeenCalledWith(3,21,'dismiss');
 });
 test('schedule endpoints reject missing auth, other roles, invalid dates and IDs', async () => {
   for (const [method,url] of [['POST','/staff-schedule'],['GET','/staff-schedule/changes'],['POST','/staff-schedule/21/retry']]) {
@@ -206,7 +208,7 @@ test('schedule endpoints reject missing auth, other roles, invalid dates and IDs
     expect((await call(method,url,{user:{role:'specialist'}})).status).toBe(403);
   }
   expect((await call('POST','/staff-schedule',{body:{sessionId:'12345678-1234-4123-8123-123456789012',staffId:5,date:'2030-02-30',action:'remove'}})).status).toBe(400);
-  expect((await call('POST','/staff-schedule/invalid/dismiss')).status).toBe(400);
+  expect((await call('POST','/staff-schedule/invalid/dismiss')).status).toBe(410);
   expect(schedule.enqueue).not.toHaveBeenCalled(); expect(schedule.recover).not.toHaveBeenCalled();
 });
 

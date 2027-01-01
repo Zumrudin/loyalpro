@@ -347,17 +347,6 @@ async function loadSyncLogs() {
   } catch{}
 }
 
-// ── SYNC ──
-async function triggerSync() {
-  const banner=document.getElementById('syncBanner');
-  if(banner){banner.style.display='flex';document.getElementById('syncBannerText').textContent='Синхронизация запущена...';}
-  try {
-    await api('POST','/api/sync');
-    notify('Синхронизация запущена! Данные обновятся через несколько минут.','ok');
-    setTimeout(()=>{loadDashboard();if(banner)banner.style.display='none';},6000);
-  } catch(e){notify(e.message,'err');if(banner)banner.style.display='none';}
-}
-
 // searchBonusC, selBC → js/pages/clients.js
 
 // ── UTILS ──
@@ -436,17 +425,6 @@ function fireConfetti() {
   // Re-attach when dashboard re-renders cards
   const obs = new MutationObserver(attachAll);
   obs.observe(document.body, { childList: true, subtree: true });
-})();
-
-// ── Sync button pulse ─────────────────────────────────────────
-// Patching showLbar via original reference at init time
-(function patchShowLbar(){
-  const orig = showLbar;
-  window.showLbar = function(on){
-    document.getElementById('lbar').style.display = on ? 'block' : 'none';
-    const btn = document.getElementById('syncBtn');
-    if (btn) btn.classList.toggle('sync-active', !!on);
-  };
 })();
 
 // loadDashboard → js/pages/dashboard.js

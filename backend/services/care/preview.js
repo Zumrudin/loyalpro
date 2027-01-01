@@ -1,63 +1,29 @@
 'use strict';
-// Сухой прогон программы заботы: «кого бы зацепило, если бы программа работала
-// последние N дней». Нужен потому, что зачисление ЧИСТО СОБЫТИЙНОЕ (вебхук
-// YClients в момент, когда визит стал состоявшимся) — бэкфилла нет, и сразу
-// после создания программы дашборд пуст: непонятно, условия кривые или просто
-// подходящих визитов ещё не было.
-//
-// Ничего не пишет в БД и никому ничего не шлёт: тянет записи из YClients за
-// период и прогоняет их через ТОТ ЖЕ evaluateRule и ТЕ ЖЕ критерии
-// «визит состоялся», что и services/care/enroll.js. Расхождение превью с
-// боевым отбором = баг: правки условий обязаны идти в оба места.
-//
-// matchVisits — чистая (без БД/HTTP), юнит-тесты в care-preview.test.js.
-
-const { ycGet } = require('../yclients');
+// Превью программы за указанный период из локального журнала.
 const { evaluateRule } = require('../notifications');
 const { normalizePhoneKey } = require('../agent-gate');
-const { parseVisitAt, computeScheduledAt } = require('./schedule');
-const { isVisitCompleted } = require('./enroll');
+const { computeScheduledAt } = require('./schedule');
+const { listJournalRecords, moscowDate: mskDate, visitAt: journalVisitAt } = require('./context');
+const { classifyRecordEvent } = require('./enroll');
 const { createLogger } = require('../../logger');
 
 const log = createLogger('CarePreview');
 
-const PAGE = 200;
-const MAX_PAGES = 25;      // 5000 записей — потолок одного превью
+const MAX_RECORDS = 5000;
 
-/** 'YYYY-MM-DD' московской даты момента (как в schedule.js). */
-function mskDate(d) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(d);
-}
-
-/**
- * Записи салона за последние `days` дней (московские даты, включая сегодня).
- * Постранично, как в services/loyalty.js: /records/{cid} отдаёт по 200.
- * Бросает при сбое YClients — вызывающий отдаёт пользователю понятную ошибку
- * (в превью fail-open не нужен: пустая выдача вместо ошибки соврала бы
- * «никто не подходит»).
- */
 async function fetchRecords(salon, days, nowMs = Date.now()) {
-  const cid = salon && salon.yclients_company_id;
-  if (!cid) throw new Error('у салона не настроен YClients');
   const endDate = mskDate(new Date(nowMs));
   const startDate = mskDate(new Date(nowMs - days * 86400000));
-  let all = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const chunk = await ycGet(salon, `/records/${cid}`, {
-      start_date: startDate, end_date: endDate, page, count: PAGE,
-    });
-    if (!Array.isArray(chunk) || !chunk.length) break;
-    all = all.concat(chunk);
-    if (chunk.length < PAGE) break;
-  }
+  const all = await listJournalRecords(salon.id, startDate, endDate);
+  all.sort((a, b) => journalVisitAt(b) - journalVisitAt(a) || Number(b.id) - Number(a.id));
   log.info(`salon=${salon.id} ${startDate}→${endDate}: ${all.length} записей`);
-  return { records: all, startDate, endDate };
+  return { records: all.slice(0, MAX_RECORDS), startDate, endDate, truncated: all.length > MAX_RECORDS };
 }
 
 /**
- * Чистый отбор: записи YClients → строки превью.
+ * Чистый отбор записей для превью.
  *
- * @param {object[]} records      сырые записи /records/{cid}
+ * @param {object[]} records      записи журнала
  * @param {object}   conditions   care_programs.conditions
  * @param {object[]} touches      [{ id, title, delay_days, send_time }]
  * @param {Map}      catMap       serviceId(str) → categoryId(str)
@@ -79,13 +45,13 @@ function matchVisits({ records = [], conditions, touches = [], catMap = new Map(
 
   for (const r of records) {
     if (!r || r.id == null) continue;
-    if (!isVisitCompleted(r)) continue;
+    if (classifyRecordEvent(r) !== 'enroll') continue;
     completed++;
 
     const serviceIds = (Array.isArray(r.services) ? r.services : [])
       .map(s => s && s.id).filter(v => v != null);
     const ctx = {
-      staffId: r.staff && r.staff.id != null ? r.staff.id : null,
+      staffId: r.staff_id ?? r.staff?.id ?? null,
       serviceIds,
       categoryIds: [...new Set(serviceIds.map(id => catMap.get(String(id))).filter(Boolean))],
     };
@@ -94,7 +60,7 @@ function matchVisits({ records = [], conditions, touches = [], catMap = new Map(
     if (!ok) continue;
 
     const phone = normalizePhoneKey(r.client && r.client.phone);
-    const visitAt = parseVisitAt(r.date);
+    const visitAt = journalVisitAt(r);
     rows.push({
       recordId: r.id,
       phone: phone || null,

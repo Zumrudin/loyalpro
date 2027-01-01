@@ -1,19 +1,10 @@
 'use strict';
-// Local cache of YClients reference data and staff schedules for the journal.
+// Persistent salon directories and staff schedules.
 const { db } = require('../../db');
-const yc = require('./yclients');
-const { isAdministrator } = require('./model');
 const logger = require('../../logger').createLogger('JournalReference');
 
 // Appointment labels are a local salon directory. Never overwrite them on warm-up or cron.
 const KINDS = ['staff', 'services', 'resources', 'accounts', 'history_users'];
-const PATHS = {
-  staff: cid => `/staff/${cid}`,
-  services: cid => `/company/${cid}/services/`,
-  resources: cid => `/resources/${cid}`,
-  history_users: cid => `/company/${cid}/users`,
-  accounts: cid => `/accounts/${cid}`,
-};
 const UPSERT_REF = `INSERT INTO journal_reference_cache(salon_id,kind,payload,fetched_at) VALUES($1,$2,$3,NOW())
   ON CONFLICT (salon_id,kind) DO UPDATE SET payload=EXCLUDED.payload, fetched_at=NOW()`;
 const UPSERT_DAY = `INSERT INTO journal_staff_schedule(salon_id,staff_id,date,is_working,slots,fetched_at) VALUES($1,$2,$3,$4,$5,NOW())
@@ -21,49 +12,20 @@ const UPSERT_DAY = `INSERT INTO journal_staff_schedule(salon_id,staff_id,date,is
 
 async function getReference(salonId, kind) {
   const row = await db.oneOrNone('SELECT payload FROM journal_reference_cache WHERE salon_id=$1 AND kind=$2', [salonId, kind]);
+  if (kind === 'services') {
+    // The local catalog owns duration, assignments and prices. Preserve the
+    // stored equipment mapping and historical rows for pre-existing visits.
+    const data = await require('../service-catalog').list(salonId);
+    const byId = new Map((row?.payload || []).map(service => [Number(service.id), service]));
+    for (const service of data.services) {
+      if (service.yclients_id != null && !service.linked) continue;
+      const id = Number(service.yclients_id) || -Number(service.id);
+      byId.set(id, { ...byId.get(id), id, title: service.title, staff: service.staff,
+        duration: service.duration * 60, price_min: service.price_min, archive: !service.active });
+    }
+    return [...byId.values()];
+  }
   return row ? row.payload : null;
-}
-
-async function refreshReference(salon) {
-  const cid = salon.yclients_company_id;
-  const ok = [], failed = [];
-  for (const kind of KINDS) {
-    try {
-      const value = await yc.list(salon, PATHS[kind](cid));
-      const payload = kind === 'history_users' ? require('./history-users').directory(value) : value;
-      await db.query(UPSERT_REF, [salon.id, kind, JSON.stringify(payload)]);
-      ok.push(kind);
-    } catch (e) {
-      failed.push(kind);
-      logger.warn(`salon ${salon.id} kind ${kind} refresh failed: ${e?.status || e?.code || 'error'}`);
-    }
-  }
-  return { ok, failed };
-}
-
-async function refreshSchedules(salon, from, to) {
-  const cached = await getReference(salon.id, 'staff');
-  const staff = (Array.isArray(cached) ? cached : []).filter(s => s && !s.fired && !isAdministrator(s));
-  if (!staff.length) return { staff: 0 };
-  const cid = salon.yclients_company_id;
-  let days = 0, failed = 0;
-  for (const s of staff) {
-    try {
-      const list = await yc.list(salon, `/schedule/${cid}/${s.id}/${from}/${to}`);
-      for (const day of list) {
-        await db.query(UPSERT_DAY, [
-          salon.id, s.id, String(day.date).slice(0, 10),
-          [true, 1, '1'].includes(day.is_working),
-          JSON.stringify(Array.isArray(day.slots) ? day.slots : []),
-        ]);
-        days++;
-      }
-    } catch (e) {
-      failed++;
-      logger.warn(`salon ${salon.id} staff ${s.id} schedule refresh failed: ${e?.status || e?.code || 'error'}`);
-    }
-  }
-  return { staff: staff.length, days, failed };
 }
 
 async function getSchedule(salonId, staffId, date) {
@@ -106,4 +68,4 @@ async function learnBonusPercent(salonId, sale) {
   }
 }
 
-module.exports = { KINDS, refreshReference, refreshSchedules, getReference, getSchedule, getSchedules, storeSchedule, getBonusPercent, learnBonusPercent };
+module.exports = { KINDS, getReference, getSchedule, getSchedules, storeSchedule, getBonusPercent, learnBonusPercent };

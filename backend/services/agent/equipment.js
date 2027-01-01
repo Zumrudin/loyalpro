@@ -4,13 +4,6 @@
 // Чистая логика расписания: интервальная арифметика + занятость оборудования.
 // Без БД/HTTP — юнит-тестируемо (equipment.test.js).
 //
-// Зачем: у салона с bookable:false слоты считаются из management-графика
-// (/timetable/seances), который знает ТОЛЬКО занятость кресла мастера и слеп
-// к аппаратам. При этом у каждого аппарата обычно ровно один экземпляр, а на
-// один аппарат завязаны десятки услуг (вся эпиляция — на одном Pacer one Pro).
-// Значит две услуги на одном аппарате параллельно невозможны в принципе, а
-// одиночная запись может упереться в аппарат, занятый чужой записью.
-//
 // Все интервалы — минуты от полуночи по Москве, конец эксклюзивный: [start, end).
 // ============================================================
 
@@ -134,10 +127,14 @@ function maxMatching(candidatesPerEntry) {
   return matched;
 }
 
+function requiredPools(entry) {
+  return entry.resourcePools || (entry.instances?.length ? [entry.instances.map(String)] : []);
+}
+
 // Аппаратов физически не хватит на эти заявки одновременно — независимо от времени.
 // Возвращает отсортированный список задействованных экземпляров или null.
 function hardResourceConflict(entries) {
-  const cands = (entries || []).map(e => (e.instances || []).map(String));
+  const cands = (entries || []).flatMap(requiredPools);
   if (maxMatching(cands) === cands.length) return null;
   const involved = new Set();
   for (const c of cands) for (const i of c) involved.add(i);
@@ -172,13 +169,9 @@ function parallelStarts(entries, opts = {}) {
       // 2) каждой заявке достаётся свободный в её интервале экземпляр аппарата.
       // Важно: пустой список ПОСЛЕ фильтрации означает «все экземпляры заняты» —
       // это отказ, а не «аппарат не нужен» (пустой список ДО фильтрации).
-      const needs = entries.map(e => (e.instances || []).map(String));
-      const cands = entries.map((e, i) => needs[i].filter(inst => {
-        const b = busy.get(inst) || [];
-        return !b.some(r => r.start < t + e.durationMin && r.end > t);
-      }));
-      if (cands.some((c, i) => needs[i].length && !c.length)) continue;
-      if (maxMatching(cands) !== entries.length) continue;
+      const candidates = entries.flatMap(e => requiredPools(e).map(pool => pool.filter(inst =>
+        !(busy.get(inst) || []).some(r => r.start < t + e.durationMin && r.end > t))));
+      if (candidates.some(pool => !pool.length) || maxMatching(candidates) !== candidates.length) continue;
       out.push(t);
     }
   }

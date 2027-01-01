@@ -1,9 +1,6 @@
 'use strict';
-// Journal form sessions (local-first). Everything done during ONE opening of
-// a journal form arrives as a single package. It is validated against LOCAL
-// data only (mirror `records`, reference cache, payment ledger, open outbox) —
-// never YClients — and stored in `journal_outbox`; the outbox worker executes
-// the steps later through the existing mutate()/payments.pay() cores.
+// A journal session is a durable local save. Pending legacy payment data
+// retains its original state and is never exported.
 const crypto = require('crypto');
 const { db, withTransaction } = require('../../db');
 const config = require('../../config');
@@ -216,12 +213,11 @@ function compositionOf(services) {
   return [...counts].sort(([a], [b]) => a - b);
 }
 
-async function validate(salonId, session, appointmentAccess, offerPasses=false) {
+async function validate(salonId, session, appointmentAccess, offerPasses=false, query) {
   if (session.removeAbonements && !appointmentAccess?.undoAbonement) m.fail('Нет права отменять оплату абонементом.',403);
   if (session.abonements && !appointmentAccess?.redeemAbonement) m.fail('Нет права применять абонементы.',403);
   const salon = await salonFor(salonId);
-  // Local when local-first is on and the cache is warm, else live (rollback).
-  const src = await sources.forSalon(salon);
+  const src = query ? sources.local(salon, query) : await sources.forSalon(salon);
   let overlay, ctx, attendance, droppedPayments = [];
   let commentParts;
   let compositionChanged = false;
@@ -229,7 +225,7 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false) 
     const d = session.create;
     if (d.comment && appointmentAccess && !appointmentAccess.addRecordComment) m.fail('Нет права добавлять комментарии к записи.', 403);
     if (d.selectedClientId && appointmentAccess && (!appointmentAccess.viewPhone || !appointmentAccess.editComposition)) m.fail('Нет права выбирать клиента.',403);
-    const selectedClient = await require('./booking-client').verify(salonId, d);
+    const selectedClient = await require('./booking-client').verify(salonId, d, false, query);
     const available = await index.availability(salon, d, null, src, appointmentAccess);
     if (!available.slots.includes(d.time)) {
       if (!available.overlap) busy();
@@ -461,7 +457,7 @@ async function parentOf(salonId, session) {
   if (!present(session.recordId) || Number(session.recordId) > 0) return null;
   const row = await db.oneOrNone("SELECT id, status, released_at, yclients_record_id, overlay FROM journal_outbox WHERE salon_id=$1 AND id=$2", [salonId, -Number(session.recordId)]);
   if (!row || row.overlay?.kind !== 'create' || row.status === 'cancelled') m.fail('Запись не найдена.', 404);
-  if (row.status === 'failed' && row.yclients_record_id == null) m.fail('Запись не отправлена. Повторите отправку или уберите её из журнала.', 409);
+  if (row.status === 'failed' && row.yclients_record_id == null) m.fail('Запись требует проверки администратором.', 409);
   return row;
 }
 // Delete of a new record that was never sent (its create is queued and not
@@ -578,6 +574,95 @@ async function lockSalon(client, salonId) {
   const lock = await client.query('SELECT pg_try_advisory_xact_lock($1::int,$2::int) AS locked', [31841, salonId]);
   if (!lock.rows[0]?.locked) m.fail('Сохраняется другая запись. Повторите через несколько секунд.', 409, 'busy');
 }
+async function attachLocalClient(salonId, client, query) {
+  if (client.localId) return;
+  const inserted = await query('INSERT INTO clients(salon_id,name,phone) VALUES($1,$2,$3) RETURNING id',
+    [salonId, client.name, client.phone]);
+  client.localId = Number(inserted.rows[0].id);
+}
+
+async function closeFollowup(salonId, phone) {
+  // A local booking replaces the former external creation event. Only close
+  // open sales follow-ups after the entire transaction has committed.
+  await require('../agent/followup-queue').closeByPhone(salonId, phone, 'booked_in_journal');
+}
+
+// Agent commands are parsed by parseSession, never by a public route. Keep the
+// authority narrower than an employee's, including for a replay of a chain.
+function agentHash(session) {
+  const { create, edit, move, status } = session;
+  const forbidden = ['payments','removePayments','dropPayments','certificates','removeCertificates','abonements','removeAbonements'];
+  if (!UUID.test(session.sessionId) || forbidden.some(key => session[key]?.length) ||
+      [create, edit, move, status].filter(Boolean).length !== 1 ||
+      (status && !['confirm', 'cancel'].includes(status)) ||
+      (edit && (!edit.lines?.length || Object.keys(edit).some(k => !['lines','servicesVersion','seanceLength'].includes(k)))) ||
+      (create && (create.serviceSource !== 'internal' || create.lines || create.durationOverride || create.confirmOverlap))) {
+    m.fail('Операция недоступна.', 403, 'agent_forbidden');
+  }
+  // Creating a missing client in this transaction makes it selectable on retry.
+  return m.fingerprint(create ? { ...session, create: { ...create, selectedClientId: undefined } } : session);
+}
+
+async function enqueueAgent(salonId, items, guard) {
+  if (!Array.isArray(items) || !items.length || items.length > 10 || typeof guard !== 'function' ||
+      new Set(items.map(s => s.sessionId)).size !== items.length ||
+      new Set(items.filter(s => s.recordId).map(s => s.recordId)).size !== items.filter(s => s.recordId).length) {
+    m.fail('Некорректная серия записей.', 400);
+  }
+  const hashes = items.map(agentHash);
+  const saved = await withTransaction(async client => {
+    await lockSalon(client, salonId);
+    const q = client.query.bind(client);
+    const prior = (await q(`SELECT id,session_id,request_hash,status,overlay FROM journal_outbox
+      WHERE salon_id=$1 AND session_id=ANY($2::uuid[])`, [salonId, items.map(s => s.sessionId)])).rows;
+    if (prior.length) return items.map((session, i) => {
+      const row = prior.find(r => r.session_id === session.sessionId);
+      if (!row?.overlay?.agentVisit || row.status === 'cancelled' ||
+          (session.create?.selectedClientId && Number(row.overlay.client?.localId) !== session.create.selectedClientId)) {
+        m.fail('Состав записи изменился.', 409, 'session_used');
+      }
+      return { ...replay(row, session, hashes[i]), replayed: true };
+    });
+
+    const results = [], clients = new Map();
+    for (const [i, session] of items.entries()) {
+      const parent = await parentOf(salonId, session);
+      const recordId = parent ? parent.yclients_record_id : session.recordId ?? null;
+      const access = { editComposition: true, viewPhone: true, addRecordComment: true };
+      // Read pending changes on this connection so later slots see every
+      // earlier save, even before COMMIT. A failed check rolls back all parts.
+      const { steps, overlay, beforeRecord, audit: draft, postConsumables } =
+        await validate(salonId, session.create && clients.has(session.create.clientPhone)
+          ? { ...session, create: { ...session.create, selectedClientId: clients.get(session.create.clientPhone) } }
+          : session, access, false, q);
+      if (postConsumables || beforeRecord?._sync?.reviewRequired || beforeRecord?.deleted || [1,-1].includes(Number(beforeRecord?.attendance))) {
+        m.fail('Запись недоступна для изменения.', 409);
+      }
+      await guard(q, beforeRecord, session, overlay);
+      if (session.create) {
+        const c = overlay.client;
+        await attachLocalClient(salonId, c, q);
+        clients.set(c.phone, c.localId);
+        overlay.notify_client = session.create.notifyClient !== false;
+      }
+      const stored = { ...audit.attach(overlay, draft, { name: 'Мила' }), localVisit: true, agentVisit: true };
+      const row = (await q(`INSERT INTO journal_outbox
+        (salon_id,session_id,request_hash,yclients_record_id,create_outbox_id,status,steps,overlay)
+        VALUES($1,$2,$3,$4,$5,'queued',$6,$7) RETURNING id,status`,
+        [salonId, session.sessionId, hashes[i], recordId, parent?.id ?? null,
+          JSON.stringify(steps.map(step => ({ ...step, state: 'done' }))), JSON.stringify(stored)])).rows[0];
+      await require('../notifications/local-events').enqueue(salonId, row, {
+        recordId, createOutboxId: parent?.id, overlay, beforeRecord,
+      }, q);
+      results.push({ recordId: session.recordId ?? -Number(row.id), outboxId: Number(row.id), replayed: false });
+    }
+    return results;
+  });
+  for (const result of saved) await reconcilePaperOutbox(salonId, result.outboxId);
+  if (!saved[0].replayed && items[0].create) await closeFollowup(salonId, items[0].create.clientPhone);
+  return saved;
+}
+
 async function enqueue(salonId, userId, session, appointmentAccess, guard) {
   const hash = m.fingerprint(session);
   try {
@@ -610,7 +695,10 @@ async function enqueue(salonId, userId, session, appointmentAccess, guard) {
       const { steps, overlay, beforeRecord, drops, postConsumables, redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
       const q = client.query.bind(client);
       if (guard) await guard(q, beforeRecord);
-      if (session.create) overlay.notify_client = session.create.notifyClient !== false;
+      if (session.create) {
+        await attachLocalClient(salonId, overlay.client, q);
+        overlay.notify_client = session.create.notifyClient !== false;
+      }
       const storedOverlay = { ...audit.attach(overlay, auditDraft, actor), localVisit: true };
       const onlyDrops = drops.length > 0 && !steps.length;
       for (const step of steps) step.state = 'done';
@@ -648,6 +736,7 @@ async function enqueue(salonId, userId, session, appointmentAccess, guard) {
       if (!raced) m.fail('Не удалось сохранить изменения. Повторите.', 409);
       return replayWithPaper(salonId, userId, raced, session, hash);
     }
+    if (session.create) await closeFollowup(salonId, session.create.clientPhone);
     if (postConsumables) stockStore.invalidateBalances(salonId);
     if (drops.length) await finOps.safely('journal-drop-payment', async () => {
       for (const d of drops) await finOps.markStep(salonId, d.opId, 'cancelled');
@@ -675,7 +764,7 @@ async function retry(salonId, outboxId) {
   const row = await outboxRow(salonId, outboxId);
   const steps = Array.isArray(row.steps) ? row.steps : [];
   if (row.status !== 'failed') m.fail('Повторить можно только пакет с ошибкой.', 409);
-  if (row.error_code === 'uncertain' || steps.some(s => s?.state === 'uncertain')) m.fail('Результат пакета не подтверждён. Сверьте запись в YClients.', 409, 'uncertain');
+  if (row.error_code === 'uncertain' || steps.some(s => s?.state === 'uncertain')) m.fail('Результат операции требует проверки администратором.', 409, 'uncertain');
   // A failed step had no external effect; a fresh opId keeps the core's
   // per-operation idempotency (a rejected key is never replayable) out of the way.
   const next = steps.map(s => s?.state === 'failed' ? { ...s, state: 'pending', opId: crypto.randomUUID() } : s);
@@ -707,4 +796,4 @@ async function dismiss(salonId, outboxId) {
   return { outboxId: Number(updated.id), status: updated.status };
 }
 
-module.exports = { lockSalon, parseSession, buildSteps, validate, enqueue, retry, dismiss, withoutDrops, actorFor, MAX_PAYMENTS, MAX_REMOVES, MAX_DROPS };
+module.exports = { enqueueAgent, lockSalon, parseSession, buildSteps, validate, enqueue, retry, dismiss, withoutDrops, actorFor, MAX_PAYMENTS, MAX_REMOVES, MAX_DROPS };

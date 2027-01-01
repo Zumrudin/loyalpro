@@ -244,7 +244,7 @@ async function loadContext(salonId, recordId) {
     external = await externalPayments(salonId, recordId);
     card = await cardByPhone(salonId, record.client?.phone);
   } else {
-    const row = await db.oneOrNone('SELECT raw_payload FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, recordId]);
+    const row = await db.oneOrNone('SELECT raw_payload, client_id, yclients_client_id, status FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, recordId]);
     if (!row?.raw_payload) m.fail('Запись не найдена.', 404);
     const [l, open, ext] = await Promise.all([
       db.any('SELECT * FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, recordId]),
@@ -253,7 +253,15 @@ async function loadContext(salonId, recordId) {
     ]);
     // Queued/running/failed packages of this record are laid over the mirror:
     // a queued confirm, arrival, move or cancel is already the visit's state.
-    record = overlay.applyOverlay([{ ...row.raw_payload, id: row.raw_payload.id ?? recordId }], open)[0];
+    const base = { ...row.raw_payload, id: recordId,
+      ...(row.status === 'deleted' ? { deleted: true } : {}),
+      ...(['arrived', 'completed'].includes(row.status) ? { attendance: 1 } : {}),
+      ...(['cancelled', 'no_show'].includes(row.status) ? { attendance: -1 } : {}) };
+    record = overlay.applyOverlay([base], open)[0];
+    if (record.client === base.client) {
+      record._linkedClientId = row.client_id;
+      record._linkedExternalClientId = row.yclients_client_id;
+    }
     ledger = l; external = ext; queued = queuedOf(open);
     const clientId = Number(record.client?.id);
     if (clientId > 0) {

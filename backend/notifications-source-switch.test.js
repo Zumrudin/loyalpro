@@ -1,6 +1,8 @@
 'use strict';
 
 const mockQuery = jest.fn();
+jest.mock('./services/care/enroll',()=>({handleRecordEvent:jest.fn()}));
+jest.mock('./services/reminders/enroll',()=>({handleRecordEvent:jest.fn(),handleAttribution:jest.fn()}));
 jest.mock('./db', () => ({
   db: { oneOrNone: jest.fn(async () => null), query: jest.fn(), any: jest.fn() },
   withTransaction: fn => fn({query:mockQuery}),
@@ -63,14 +65,10 @@ test.each(['sent','failed','shadow','cancelled'])('does not replay %s after ID l
   expect(await switchSource(7,'loyalpro',1,5)).toMatchObject({missing:0});
   expect(calls(/INSERT INTO notification_jobs/)).toHaveLength(0);
 });
-test('reverse switch rejects a local-only visit',async()=>{
-  setup({settings:local,records:[{...raw,id:-4}]});
-  await expect(switchSource(7,'yclients',2,5)).rejects.toMatchObject({status:409});
+test.each([[], [{...raw,id:-4}]])('external source cannot be reactivated',async (...records)=>{
+  setup({settings:local,records});
+  expect(() => switchSource(7,'yclients',2,5)).toThrow('notification_source_conflict');
   expect(calls(/UPDATE notification_settings/)).toHaveLength(0);
-});
-test('reverse switch preserves matching pending reminders',async()=>{
-  setup({settings:local,jobs:[pending]});
-  expect(await switchSource(7,'yclients',2,5)).toMatchObject({kept:1,missing:0,source_version:3});
 });
 test.each([{waiting:1},{jobs:[{...pending,status:'sent'}]},{settings:local}])('incomplete processing or stale version cannot switch', async options=>{
   setup(options);
@@ -120,11 +118,32 @@ test('failed event is retried and remains unprocessed',async()=>{
 });
 test('migration extends existing tables without a data rewrite or a source switch',()=>{
   const { NOTIFICATION_SOURCE_DDL: ddl } = require('./migrations');
-  expect(ddl).toMatch(/event_source TEXT NOT NULL DEFAULT 'yclients'/);
+  expect(ddl).toMatch(/ALTER COLUMN event_source SET DEFAULT 'loyalpro'/);
   expect(ddl).toMatch(/PRIMARY KEY\(salon_id,outbox_id\)/);
   expect(ddl).toMatch(/UNIQUE\(salon_id,source_version\)/);
   expect(ddl).not.toMatch(/\b(DROP|TRUNCATE|UPDATE)\b/i);
   for (const change of ddl.matchAll(/(?:ADD COLUMN|CREATE TABLE|CREATE INDEX) ([^\n]+)/g)) {
     expect(change[1]).toMatch(/^IF NOT EXISTS/);
   }
+});
+
+test('post-visit rules run on the consumer connection even with appointment notifications off',async()=>{
+  const snapshot = {postVisit:true,status:'update',data:{id:-8,attendance:1}};
+  setup({settings:{...local,mode:'off'},event:{salon_id:7,outbox_id:8,source_version:0,snapshot}});
+  await processNext();
+  const care = require('./services/care/enroll');
+  const reminders = require('./services/reminders/enroll');
+  for (const run of [care.handleRecordEvent, reminders.handleRecordEvent, reminders.handleAttribution]) {
+    expect(run).toHaveBeenCalledWith({id:7}, snapshot, {db:expect.objectContaining({query:expect.any(Function)})});
+  }
+  expect(calls(/INSERT INTO notification_jobs/)).toHaveLength(0);
+  expect(calls(/UPDATE notification_local_events SET processed_at/)).toHaveLength(1);
+});
+test('failed post-visit enrollment retries without acknowledging the change',async()=>{
+  const snapshot = {postVisit:true,status:'delete',data:{id:-8,deleted:true}};
+  setup({event:{salon_id:7,outbox_id:8,source_version:0,snapshot}});
+  require('./services/care/enroll').handleRecordEvent.mockRejectedValueOnce(new Error('rollback'));
+  await processNext();
+  expect(calls(/UPDATE notification_local_events SET processed_at/)).toHaveLength(0);
+  expect(db.query).toHaveBeenCalledWith(expect.stringContaining('retry_at'),[7,8]);
 });

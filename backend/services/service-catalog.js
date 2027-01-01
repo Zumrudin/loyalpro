@@ -26,9 +26,12 @@ async function transaction(salonId,fn) {
 async function list(salonId) {
  const [categories,services,staffMembers]=await Promise.all([
  db.any('SELECT id,parent_id,title,yclients_id,yclients_company_id FROM service_categories WHERE salon_id=$1 AND NOT archived ORDER BY display_order,title,id',[salonId]),
- db.any(`SELECT c.*, COALESCE((SELECT jsonb_agg(m.category_id ORDER BY m.category_id) FROM service_category_memberships m WHERE m.salon_id=c.salon_id AND m.service_id=c.id),'[]'::jsonb) AS secondary_category_ids, ${assignmentProjection}, (c.yclients_company_id::text=s.yclients_company_id::text AND c.yclients_id IS NOT NULL) AS linked
+ db.any(`SELECT c.*, COALESCE((SELECT jsonb_agg(m.category_id ORDER BY m.category_id) FROM service_category_memberships m WHERE m.salon_id=c.salon_id AND m.service_id=c.id),'[]'::jsonb) AS secondary_category_ids, ${assignmentProjection}, ((c.yclients_company_id::text=s.yclients_company_id::text OR
+ (s.yclients_company_id IS NULL AND NOT EXISTS(SELECT 1 FROM service_catalog other
+ WHERE other.salon_id=c.salon_id AND other.yclients_id=c.yclients_id AND other.id<>c.id)))
+ AND c.yclients_id IS NOT NULL) AS linked
  FROM service_catalog c JOIN salons s ON s.id=c.salon_id WHERE c.salon_id=$1 ORDER BY c.title,c.id`,[salonId]),
- db.any('SELECT id,yclients_staff_id,name,is_active FROM staff_members WHERE salon_id=$1 ORDER BY name,id',[salonId])]);
+ db.any('SELECT id,yclients_staff_id,name,specialization,is_active FROM staff_members WHERE salon_id=$1 ORDER BY name,id',[salonId])]);
  return {categories,services:decorate(services,staffMembers,[]),staffMembers};
 }
 function checkParent(rows,id,parentId) {
@@ -126,16 +129,17 @@ async function forJournal(salonId, { includeLocal = false } = {}) {
  const data=await list(salonId);
  const services=data.services.filter(s=>s.active&&(s.linked||(includeLocal&&s.yclients_id==null))).map(s=>{
   const service=journalService(s);
-  return s.linked?service:{...service,recordServiceId:-service.id};
+  return s.yclients_id!=null?service:{...service,recordServiceId:-service.id};
  });
  return {categories:data.categories,services};
 }
 async function resolve(salon,ids,{includeLocal=false}={}) {
  const linked='(yclients_company_id=$3 AND yclients_id IS NOT NULL)';
- const availability=includeLocal?`(${linked} OR yclients_id IS NULL)`:linked;
+ const availability=includeLocal?`(${linked} OR yclients_id IS NULL OR ($3::bigint IS NULL AND NOT EXISTS(
+ SELECT 1 FROM service_catalog other WHERE other.salon_id=c.salon_id AND other.yclients_id=c.yclients_id AND other.id<>c.id)))`:linked;
  const rows=await db.any(`SELECT c.*, ${assignmentProjection} FROM service_catalog c WHERE salon_id=$1 AND id=ANY($2::int[]) AND active AND ${availability}`,[salon.id,ids,salon.yclients_company_id]);
- if(rows.length!==ids.length) fail('Услуга недоступна или не связана с YClients. Обновите журнал.',409);
- const members=await db.any('SELECT id,yclients_staff_id,name,is_active FROM staff_members WHERE salon_id=$1',[salon.id]);
+ if(rows.length!==ids.length) fail('Услуга недоступна. Обновите журнал.',409);
+ const members=await db.any('SELECT id,yclients_staff_id,name,specialization,is_active FROM staff_members WHERE salon_id=$1',[salon.id]);
  const decorated=decorate(rows,members,[]);
  return ids.map(id=>decorated.find(r=>Number(r.id)===id));
 }

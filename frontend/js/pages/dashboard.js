@@ -364,12 +364,6 @@ async function loadDashboard() {
     buildLvlChart(d.levelDist);
     // Плитки переписок должны быть заполнены до каскада карточек.
     if (msgP) await msgP;
-    if (d.syncStatus?.finished_at) {
-      const _syncTxt = 'Синхр.: ' + timeSince(d.syncStatus.finished_at);
-      document.getElementById('syncSt').textContent = _syncTxt;
-      const _mnavSt = document.getElementById('mnavSyncSt'); if (_mnavSt) _mnavSt.textContent = _syncTxt;
-    }
-
     cascadeCards('#page-dashboard .sc', 50);
 
   } catch (e) { notify('Ошибка дашборда: ' + e.message, 'err'); }

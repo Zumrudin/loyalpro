@@ -16,17 +16,14 @@ test('admin can manage own tenant; body tenant is ignored',async()=>{
 });
 test('invalid IDs and upstream errors are safe',async()=>{
  expect((await call('PUT','/services/nope')).status).toBe(400);expect(service.saveService).not.toHaveBeenCalled();
- service.importYclients.mockRejectedValue(new Error('synthetic-secret'));const result=await call('POST','/import');expect(result.status).toBe(502);expect(JSON.stringify(result)).not.toContain('synthetic-secret');
-});
-test('reconciliation uses server salon and is restricted to owners/admins',async()=>{
- for(const user of [null,{role:'specialist',salonId:3},{role:'admin_cashier',salonId:3}]){
-  for(const path of ['/reconcile/preview','/reconcile/synthetic/apply'])expect((await call('POST',path,user)).status).toBe(user?403:401);
+ for(const path of ['/import','/reconcile/preview','/reconcile/synthetic/apply']){
+  for(const user of [null,{role:'specialist',salonId:3},{role:'admin_cashier',salonId:3}])
+   expect((await call('POST',path,user)).status).toBe(user?403:401);
+  for(const role of ['owner','admin']) expect((await call('POST',path,{role,salonId:3})).status).toBe(410);
  }
- expect(reconcile.preview).not.toHaveBeenCalled();expect(reconcile.apply).not.toHaveBeenCalled();
- await call('POST','/reconcile/preview',{role:'admin',salonId:3},{salonId:999});
- expect(reconcile.preview).toHaveBeenCalledWith(3);
- await call('POST','/reconcile/synthetic/apply',{role:'owner',salonId:3},{salonId:999});
- expect(reconcile.apply).toHaveBeenCalledWith(3,'synthetic');
+ expect(service.importYclients).not.toHaveBeenCalled();
+ expect(reconcile.preview).not.toHaveBeenCalled();
+ expect(reconcile.apply).not.toHaveBeenCalled();
 });
 
 test('successful catalog mutations invalidate only the server tenant economics cache',async()=>{

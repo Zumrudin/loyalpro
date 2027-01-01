@@ -4,11 +4,11 @@
 const config  = require('./config');
 const { pool, db } = require('./db');
 const { runMigrations } = require('./migrations');
-const { reconcileDaily, closeStaleSyncRuns } = require('./services/yclients-reconcile');
+const { closeStaleSyncRuns } = require('./services/yclients-reconcile');
 const finOps = require('./services/finance-ops');
 const { syncGoodsCategories } = require('./services/home-care');
 const { syncGoodsCatalog }    = require('./services/yclients-goods-catalog');
-const { syncStaffData, syncGoodsSales } = require('./services/staff');
+const { syncGoodsSales } = require('./services/staff');
 const { refreshSegments }   = require('./services/segments');
 const { processS3Orphans }  = require('./services/patient-portfolio');
 const { startBroadcastWorker } = require('./services/broadcast');
@@ -181,13 +181,7 @@ cron.schedule('0 10 * * *', async () => {
   } catch (e) { cronLogger.error(`Birthday cron: ${safeErrorCode(e)}`); }
 }, { timezone: 'Europe/Moscow' });
 
-// Полный runSync из крона УБРАН 25.09.2026 (спека docs/superpowers/specs/
-// 2026-09-25-yclients-sync-replacement-design.md): 8 800 запросов и 45 минут
-// 8 раз в сутки ради данных, которые и так приходят вебхуками; с 26.06 падал на
-// лимите YClients в каждом прогоне и выедал квоту у «Заботы» и Милы. Остался
-// ручным (POST /api/sync). Его место — ночная сверка `35 4` ниже.
-// Категории товаров — на СВОЕЙ минуте: на `:00` уже стартуют syncStaffData +
-// syncGoodsSales (`0 * * * *`), и общий бёрст ронял «Заботу» лимитом в 12:00.
+// Категории товаров запускаются отдельно от продаж.
 cron.schedule('10 */3 * * *', async () => {
   try {
     const salons = await db.many(
@@ -199,26 +193,8 @@ cron.schedule('10 */3 * * *', async () => {
   } catch (e) { cronLogger.error(`GoodsCatSync cron: ${safeErrorCode(e)}`); }
 });
 
-// Ночная сверка с YClients (services/yclients-reconcile.js): записи за 2 дня по
-// changed_after, карточки/карты активных клиентов, last_visit_at. В 04:35 мск в
-// YClients никто не ходит; `40 4` заняты чистками БД. Салоны — последовательно,
-// а не параллельно: квота YClients общая на инстанс.
-cron.schedule('35 4 * * *', async () => {
-  try {
-    const salons = await db.many(
-      `SELECT * FROM salons WHERE is_active=TRUE AND yclients_company_id IS NOT NULL AND yclients_user_token IS NOT NULL`
-    );
-    for (const salon of salons) {
-      try {
-        const r = await reconcileDaily(salon);
-        cronLogger.info(`reconcile salon=${salon.id}: records=${r.records} clients=${r.clients} errors=${r.clientErrors} lost_webhooks=${r.lost.length}`);
-      } catch (e) { cronLogger.error(`reconcile salon=${salon.id}: ${safeErrorCode(e)}`); }
-    }
-  } catch (e) { cronLogger.error(`reconcile cron: ${safeErrorCode(e)}`); }
-}, { timezone: 'Europe/Moscow' });
-
 // Экономика процедур: ночной проход YClients (каталог, техкарты, транзакции,
-// привязки) — 5:05 мск, после сверки записей 4:35 и чистки 4:40; ≈33 запроса.
+// привязки) — 5:05 мск, после чистки 4:40; ≈33 запроса.
 if (config.ECONOMICS_SYNC) {
   cron.schedule('5 5 * * *', async () => {
     try { await require('./services/economics').runNightlyAll(); }
@@ -256,7 +232,7 @@ cron.schedule('30 21 * * *', runDialogVerdictsCron, { timezone: 'Europe/Moscow' 
 
 // Каталог товаров синхронизируется в СВОЮ минуту, а не вместе с остальными.
 // На минуте 0 по одному салону разом стартовали runSync + syncGoodsCategories
-// + syncStaffData + syncGoodsSales, и общая квота YClients выедалась до того,
+// +  syncGoodsSales, и общая квота YClients выедалась до того,
 // как каталог доходил до конца списка категорий: хвост категорий падал с
 // «Превышен лимит запросов» в КАЖДОМ прогоне (инцидент 2026-08-02).
 // (runSync из крона убран 25.09.2026, syncGoodsCategories — на `10 */3`.)
@@ -277,10 +253,9 @@ cron.schedule('0 * * * *', async () => {
       `SELECT * FROM salons WHERE is_active=TRUE AND yclients_company_id IS NOT NULL AND yclients_user_token IS NOT NULL`
     );
     for (const salon of salons) {
-      syncStaffData(salon).catch(e => cronLogger.error(`StaffSync salon=${salon.id}: ${safeErrorCode(e)}`));
       syncGoodsSales(salon.id).catch(e => cronLogger.error(`GoodsSalesSync salon=${salon.id}: ${safeErrorCode(e)}`));
     }
-  } catch (e) { cronLogger.error(`StaffSync cron: ${safeErrorCode(e)}`); }
+  } catch (e) { cronLogger.error(`GoodsSalesSync cron: ${safeErrorCode(e)}`); }
 });
 
 cron.schedule('30 * * * *', async () => {
@@ -389,42 +364,6 @@ if (process.env.EDOCS_AUTOMATION !== 'false') {
   }, { timezone: 'Europe/Moscow' });
 }
 
-// Журнал записи (local-first, спека 2026-11-10): зеркало записей и кэш
-// справочников/графиков освежаются кроном, чтобы журнал читал локальные данные.
-// Прогоны одного крона не наслаиваются (процессный guard). В лог — только id
-// салона и код ошибки: тексты исключений YClients могут нести данные пациентов.
-let journalSchemaReady = false;
-let journalWarmUp = null;
-if (config.JOURNAL_LOCAL_FIRST) {
-  const jMirror = require('./services/journal/mirror');
-  const jReference = require('./services/journal/reference-cache');
-  const journalSalons = () => db.any('SELECT * FROM salons WHERE yclients_company_id IS NOT NULL AND is_active=TRUE');
-  const journalRefresh = async salon => {
-    const today = jMirror.todayMsk();
-    await jReference.refreshReference(salon);
-    await jReference.refreshSchedules(salon, today, jMirror.shiftDate(today, 60));
-  };
-  const journalSync = kind => salon => { const w = jMirror.windowFor(kind); return jMirror.syncWindow(salon, w.from, w.to); };
-  const journalRunning = new Set();
-  const journalJob = (name, fn, log) => async () => {
-    if (!journalSchemaReady || journalRunning.has(name)) return;
-    journalRunning.add(name);
-    try {
-      for (const salon of await journalSalons()) {
-        try { await fn(salon); } catch (e) { log(`journal ${name} salon=${salon.id}: ${e?.code || 'error'} status=${e?.response?.status || e?.status || '-'} ${String(e?.message || '').slice(0, 160)}`); }
-      }
-    } catch (e) { log(`journal ${name}: ${e?.code || 'error'}`); }
-    finally { journalRunning.delete(name); }
-  };
-  const cronErr = msg => cronLogger.error(msg);
-  cron.schedule('*/10 * * * *', journalJob('mirror-near', journalSync('near'), cronErr), { timezone: 'Europe/Moscow' });
-  cron.schedule('20 3 * * *', journalJob('mirror-far', journalSync('far'), cronErr), { timezone: 'Europe/Moscow' });
-  const refreshJob = journalJob('reference', journalRefresh, cronErr);
-  cron.schedule('*/30 * * * *', refreshJob, { timezone: 'Europe/Moscow' });
-  // Разовый прогрев при старте — тот же guard, что у крона справочников.
-  journalWarmUp = journalJob('reference', journalRefresh, msg => logger.warn(msg));
-}
-
 // ============================================================
 // START
 // ============================================================
@@ -433,7 +372,6 @@ pool.connect()
   .then(async client => {
     await runMigrations(client);
     edocsSchemaReady = true;
-    journalSchemaReady = true;
     client.release();
     await require('./services/webhook-security-status').validateStartup(db, config)
       .catch(() => logger.warn('Webhook configuration inventory unavailable; authentication remains fail-closed'));
@@ -465,8 +403,6 @@ pool.connect()
       require('./services/reminders/worker').startRemindersWorker();
       require('./services/paper-folders').start();
       require('./services/agent/followup-worker').startFollowupWorker();
-      if (config.JOURNAL_OUTBOX) require('./services/journal/outbox-worker').start();
-      if (journalWarmUp) journalWarmUp().catch(() => logger.warn('journal warm-up failed'));
     });
   })
   .catch(e => {

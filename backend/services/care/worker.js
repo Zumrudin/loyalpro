@@ -70,12 +70,7 @@ const defaultDeps = {
   // services/messaging/daily-limit.js).
   sentTodayExists: (salonId, phone) => dailyLimit.sentTodayExists(realDb, salonId, phone),
   loadClientRecords: context.loadClientRecords,
-  getCatMap: async (salonId) => {
-    const salon = await realDb.one(
-      `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-         FROM salons WHERE id=$1`, [salonId]);
-    return notifications.getServiceCategoryMap(salon);
-  },
+  getCatMap: context.loadCategoryMap,
   loadTranscript: (salonId, key, opts) => history.loadTranscript(salonId, key, opts),
   createMessage: (req, opts) => getProvider().createMessage(req, opts),
   lintReply: replyGuard.lintReply,
@@ -243,20 +238,11 @@ async function processOne(row, deps = defaultDeps) {
 
     // Повторный визит по условиям программы после якоря → цель достигнута.
     //
-    // РЕШЕНИЕ «YClients недоступен → fail-open» (обоснование, ревизия
-    // код-ревью 2026-08-02): loadClientRecords THROWS при живом сбое
-    // (см. контракт в context.js). Ловим здесь и продолжаем БЕЗ
-    // retention-проверки (records остаётся пустым), а не блокируем отправку
-    // касания — перманентный сбой YClients (аналог инцидента 2026-08-02 с
-    // архивацией категорий каталога при устойчивых 429) не должен молча
-    // остановить все care-касания навсегда. Цена fail-open — одно лишнее
-    // касание в редком совпадении «сбой YClients именно на этой строке» +
-    // «клиент как раз был на повторном визите»: воркер зайдёт снова на
-    // следующем тике и остановит цепочку с опозданием, а не потеряет её.
+    // При сбое чтения сохраняем прежний fail-open для retention-проверки.
     const anchorMs = row.visit_at ? new Date(row.visit_at).getTime() : Date.now();
     let records = { completedAfter: [], future: [] };
     try { records = await d.loadClientRecords(sid, row.phone, anchorMs, Date.now()); }
-    catch (e) { d.log.warn(`send #${row.id}: записи YClients недоступны (${e.message}) — контекст без них`); }
+    catch (e) { d.log.warn(`send #${row.id}: записи журнала недоступны (${e.code || 'read_failed'}) — контекст без них`); }
     // catMap — та же fail-open логика: пустая карта молча не матчит условия
     // ПО КАТЕГОРИИ (условия по staff/service всё равно сработают) — но это
     // надо видеть в логах, иначе разбор инцидента «программа не завершилась

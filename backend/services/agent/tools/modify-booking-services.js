@@ -1,7 +1,7 @@
 'use strict';
 
 const bookingModify = require('../booking-modify');
-const identity = require('../identity');
+const { phoneKey } = require('../identity');
 
 const schema = {
   name: 'modify_booking_services',
@@ -14,7 +14,7 @@ const schema = {
   input_schema: {
     type: 'object',
     properties: {
-      record_id: { type: 'integer', description: 'YClients-id записи из list_client_bookings.' },
+      record_id: { type: 'integer', description: 'Идентификатор записи из list_client_bookings.' },
       add_service_yc_ids: {
         type: 'array', items: { type: 'integer' },
         description: 'yc_id услуг для ДОБАВЛЕНИЯ (из каталога услуг, мастер записи должен их выполнять).',
@@ -33,15 +33,15 @@ async function run(salonId, input, ctx = {}) {
   const recordId = input && input.record_id;
   const add = (input && input.add_service_yc_ids) || [];
   const remove = (input && input.remove_service_yc_ids) || [];
-  if (!recordId) return { invalid_args: true, error: 'Нужен record_id из list_client_bookings.' };
+  if (!Number.isSafeInteger(recordId) || !recordId) return { invalid_args: true, error: 'Нужен record_id из list_client_bookings.' };
+  if (!Array.isArray(add) || !Array.isArray(remove) || [...add, ...remove].some(id => !Number.isSafeInteger(id) || id === 0)) {
+    return { invalid_args: true, error: 'Укажи идентификаторы услуг из каталога.' };
+  }
   if (!add.length && !remove.length) {
     return { invalid_args: true, error: 'Укажи хотя бы одну услугу в add_service_yc_ids или remove_service_yc_ids.' };
   }
 
-  const expectedYcClientId = await identity.resolveYclientsClientId(salonId, ctx.clientPhone);
-  // Fail-closed: без подтверждённого клиента запись не трогаем (гейт принадлежности
-  // в booking-modify иначе открывается на выдуманный record_id).
-  if (!expectedYcClientId) {
+  if (!phoneKey(ctx.clientPhone)) {
     return { unverified: true,
       error: 'Не удалось подтвердить, что запись принадлежит этому пациенту. ' +
         'Уточни номер телефона или переведи диалог на администратора.' };
@@ -50,7 +50,8 @@ async function run(salonId, input, ctx = {}) {
   const res = await bookingModify.modifyBookingServices(salonId, {
     dialogKey: ctx.dialogKey || ctx.clientPhone,
     recordId,
-    expectedYcClientId,
+    clientPhone: ctx.clientPhone,
+    commandKey: ctx.patientWatermark,
     addServiceYcIds: add,
     removeServiceYcIds: remove,
   });
@@ -58,6 +59,7 @@ async function run(salonId, input, ctx = {}) {
     return {
       error: res.error,
       foreign: res.foreign,
+      review_required: res.review_required,
       overlaps: res.overlaps,
       removed_all: res.removed_all,
       invalid_service: res.invalid_service,

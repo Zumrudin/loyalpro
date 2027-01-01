@@ -1,5 +1,3 @@
-// Employee/day schedule menu. Saves a full-day change locally; only explicit
-// «Отправить в YClients» releases it to the integration worker.
 function jrStaffMenuButton(staff, date, label) {
   if (staff.archiveOnly || !jrCanManageSchedule()) return `<span>${jrEscape(label)}</span>`;
   const id = Number(staff.id), working = staff.working === true;
@@ -7,9 +5,7 @@ function jrStaffMenuButton(staff, date, label) {
   const actions = working
     ? '<button type="button" role="menuitem" data-staff-action="break">Добавить перерыв</button><button type="button" role="menuitem" data-staff-action="remove">Убрать рабочий день</button>'
     : '<button type="button" role="menuitem" data-staff-action="add">Добавить рабочий день</button>';
-  const sync = staff.scheduleSync;
-  const status = sync ? `<button type="button" class="jr-schedule-status${sync.status==='failed'?' is-error':''}" ${UIEvents.attrs("click","journal-staff-menu-1",[])}>${sync.status==='failed'?'График не отправлен: ошибка':sync.status==='done'?'График отправлен':sync.released?'График отправляется…':'График ждёт отправки'}</button>` : '';
-  return `${status}<div class="jr-staff-menu" data-staff-menu><button type="button" class="jr-staff-menu-toggle" data-staff-menu-toggle data-staff="${id}" data-date="${jrEscape(date)}" data-name="${jrEscape(staff.name || '')}" data-working="${working ? 1 : 0}" aria-haspopup="menu" aria-expanded="false" aria-controls="${jrEscape(menuId)}" aria-label="${jrEscape(`График: ${staff.name || ''}, ${date}`)}"><span>${jrEscape(label)}</span><span aria-hidden="true">▾</span></button><div class="jr-staff-menu-list" id="${jrEscape(menuId)}" role="menu" hidden>${actions}</div></div>`;
+  return `<div class="jr-staff-menu" data-staff-menu><button type="button" class="jr-staff-menu-toggle" data-staff-menu-toggle data-staff="${id}" data-date="${jrEscape(date)}" data-name="${jrEscape(staff.name || '')}" data-working="${working ? 1 : 0}" data-base-version="${jrEscape(staff.baseVersion || '')}" aria-haspopup="menu" aria-expanded="false" aria-controls="${jrEscape(menuId)}" aria-label="${jrEscape(`График: ${staff.name || ''}, ${date}`)}"><span>${jrEscape(label)}</span><span aria-hidden="true">▾</span></button><div class="jr-staff-menu-list" id="${jrEscape(menuId)}" role="menu" hidden>${actions}</div></div>`;
 }
 function jrStaffMenuClose(focus = false) {
   const root = journal.staffMenu;
@@ -46,7 +42,7 @@ function jrBindStaffMenus(grid) {
     root.querySelectorAll('[data-staff-action]').forEach(button => button.addEventListener('click', () => {
       const context = Object.freeze({
         staffId: Number(toggle.dataset.staff), date: toggle.dataset.date,
-        name: toggle.dataset.name, working: toggle.dataset.working === '1',
+        name: toggle.dataset.name, working: toggle.dataset.working === '1', baseVersion: toggle.dataset.baseVersion,
       });
       const action = button.dataset.staffAction;
       jrStaffMenuClose();
@@ -121,7 +117,6 @@ function jrScheduleOpenForm(context, action, options = {}) {
   const times = action === 'remove' ? '' : fullShift ? jrScheduleAddFields()
     : '<div class="jr-schedule-times"><label>Начало<input type="time" id="jrScheduleStart" required step="300"></label><label>Окончание<input type="time" id="jrScheduleEnd" required step="300"></label></div>';
   jrEl('jrModalBody').innerHTML = `<form id="jrScheduleForm" class="jr-schedule-form${fullShift?' jr-schedule-add-form':''}">
-    <p class="jr-hint">Изменение сохранится только в журнале. В YClients оно уйдёт через «Отправить в YClients».</p>
     ${staffField}
     <label>Дата<input type="date" id="jrScheduleDate" value="${jrEscape(context.date)}" readonly></label>
     ${times}
@@ -153,7 +148,7 @@ function jrScheduleAddOpen() {
   // The modal owns a stable snapshot: a silent journal refresh must not change
   // the selectable employee names or ids in an already opened form.
   const staff = Object.freeze((data.staff || []).filter(s => s.working !== true)
-    .map(s => Object.freeze({ id: Number(s.id), name: String(s.name || 'Сотрудник') })));
+    .map(s => Object.freeze({ id: Number(s.id), name: String(s.name || 'Сотрудник'), baseVersion: s.baseVersion })));
   if (!staff.length) {
     notify('На выбранную дату все сотрудники уже работают.', 'err');
     return false;
@@ -173,7 +168,7 @@ async function jrStaffScheduleSave() {
     const staffId = Number(jrEl('jrScheduleStaff').value);
     const selected = state.staffOptions.find(s => Number(s.id) === staffId);
     if (!selected) { jrMessage('Выберите сотрудника.'); return false; }
-    context = Object.freeze({ staffId, name: String(selected.name || 'Сотрудник'), date: state.context.date, working: false });
+    context = Object.freeze({ staffId, name: String(selected.name || 'Сотрудник'), date: state.context.date, working: false, baseVersion: selected.baseVersion });
     state.context = context;
   }
   if (action === 'remove' && !confirm(`Убрать рабочий день ${context.date} у сотрудника ${context.name}? Записи не будут отменены.`)) return false;
@@ -188,7 +183,7 @@ async function jrStaffScheduleSave() {
     try { await jrApi('staff-schedule', body); saved = true; }
     catch (error) {
       if (error.code === 'session_used') {
-        jrMessage('Предыдущая версия формы уже сохранена. Новое время не сохранено. Проверьте «Изменения графика» перед повтором.');
+        jrMessage('Предыдущая версия формы уже сохранена. Обновите график перед повтором.');
         state.sessionId = crypto.randomUUID();
         return;
       }
@@ -226,45 +221,11 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   });
 }
 
-// Always reachable from the toolbar, even when a failed day removal hides a
-// staff column or the user has navigated to another date.
-async function jrScheduleChangesOpen() {
-  if (!jrCanDispatchSchedule()) return false;
-  const request = ++journal.modalRequest;
-  journal.slotRequest++; journal.draft = null; journal.session = null; journal.payment = null; journal.scheduleForm = null;
-  jrShowModal('Изменения графика');
-  try {
-    const rows = await jrApi('staff-schedule/changes');
-    if (request !== journal.modalRequest) return;
-    const names = new Map((journal.data?.staff || []).map(s => [Number(s.id), s.name]));
-    jrEl('jrModalBody').innerHTML = rows.length ? rows.map(row => {
-      const title = names.get(row.staffId) || `Сотрудник №${row.staffId}`;
-      const status = row.status === 'failed' ? 'Ошибка отправки' : row.status === 'running' || row.released ? 'Отправляется' : 'Ждёт отправки';
-      return `<div class="jr-review-row"><strong>${jrEscape(title)} · ${jrEscape(row.date)}</strong><p>${status}${row.errorText ? ': ' + jrEscape(row.errorText) : ''}</p>${row.status === 'failed' ? `<button type="button" class="btn btn-sec" data-schedule-retry="${row.outboxId}" ${row.errorCode === 'uncertain' ? 'disabled' : ''}>Повторить отправку</button> <button type="button" class="btn btn-sec" data-schedule-dismiss="${row.outboxId}">Убрать локальное изменение</button>` : ''}</div>`;
-    }).join('') + '<p class="jr-hint">При неподтверждённом результате владелец сначала выполняет сверку в YClients. Новые изменения отправляются общей кнопкой «Отправить в YClients».</p>' : '<p>Незавершённых изменений графика нет.</p>';
-    for (const action of ['retry', 'dismiss']) jrEl('jrModalBody').querySelectorAll(`[data-schedule-${action}]`).forEach(button => {
-      button.onclick = async () => {
-        if (journal.busy) return;
-        if (action === 'dismiss' && !confirm('Убрать локальное изменение и загрузить актуальный график из YClients?')) return;
-        let done = false;
-        await jrWithBusy('Обрабатываем…', async () => {
-          try {
-            await jrApi(`staff-schedule/${Number(button.dataset[action === 'retry' ? 'scheduleRetry' : 'scheduleDismiss'])}/${action}`, {});
-            done = true;
-          } catch (e) { jrMessage(e.message); }
-        });
-        if (done && request === journal.modalRequest) { loadJournal({ silent: true }); jrScheduleChangesOpen(); }
-      };
-    });
-  } catch (e) { if (request === journal.modalRequest) jrMessage(e.message); }
-}
-
-// The grid and journal share the same day form and local outbox.
 function workScheduleDay(staff, day, canManageSchedule, canOpenJournal = true) {
   if (day.locked || journal.busy || jrEl('jrModal').open) return;
   const context = Object.freeze({
     staffId: Number(staff.id), name: staff.name, date: day.date, slots: day.slots,
-    gridEdit: canManageSchedule === true && day.known && !!day.baseVersion && !['running', 'failed'].includes(day.sync),
+    gridEdit: canManageSchedule === true && day.known && !!day.baseVersion,
     baseVersion: day.baseVersion,
   });
   const working = day.slots.length > 0;

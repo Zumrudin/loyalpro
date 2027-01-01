@@ -643,15 +643,6 @@ UIEvents.register({
 "journal-card-2": function (event, args) {
   jrStockTab('goods');
 },
-"journal-dispatch-1": function (event, args) {
-  jrClose(true);
-},
-"journal-dispatch-2": function (event, args) {
-  jrClose(true);
-},
-"journal-staff-menu-1": function (event, args) {
-  jrScheduleChangesOpen();
-},
 "journal-staff-menu-2": function (event, args) {
   jrClose(true);
 },

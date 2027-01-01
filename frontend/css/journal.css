@@ -1,6 +1,6 @@
 .jr-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.jr-toolbar input,.jr-toolbar select{width:auto;max-width:230px}.jr-toolbar input[type=date]{width:150px}.jr-toolbar #jrSearch{flex:1;min-width:160px}.jr-state{color:var(--t3);font-size:12px;margin:10px 0}.jr-scroll{overflow:auto;max-height:75vh;border:1px solid var(--jr-frame,var(--bd));border-radius:18px;background:var(--jr-surface,var(--card))}.jr-calendar{display:grid;grid-template-columns:56px repeat(var(--jr-columns),minmax(210px,1fr)) 56px;width:100%;min-width:calc(112px + var(--jr-columns)*210px);position:relative;padding-bottom:28px}.jr-heading,.jr-corner{position:sticky;top:0;z-index:3;background:var(--jr-surface,var(--card));border-bottom:1px solid var(--jr-frame,var(--bd));padding:16px 6px;min-height:100px;min-width:0}.jr-heading{font-size:14px;font-weight:600;line-height:18px;color:var(--jr-text,var(--t1))}.jr-heading small{display:block;color:var(--t3);font-size:11px;margin-top:4px;font-weight:400}.jr-corner{left:0;z-index:4;font-size:0;color:var(--jr-muted,var(--t3));padding:20px 6px}.jr-hours{height:var(--jr-height);position:sticky;left:0;z-index:2;background:var(--jr-surface,var(--card))}.jr-hours>span{position:absolute;left:0;right:0;text-align:center;line-height:24px;color:var(--jr-muted,var(--t3))}.jr-column{position:relative;height:var(--jr-height);border:0}.jr-visit{position:absolute;display:flex;flex-direction:column;gap:0;overflow:hidden;text-align:left;padding:0;border:0;border-radius:6px;cursor:pointer;font:inherit;min-width:0;min-height:0;font-size:11px;line-height:14px}.jr-visit b,.jr-visit span,.jr-visit small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}.jr-visit small{font-size:10px;opacity:.8}.jr-status-2{background:#f6efd9;border-color:#d6c189;color:#5a4a1f}.jr-status-1{background:#dceee5;border-color:#93b6a4;color:#244c36}.jr-status--1{background:#f3e9e5;border-color:#d8bfb5;color:#765247}.jr-visit:hover,.jr-visit:focus-visible{outline:2px solid var(--a, #85704a);z-index:2}.jr-empty{padding:14px;color:var(--t3);font-size:13px}.jr-dialog{margin:auto;border:1px solid var(--bd);border-radius:16px;padding:24px;background:var(--card);color:var(--t1, #222);width:min(560px,calc(100vw - 24px));max-height:90vh;overflow:auto}.jr-dialog::backdrop{background:rgba(20,25,30,.45)}.jr-dialog-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}.jr-dialog-head h2{font-size:20px;margin:0}.jr-fields{display:grid;gap:14px}.jr-fields label{display:grid;gap:6px;font-size:13px}.jr-fields input,.jr-fields select,.jr-fields textarea{width:100%;box-sizing:border-box}.jr-fields select[multiple]{min-height:140px}.jr-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}.jr-client{font-size:20px;font-weight:600}.jr-comment{white-space:pre-wrap;overflow-wrap:anywhere}.jr-hint{font-size:12px;color:var(--t3);line-height:1.5}.jr-error{color:var(--danger, #a64635);white-space:pre-wrap;font-size:13px;margin-top:12px;line-height:1.5}.jr-dialog button:disabled{opacity:.5;cursor:not-allowed}@media(max-width:700px){.jr-toolbar #jrNew{width:100%}.jr-scroll{max-height:65vh}.jr-dialog{padding:18px}.jr-calendar{grid-template-columns:48px repeat(var(--jr-columns),minmax(210px,1fr)) 48px}}
 
-.jr-dialog p{margin:10px 0;line-height:1.5}.jr-review-row{padding:12px 0;border-top:1px solid var(--bd)}.jr-review-row input[type=checkbox]{width:auto}.jr-review-row button{margin-top:12px}
+.jr-dialog p{margin:10px 0;line-height:1.5}
 
 /* Quarter-hour grid: a real button per free interval, usable by mouse or keyboard. */
 .jr-working-filter{display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;color:var(--t2)}
@@ -151,14 +151,6 @@ button.jr-state-pill:not(:disabled):hover{background:var(--as);color:var(--a)}
 .jr-payment-success{color:#21843b;background:#e9f7ec;border:1px solid #b6dfc0;border-radius:10px;padding:15px;margin-top:20px;font-size:17px;font-weight:600}
 
 /* Background sync to YClients: packages on their way and failed packages. */
-.jr-visit.jr-visit-syncing{border-style:dashed;opacity:.78}
-.jr-visit.jr-visit-failed{border-left:3px solid var(--danger,#a64635)}
-.jr-visit .jr-sync-failed-note{color:var(--danger,#a64635);opacity:1;font-weight:600}
-.jr-sync-alert{margin:0 0 12px;padding:12px 14px;border:1px solid var(--danger,#a64635);border-left-width:4px;border-radius:12px;background:var(--card);color:var(--danger,#a64635);font-size:13px}
-.jr-sync-alert strong{display:block;overflow-wrap:anywhere}
-.jr-sync-alert p{color:var(--t2);margin:8px 0 0}
-.jr-sync-alert .jr-actions{margin-top:10px}
-.jr-sync-alert .jr-actions:empty{display:none}
 .jr-paid-row.jr-pay-queued{padding:6px 8px;margin:10px 0;border:1px dashed var(--bd);border-radius:8px;background:var(--as)}
 .jr-paid-row.jr-pay-queued small{display:block;font-size:11px;color:var(--t3);margin-top:2px}
 .jr-paid-row.jr-pay-removed span,.jr-paid-row.jr-pay-removed strong{text-decoration:line-through;color:var(--t3)}
@@ -167,13 +159,6 @@ button.jr-state-pill:not(:disabled):hover{background:var(--as);color:var(--a)}
 .jr-visit.jr-visit-unsent{box-shadow:inset 3px 0 0 var(--warning,#b7791f)}
 .jr-visit .jr-sync-unsent-note{color:var(--warning,#b7791f);opacity:1;font-weight:600}
 .jr-unsent-hint{color:var(--warning,#b7791f)}
-.jr-dispatch-form{display:grid;gap:12px;max-width:520px}
-.jr-dispatch-period{display:flex;gap:12px;flex-wrap:wrap}
-.jr-dispatch-period label{display:grid;gap:4px}
-.jr-dispatch-preview{font-weight:600}
-.jr-dispatch-progress{display:grid;gap:8px;max-width:560px}
-.jr-dispatch-failures{display:grid;gap:6px;padding-left:0;list-style:none}
-.jr-dispatch-failures li{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 
 /* Card colour = visit status (same palette as the block in the grid); follows a status click at once. */
 .jr-dialog[data-status]{--jr-st:#6b83a8;--jr-st-bg:#eaf0f9;border-top:6px solid var(--jr-st)}
@@ -627,8 +612,6 @@ body[data-page="journal"] .jr-scroll{max-height:calc(100vh - 150px);max-height:c
 @media(max-width:700px){.jr-staff-menu-toggle{min-height:40px}.jr-staff-menu-list button{min-height:44px}}
 @media print{.jr-staff-menu-list{display:none!important}.jr-staff-menu-toggle>span:last-child{display:none}}
 
-.jr-schedule-status { display:block; border:0; background:transparent; color:var(--gold,#9b762e); font:inherit; font-size:11px; cursor:pointer; padding:2px 0; }
-.jr-schedule-status.is-error { color:var(--danger,#b42318); }
 
 /* Inline goods, certificates and memberships in the appointment card.
    The block is scoped to the record dialog so catalogue styles cannot leak
@@ -1192,7 +1175,6 @@ html[data-theme="dark"] .jr-now-line{border-color:#a3adba}
   }
   #jrModal.jr-dialog-card:not(.jr-dialog-section):has(.jr-card-masthead)>.jr-dialog-head{display:none}
   #jrModal.jr-dialog-card:not(.jr-dialog-section):has(.jr-card-masthead) #jrModalBody{display:flex;gap:9px;overflow:auto;scrollbar-width:none;scroll-padding:125px 0 85px}
-  #jrModal.jr-dialog-card:not(.jr-dialog-section):has(.jr-card-masthead) #jrModalBody>.jr-sync-alert{order:1;margin:0 12px}
   #jrModal.jr-dialog-card:not(.jr-dialog-section):has(.jr-card-masthead)>#jrModalError:not(:empty){padding:8px 14px}
   #jrModal.jr-dialog-card:not(.jr-dialog-section) .jr-booking-layout:has(.jr-card-masthead),
   #jrModal.jr-dialog-card:not(.jr-dialog-section) .jr-booking-main:has(.jr-card-masthead),

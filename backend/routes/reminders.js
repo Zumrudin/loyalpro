@@ -23,14 +23,12 @@ const router = require('express').Router();
 const { auth, requireRole } = require('../middleware/auth');
 const { db } = require('../db');
 const { createLogger } = require('../logger');
-const { ycGet } = require('../services/yclients');
-const { getServiceCategoryMap } = require('../services/notifications');
+const { listJournalRecords, loadCategoryMap, moscowDate: mskDate, visitAt } = require('../services/care/context');
 const { normalizePhoneKey } = require('../services/agent-gate');
 const { matchBackfillVisits, planBackfillSchedule } = require('../services/reminders/backfill');
 const { TIER_ACTIONS } = require('../services/reminders/tiers');
 const { pickAnchorVisit, buildTestRow } = require('../services/reminders/test-send');
 const remindersWorker = require('../services/reminders/worker');
-const { ycGetClientRecords } = require('../services/yclients-records');
 const identity = require('../services/agent/identity');
 
 const log = createLogger('Reminders');
@@ -38,24 +36,14 @@ const guard = [auth, requireRole('owner', 'admin')];
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const TEXT_MODES = ['free', 'strict'];
-const PAGE = 200;
-// Потолок одного догона. Был 25 страниц (5000 записей) — этого не хватало уже
-// на год: у боевого салона ~450 записей в месяц, а окно догона захватывает ещё
-// и 90 дней будущего. Выдача /records отсортирована по дате УБЫВАЮЩЕ, поэтому
-// упёршийся в потолок догон терял РОВНО самый старый хвост — тех клиентов,
-// ради которых широкое окно и задают. Один запрос страницы ≈ 1.1 с, то есть
-// полный проход по двухлетнему окну ≈ 60–70 с при nginx proxy_read_timeout
-// 300 с (zumrudin.ru). Если потолок всё же достигнут, догон об этом ГОВОРИТ
-// (truncated в ответе) — молча терять хвост нельзя.
-const MAX_PAGES = 100;                // 20 000 записей
+const MAX_BACKFILL_RECORDS = 20000;
 const BACKFILL_MAX_DAYS = 730;        // два года: «с 01.01.2025» это ~585 дней
 const BACKFILL_DEFAULT_DAYS = 30;
 const MAX_BONUS_TIERS = 20;           // тот же кап, что на касания в care.js
 const BACKFILL_BATCH = 500;           // 12 параметров/строку × 500 = 6000 плейсхолдеров —
                                        // с запасом под лимит PostgreSQL в 65535
 // Догон, уже идущий по правилу (id → true) — защита от двойного клика/двух
-// администраторов: без неё два одновременных запуска оба тянут до 25 страниц
-// YClients и оба считают выборку. Это ПРОЦЕССНАЯ защита (на проде — один
+// администраторов: без неё два одновременных запуска оба считают выборку. Это ПРОЦЕССНАЯ защита (на проде — один
 // процесс PM2 fork), а не распределённый лок: при переходе на несколько
 // инстансов нужен отдельный механизм (в стиле _tickInFlight воркера).
 const backfillInFlight = new Set();
@@ -76,11 +64,6 @@ function parseBackfillDays(body) {
     days: Math.min(BACKFILL_MAX_DAYS, Math.max(1, raw)),
     clamped: raw > BACKFILL_MAX_DAYS,
   };
-}
-
-/** 'YYYY-MM-DD' московской даты (как в care/preview.js). */
-function mskDate(d) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(d);
 }
 
 /** Валидация тела правила → { error } | { value }. */
@@ -300,51 +283,29 @@ async function buildBackfill(salonId, ruleId, days) {
   // это тот же класс «ресурс не найден», что и проверка rule чуть выше —
   // salon_id берётся из JWT, и его отсутствие в salons означает битый токен
   // или удалённый салон, а не ошибку в теле запроса клиента.
-  const salon = await db.oneOrNone(
-    `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-       FROM salons WHERE id=$1`, [salonId]);
+  const salon = await db.oneOrNone('SELECT id FROM salons WHERE id=$1', [salonId]);
   if (!salon) return { error: 'Салон не найден', code: 404 };
-  if (!salon.yclients_company_id) return { error: 'У салона не настроен YClients', code: 400 };
 
   const nowMs = Date.now();
-  // Диапазон захватывает и будущее: будущие записи нужны, чтобы отсеять уже
-  // записавшихся клиентов, и брать их отдельным запросом на каждого нельзя.
+  // В одной выборке остаются состоявшиеся визиты и будущие записи для анти-повтора.
   const startDate = mskDate(new Date(nowMs - days * 86400000));
   const endDate = mskDate(new Date(nowMs + 90 * 86400000));
-  let records = [];
-  // truncated = «упёрлись в потолок страниц, а записи ещё были». Выдача
-  // /records идёт от свежих к старым, поэтому потерян именно старый хвост
-  // окна — и вызывающий обязан сказать об этом администратору вслух.
-  let truncated = false;
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const chunk = await ycGet(salon, `/records/${salon.yclients_company_id}`,
-      { start_date: startDate, end_date: endDate, page, count: PAGE });
-    if (!Array.isArray(chunk) || !chunk.length) break;
-    records = records.concat(chunk);
-    if (chunk.length < PAGE) break;
-    if (page === MAX_PAGES) truncated = true;
-  }
-  // Дата самой старой ДОСТАВШЕЙСЯ записи: при обрезании она и есть реальная
-  // граница выборки (запрошенный startDate врал бы). Формат YClients
-  // 'YYYY-MM-DD HH:MM:SS' сравним лексикографически — разбор не нужен.
-  let oldestFetched = null;
-  for (const r of records) {
-    const d = r && typeof r.date === 'string' ? r.date : null;
-    if (d && (oldestFetched === null || d < oldestFetched)) oldestFetched = d;
-  }
-  if (truncated) {
-    log.warn(`догон правила #${ruleId}: выдача обрезана потолком ${MAX_PAGES * PAGE} записей, ` +
-             `старее ${oldestFetched} визиты не проверены`);
-  }
+  const snapshot = await listJournalRecords(salonId, startDate, endDate);
+  snapshot.sort((a, b) => visitAt(b) - visitAt(a) || Number(b.id) - Number(a.id));
+  const records = snapshot.slice(0, MAX_BACKFILL_RECORDS);
+  const truncated = snapshot.length > MAX_BACKFILL_RECORDS;
+  const oldest = records.length ? visitAt(records.at(-1)) : null;
+  const oldestFetched = oldest ? mskDate(oldest) : null;
+  if (truncated) log.warn(`догон правила #${ruleId}: выборка ограничена ${MAX_BACKFILL_RECORDS} записями`);
 
-  const catMap = await getServiceCategoryMap(salon).catch(() => new Map());
+  const catMap = await loadCategoryMap(salonId).catch(() => new Map());
   const bl = await db.any(
     `SELECT phone FROM clients WHERE salon_id=$1 AND is_blacklisted = TRUE AND phone IS NOT NULL`,
     [salonId]);
   const muted = await db.any(
-    `SELECT phone FROM reminder_suppressions WHERE rule_id=$1 AND muted = TRUE`, [ruleId]);
+    `SELECT phone FROM reminder_suppressions WHERE salon_id=$1 AND rule_id=$2 AND muted = TRUE`, [salonId, ruleId]);
   const queued = await db.any(
-    `SELECT anchor_record_id FROM reminder_queue WHERE rule_id=$1`, [ruleId]);
+    `SELECT anchor_record_id FROM reminder_queue WHERE salon_id=$1 AND rule_id=$2`, [salonId, ruleId]);
   // Телефоны с ЖИВОЙ (ещё не отправленной) строкой очереди. Второй, телефонный
   // ключ к тому же вопросу «клиент уже ждёт напоминание»: строку мог поставить
   // вебхук по визиту, которого в окне догона нет, — тогда по anchor_record_id
@@ -354,7 +315,7 @@ async function buildBackfill(salonId, ruleId, days) {
   // клиента в очередь.
   const queuedLive = await db.any(
     `SELECT DISTINCT phone FROM reminder_queue
-      WHERE rule_id=$1 AND status='scheduled' AND phone IS NOT NULL`, [ruleId]);
+      WHERE salon_id=$1 AND rule_id=$2 AND status='scheduled' AND phone IS NOT NULL`, [salonId, ruleId]);
 
   const out = matchBackfillVisits({
     records,
@@ -378,15 +339,7 @@ async function buildBackfill(salonId, ruleId, days) {
  * lastScheduledAt тут дал бы дату догоняющей пачки под нулём). lastScheduledAt
  * (максимум по ОБЕИМ корзинам) сохранён — его уже читает задеплоенный фронт.
  *
- * Дата отправки проставляется в rows ТОЛЬКО строкам без skipReason:
- * matchBackfillVisits не дедуплицирует записи YClients (сдвиг пагинации —
- * известный класс), и строка-близнец с skipReason:'superseded' не должна
- * получить дату в колонке «Отправка» — она и так не уйдёт.
- *
- * maxAt — reduce, а не Math.max(...arr): spread на массиве, размер которого
- * ограничен только потолком догона (MAX_PAGES*PAGE = 5000, см. buildBackfill
- * выше), рушится на «Maximum call stack size exceeded»; reduce от размера
- * входа не зависит.
+ * Дата отправки проставляется только строкам без причины пропуска.
  *
  * @param {object[]} rows выборка visitов (r.out.rows, включая skipReason)
  * @param {object[]} planned результат planBackfillSchedule, УЖЕ отфильтрованный
@@ -501,7 +454,7 @@ async function insertQueueBatch(salonId, rule, batch, clientMap) {
 
 router.post('/rules/:id/backfill', guard, async (req, res) => {
   const ruleKey = req.params.id;
-  // Двойной клик / два администратора: оба прогона тратили бы квоту YClients
+  // Двойной клик / два администратора: оба прогона читали бы один журнал
   // вдвое и админы видели бы два разных числа. Защита ПРОЦЕССНАЯ (прод —
   // один процесс PM2 fork), не распределённая — при горизонтальном
   // масштабировании нужен отдельный механизм (в стиле _tickInFlight
@@ -553,45 +506,20 @@ const ANCHOR_LOOKBACK_DAYS = 365;
 // как backfillInFlight выше.
 const testInFlight = new Set();
 
-/**
- * Карточка клиента по номеру — суффиксным LIKE, ровно как identity.resolveClient.
- * Точное сравнение с каноничным ключом (79200255591) промахивается: в базе
- * номера лежат в разных формах ('+79200255591'), и тест уходил бы без имени и,
- * что хуже, БЕЗ yclients_client_id — то есть с молча выключенными бонусами
- * (поймано живым прогоном scripts/reminders-test-send-e2e.js). Защита от
- * совпадения с хвостом ЧУЖОГО номера — та же: только полный номер (10+ цифр).
- */
-async function resolveTestClient(salonId, phone) {
-  if (!phone || phone.length < 10) return null;
-  return db.oneOrNone(
-    `SELECT id, name, yclients_client_id FROM clients
-      WHERE salon_id=$1 AND phone LIKE '%' || $2 ORDER BY id LIMIT 1`, [salonId, phone]);
-}
+// Тестовый якорь использует того же клиента и условия, что и обычный журнал.
+const resolveTestClient = (salonId, phone) => identity.resolveLocalClient(salonId, phone);
 
-/**
- * Якорь теста — последний СОСТОЯВШИЙСЯ визит клиента ПОД УСЛОВИЯ ПРАВИЛА
- * (в бою якорь по определению прошёл evaluateRule, см. pickAnchorVisit): от
- * него считаются {дней}, {услуга}, {мастер}. Подходящих визитов нет (или
- * YClients молчит) → null, и buildTestRow возьмёт дату из задержки правила, а
- * плейсхолдеры услуги и мастера отрендерятся пустыми — администратор увидит
- * это в ответе.
- */
-async function loadTestAnchor(salonId, ycId, conditions) {
-  if (!ycId) return null;
-  const salon = await db.oneOrNone(
-    `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-       FROM salons WHERE id=$1`, [salonId]);
-  if (!salon || !salon.yclients_company_id) return null;
-  const recs = await ycGetClientRecords(salon, ycId,
-    { startDate: mskDate(new Date(Date.now() - ANCHOR_LOOKBACK_DAYS * 86400000)) });
-  // Карта категорий нужна условиям вида «категория Лазерная эпиляция». Её сбой
-  // не должен ронять тест: без карты условие по КАТЕГОРИИ просто не совпадёт,
-  // и якоря не будет — администратор увидит это в ответе, а не 500.
-  const catMap = await getServiceCategoryMap(salon).catch((e) => {
-    log.warn(`тест: карта категорий недоступна (${e.message})`);
+async function loadTestAnchor(salonId, client, conditions) {
+  if (!client) return null;
+  const now = Date.now();
+  const earliest = now - ANCHOR_LOOKBACK_DAYS * 86400000;
+  const records = (await identity.clientRecords(salonId, client))
+    .filter(record => (visitAt(record)?.getTime() ?? -Infinity) >= earliest);
+  const catMap = await loadCategoryMap(salonId).catch(() => {
+    log.warn('тест: локальные категории услуг недоступны');
     return new Map();
   });
-  return pickAnchorVisit(recs, Date.now(), { conditions, catMap });
+  return pickAnchorVisit(records, now, { conditions, catMap });
 }
 
 router.post('/rules/:id/test', guard, async (req, res) => {
@@ -613,15 +541,13 @@ router.post('/rules/:id/test', guard, async (req, res) => {
     if (!rule) return res.status(404).json({ error: 'Правило не найдено' });
 
     const client = await resolveTestClient(req.user.salonId, phone);
-    // id клиента YClients нужен И якорю (история визитов), И бонусам — резолвим
-    // один раз: в карточке поле заполнено не всегда, запасной путь — по истории
-    // записей (identity.resolveYclientsClientId).
-    const ycClientId = (client && client.yclients_client_id)
-      || await identity.resolveYclientsClientId(req.user.salonId, phone).catch(() => null);
+    // Локально сохранённый ключ нужен только механизму исторических карт.
+    const ycClientId = client?.yclients_client_id
+      || (rule.bonus_enabled ? await identity.resolveYclientsClientId(req.user.salonId, phone).catch(() => null) : null);
 
     let anchor = null;
     let anchorFailed = false;
-    try { anchor = await loadTestAnchor(req.user.salonId, ycClientId, rule.conditions); }
+    try { anchor = await loadTestAnchor(req.user.salonId, client, rule.conditions); }
     catch (e) {
       anchorFailed = true;
       log.warn(`тест правила #${rule.id}: визиты клиента недоступны (${e.message})`);
@@ -830,3 +756,5 @@ module.exports.parseHistoryQuery = parseHistoryQuery;
 // поэтому и потолок, и признак обрезания закреплены тестом.
 module.exports.parseBackfillDays = parseBackfillDays;
 module.exports.BACKFILL_MAX_DAYS = BACKFILL_MAX_DAYS;
+
+module.exports.buildBackfill = buildBackfill;

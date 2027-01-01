@@ -260,11 +260,6 @@ function applyRoleNav(role) {
 // Quick links reuse the canonical menu permissions and existing surfaces.
 function _mobileNavAllowed(key) {
   if (key === 'more') return true;
-  if (key === 'schedule') return _navAllowed('journal') && typeof ME !== 'undefined'
-    && ['owner', 'admin'].includes(ME?.role)
-    && (typeof jrCanDispatchSchedule !== 'function' || jrCanDispatchSchedule())
-    && !(typeof journal !== 'undefined' && journal.data?.date === document.getElementById('jrDate')?.value
-      && (journal.data?.capabilities?.canManageSchedule === false || journal.data?.capabilities?.canEdit === false));
   return _navAllowed(key);
 }
 function _mobileNavSync() {
@@ -279,25 +274,12 @@ function _mobileNavSync() {
     else button.removeAttribute('aria-current');
   });
 }
-document.addEventListener('click', async event => {
+document.addEventListener('click', event => {
   const button = event.target.closest?.('[data-mobile-nav]');
   if (!button || button.disabled || !_mobileNavAllowed(button.dataset.mobileNav)) return;
   const key = button.dataset.mobileNav;
   if (key === 'more') { openMenu(); return; }
-  const page = key === 'schedule' ? 'journal' : key;
-  // navTo can refuse navigation when an existing payment form has unsaved work.
-  if (navTo(page, { reset: true }) === false || _navPage !== page) return;
-  if (key === 'schedule') {
-    const revision = _navRevision, request = journal.request, date = jrEl('jrDate').value;
-    try { await _navLoadPromise; } catch (_) { return; }
-    _mobileNavSync();
-    // The day loader swallows read errors, so require its actual loaded result.
-    // A newer page/date request or a role/capability change cancels this action.
-    if (_navRevision !== revision || _navPage !== 'journal' || journal.request !== request
-      || !_mobileNavAllowed('schedule') || !journal.data || journal.data.date !== date
-      || jrEl('jrDate').value !== date || !jrCanManageSchedule()) return;
-    if (typeof jrScheduleChangesOpen === 'function') jrScheduleChangesOpen();
-  }
+  navTo(key, { reset: true });
 });
 
 // ── SETTINGS SIDEBAR NAV ──
@@ -343,12 +325,6 @@ async function launchApp() {
   }
 
   document.getElementById('app').style.display = 'flex';
-  // Полная синхронизация с YClients — только владельцу (≈8 800 запросов в общую
-  // с продом квоту YClients; сервер тоже отвечает 403 остальным ролям).
-  ['syncBtn', 'syncSt', 'mnavSyncBtn', 'mnavSyncSt'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.style.display = ME.role === 'owner' ? '' : 'none';
-  });
   checkAgentModelNotice();
 
   await refreshFinanceAccess();

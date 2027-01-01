@@ -4,7 +4,7 @@ const { sanitizeLine } = require('./sanitize');
 
 // Детерминированный ответ на узкий вопрос о графике НАЗВАННОГО мастера.
 // Для такого вопроса услуга не нужна: get_available_slots без неё не может
-// ответить, а get_available_dates читает именно смены из YClients. Не отдаём
+// ответить, а get_available_dates читает смены из журнала. Не отдаём
 // этот маршрут модели — инцидент 19.08.2026 показал, что после сжатия v2 она
 // сначала спрашивала услугу, а затем путала «не работает» с «всё занято».
 
@@ -85,6 +85,7 @@ async function run({ text, nowMs, salonId, listStaff, getAvailableDates }) {
   if (!target || typeof listStaff !== 'function' || typeof getAvailableDates !== 'function') return null;
 
   const listed = await listStaff(salonId, {});
+  if (listed?.schedule_unavailable) return { listed, schedule_unavailable: true };
   const found = matchedStaff(text, listed && listed.staff);
   const staffId = Number(found && found.yc_id);
   if (!found || !Number.isInteger(staffId) || staffId <= 0) return null;
@@ -97,7 +98,7 @@ async function run({ text, nowMs, salonId, listStaff, getAvailableDates }) {
   };
   const dates = await getAvailableDates(salonId, input);
   if (!dates || dates.error || !Array.isArray(dates.schedule)) {
-    return { staff, target, listed, dates, reply: 'К сожалению, сейчас не получается уточнить график. Попробуйте, пожалуйста, немного позже.' };
+    return { staff, target, listed, dates, schedule_unavailable: true };
   }
   // Для запроса записи в рабочий день всё ещё нужна услуга и конкретные слоты —
   // возвращаемся в обычный tool-цикл. Но если смены нет, ответ известен уже

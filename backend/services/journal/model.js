@@ -264,7 +264,7 @@ function occupiedWindows(date, records, excludeId) {
     const at = moscowParts(r.datetime || r.date);
     const length = Number(r.seance_length) / 60;
     // Unknown intervals cannot be treated as free time.
-    if (!at || !(length > 0)) fail('Не удалось проверить длительность записей. Откройте YClients.', 502);
+    if (!at || !Number.isFinite(length) || !(length > 0)) fail('Не удалось проверить длительность записей.', 502);
     // A technical break after the visit is occupied time too (12.11.2026).
     const pause = nonNegSeconds(r.technical_break_duration) / 60;
     return { r, start: (at.ms - dayStart) / 60000, end: (at.ms - dayStart) / 60000 + length + pause };
@@ -274,18 +274,11 @@ function withResourceGroups(records, services) {
   const byService = new Map(services.map(service => [Number(service.id), service.resources || []]));
   return records.map(r => ({ ...r, _journalResourceIds: (r.services || []).flatMap(s => byService.get(Number(s.id)) || []) }));
 }
-function equipmentCheck(windows, resources, resourceIds, assignedIds) {
-  if (!resourceIds.length && !assignedIds.length) return () => true;
+function resourceOccupancy(windows, resources) {
   const byGroup = new Map((Array.isArray(resources) ? resources : []).filter(group => group?.id != null)
     .map(group => [String(group.id), normalizeResources([group]).map(i => i.id)]));
-  const known = new Set([...byGroup.values()].flat());
-  if (assignedIds.some(id => !known.has(id))) fail('Аппарат не найден. Обновите журнал.', 409);
-  const required = resourceIds.map(id => {
-    const instances = byGroup.get(String(id));
-    if (!instances?.length) fail('Не удалось проверить оборудование.', 502);
-    return instances;
-  });
-  const occupied = windows.map(w => {
+  const busyByInstance = new Map();
+  for (const w of windows) {
     const ids = recordResourceIds(w.r);
     const busy = new Set(ids);
     // A service with no identified instance still occupies its equipment group.
@@ -293,14 +286,26 @@ function equipmentCheck(windows, resources, resourceIds, assignedIds) {
       const group = byGroup.get(String(groupId)) || [];
       if (!group.some(id => ids.includes(id))) group.forEach(id => busy.add(id));
     }
-    return { start: w.start, end: w.end, busy };
+    for (const id of busy) {
+      if (!busyByInstance.has(id)) busyByInstance.set(id, []);
+      busyByInstance.get(id).push({ start: w.start, end: w.end });
+    }
+  }
+  return { byGroup, busyByInstance };
+}
+function equipmentCheck(windows, resources, resourceIds, assignedIds) {
+  if (!resourceIds.length && !assignedIds.length) return () => true;
+  const { byGroup, busyByInstance } = resourceOccupancy(windows, resources);
+  const known = new Set([...byGroup.values()].flat());
+  if (assignedIds.some(id => !known.has(id))) fail('Аппарат не найден. Обновите журнал.', 409);
+  const required = resourceIds.map(id => {
+    const instances = byGroup.get(String(id));
+    if (!instances?.length) fail('Не удалось проверить оборудование.', 502);
+    return instances;
   });
   return (start, span) => {
-    const busy = new Set();
-    for (const w of occupied) {
-      if (start < w.end && start + span > w.start) w.busy.forEach(id => busy.add(id));
-    }
-    return assignedIds.every(id => !busy.has(id)) && required.every(group => group.some(id => !busy.has(id)));
+    const free = id => !(busyByInstance.get(id) || []).some(w => start < w.end && start + span > w.start);
+    return assignedIds.every(free) && required.every(group => group.some(free));
   };
 }
 function checkAssignedResources(record, records, resources) {
@@ -346,4 +351,4 @@ function slotsFor(input) {
   return slotAvailability(input).slots;
 }
 module.exports = { JournalError, fail, isNotFound, nonNegSeconds, dateKey, createTiming, seanceMinutes, breakSeconds, positiveId, nonZeroId, fingerprint, revision, editRevision, servicesRevision, normalizeRecord, normColor, normalizeLabels, recordsForDay, parseDraft, moscowParts, slotsFor, slotAvailability, recordExtras, isAdministrator, staffSchedule,
-  normalizeResources, recordResourceIds, parseResourceInstanceIds, checkAssignedResources, withResourceGroups };
+  normalizeResources, recordResourceIds, parseResourceInstanceIds, checkAssignedResources, withResourceGroups, occupiedWindows, resourceOccupancy };

@@ -119,7 +119,7 @@ const LOCK_NOT_AVAILABLE = '55P03';   // SQLSTATE lock_not_available — «cance
 const STALE_VISIT_REASON = 'визит завершился более 12 ч назад (внесён задним числом)';
 const REVIEW_REPEAT_REASON = 'опрос уже был за 30 дней';
 const INVITE_REPEAT_REASON = 'приглашение уже отправлялось';
-const CATALOG_REASON = 'каталог услуг YClients недоступен';
+const CATALOG_REASON = 'локальный каталог услуг недоступен';
 // Журнал записи: администратор снял «уведомлять клиента» (journal_record_prefs / api_id пакета).
 const JOURNAL_OPT_OUT_REASON = journalPrefs.OPT_OUT_REASON;
 
@@ -241,8 +241,8 @@ async function inviteAlreadySent(salonId, phone) {
 const delayOf = (rule, dflt) => (rule.delay_minutes == null ? dflt : rule.delay_minutes);
 
 // ── условия правила при возможно недоступном каталоге услуг ──
-// Категорий в вебхуке нет, их даёт каталог YClients (rules.getServiceCategoryMap). При сбое он отдаёт ПУСТУЮ
-// карту (и не кэширует её), и «категория не совпала» становится неотличимой от «каталога нет». Поэтому
+// Источник категорий — локальный каталог. При сбое «категория не совпала»
+// становится неотличимой от «каталога нет». Поэтому
 // правило оценивается дважды: как есть (категория без каталога — ложь) и с обезвреженными категориями
 // (ids: [] не ограничивает). Истина в первом — правило подходит при любом каталоге; ложь во втором — не
 // подходит при любом; между ними исход зависит от каталога, и это skipped с причиной, а не молчание.
@@ -277,24 +277,14 @@ function freeSlot() {
 // Настройки и правила нужны ДО замка, поэтому «режим включён» проверяется в двух местах одним предикатом.
 const isActiveMode = (cfg) => !!cfg && (cfg.mode === 'shadow' || cfg.mode === 'live');
 
-/**
- * Каталог услуг YClients для оценки условий по категориям: { map, down }. Запрашивается ДО замка и только
- * по нужде: среди включённых правил есть условие по категории И у записи есть услуги (в режиме off правила
- * не читаются вовсе, и каталога нет). Пустая карта — сбой (rules.getServiceCategoryMap при ошибке YClients
- * отдаёт пустую и не кэширует её), а не «категорий нет»; бросок трактуется так же.
- */
-async function localCategories(salonId) {
-  const rows = await storage().any(`SELECT COALESCE(c.yclients_id,-c.id) AS service,
-      COALESCE(k.yclients_id,-k.id) AS category
-    FROM service_catalog c JOIN service_categories k ON k.salon_id=c.salon_id AND k.id=c.category_id
-    WHERE c.salon_id=$1`, [salonId]);
-  return new Map(rows.map(r => [String(r.service), String(r.category)]));
-}
+// Read only when a category condition exists, using the enrollment connection.
+const serviceCategories = salon => getServiceCategoryMap(salon, { includeCurrent: true, storage: storage() });
+const categoryIdsOf = (map, serviceIds) => [...new Set(serviceIds.flatMap(id => map.get(String(id)) || []))];
 
 async function loadCatalog(salon, snap, rules) {
   if (!snap.services.length || !rules.some((r) => hasCategoryCondition(r.conditions))) return { map: new Map(), down: false };
   try {
-    const map = snap.source === 'loyalpro' ? await localCategories(salon.id) : await getServiceCategoryMap(salon);
+    const map = await serviceCategories(salon);
     if (map instanceof Map && map.size > 0) return { map, down: false };
   } catch (e) { log.warn(`каталог услуг: ${e.message}`); }
   return { map: new Map(), down: true };
@@ -377,8 +367,7 @@ async function handleEvent(salon, payload, cfg, nowMs) {
   if (!Number.isInteger(snap.recordId)) return;
   const salonId = salon.id;
   const who = snap.clientYcId != null ? `c${snap.clientYcId}` : (snap.phone ? `p${snap.phone}` : null);
-  // ДО замка: настройки (кэш 30 с), правила и каталог услуг — внешний HTTP не должен держать соединение пула,
-  // а в режиме off не нужны ни правила, ни каталог.
+  // Настройки, правила и категории читаются до замка. В режиме off правила и каталог не нужны.
   snap.source = cfg?.event_source || 'yclients';
   snap.version = cfg?.source_version;
   snap.raw = payload.data;
@@ -440,7 +429,7 @@ async function enrollEvent(salon, snap, now, { cfg, rules, catalog }) {
   const catalogDown = catalog.down;
   const serviceIds = snap.services.map((s) => s.id);
   const ctx = { staffId: snap.staffId, serviceIds,
-    categoryIds: [...new Set(serviceIds.map((id) => catalog.map.get(String(id))).filter(Boolean))] };
+    categoryIds: categoryIdsOf(catalog.map, serviceIds) };
   let reviewRequired = false;
   const judge = (rule) => {
     try {
@@ -573,10 +562,10 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
   if (!rules.length) return out;
 
   // Каталог категорий — только если он нужен какому-то правилу. Один раз на весь догон (вебхуку он нужен на каждое
-  // событие, здесь — на пачку). Недоступный каталог (getServiceCategoryMap отдаёт пустую карту, а не бросает) — стоп.
+  // событие, здесь — на пачку). Недоступный каталог останавливает догон.
   let catMap = new Map();
   if (rules.some((r) => hasCategoryCondition(r.conditions))) {
-    try { catMap = settings ? await localCategories(salonId) : await getServiceCategoryMap(salon); } catch (e) { log.warn(`каталог услуг: ${e.message}`); }
+    try { catMap = await serviceCategories(salon); } catch (e) { log.warn(`каталог услуг: ${e.message}`); }
     if (!(catMap instanceof Map) || catMap.size === 0) {
       throw new Error(`${CATALOG_REASON}: условия правил по категории не проверить, догон остановлен — повторите позже`);
     }
@@ -619,7 +608,7 @@ async function backfillReminders(salon, records, nowMs = Date.now(), { dryRun = 
 
     const serviceIds = snap.services.map((s) => s.id);
     const ctx = { staffId: snap.staffId, serviceIds,
-      categoryIds: [...new Set(serviceIds.map((id) => catMap.get(String(id))).filter(Boolean))] };
+      categoryIds: categoryIdsOf(catMap, serviceIds) };
     const matched = rules.filter((rule) => {
       try { return evaluateRule(rule.conditions, ctx); } catch (e) { log.warn(`rule #${rule.id}: ${e.message}`); return false; }
     });

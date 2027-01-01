@@ -7,6 +7,7 @@ const puppeteer = require('puppeteer');
 const frontend = path.resolve(__dirname, '../../frontend');
 const origin = 'https://journal-role.test';
 const date = '2030-04-02';
+const journalOnly = process.argv.includes('--journal-only');
 async function main() {
   const browser = await puppeteer.launch({ headless: true, executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   try {
@@ -89,12 +90,18 @@ async function main() {
         return send({});
       });
       await page.goto(origin + '/#journal', { waitUntil: 'networkidle0' });
+      // A completed tender now submits automatically. Capture the synthetic
+      // draft at that boundary, without permitting a sale or receipt.
+      await page.evaluate(() => {
+        window.testTenders = [];
+        window.stockSubmitSale = mode => window.testTenders.push({mode, payments:stockSaleDraft().payments});
+      });
       await page.waitForSelector('.jr-visit');
       await page.evaluate(async selectedDate => { document.getElementById('jrDate').value = selectedDate; await loadJournal(); }, date);
       assert.equal(await page.evaluate(() => document.body.dataset.page), 'journal');
       assert.equal(await page.$eval('#jrNew', element => element.hidden), specialist || limited);
       assert.equal(await page.$eval('#jrSummaryPlus', element => element.disabled), specialist);
-      if (role === 'owner' || role === 'admin') {
+      if (!journalOnly && (role === 'owner' || role === 'admin')) {
         await page.click('#jrSummaryPlus');
         await page.waitForSelector('#jrSalePopup:not([hidden])');
         await page.click('[data-jr-sale="abonement"]');
@@ -128,7 +135,7 @@ async function main() {
           assert.equal(await page.$eval('[data-pass-code]',el=>el.value),code);
           await page.click('#stockSaleSave');
           await page.click('#stockSaleCheckout [data-method="card"]');
-          assert.equal(await page.$eval('#stockSaleSave',el=>el.disabled),false);
+          assert.deepEqual(await page.evaluate(()=>window.testTenders),[{mode:'paid',payments:[{method:'card',amount:300}]}]);
           await page.click('#stockSaleParts [data-remove]');
           await page.click('#stockSaleCheckout [data-tab="split"]');
           await page.click('#stockSaleSplit [data-sum="100"]');
@@ -137,6 +144,7 @@ async function main() {
           await page.click('#stockSaleSplit [data-sum="0"]');
           await page.click('#stockSaleCheckout [data-method="card"]');
           assert.deepEqual(await page.evaluate(()=>stockSaleDraft().payments),[{method:'cash',amount:100},{method:'card',amount:200}]);
+          assert.equal(await page.evaluate(()=>window.testTenders.length),2);
           assert(!requests.some(r=>r.path==='/api/stock/sales' && r.method==='POST'));
         }
         await page.keyboard.press('Escape');
@@ -149,14 +157,15 @@ async function main() {
         await page.waitForSelector('#stockSaleModal:not([open])');
       }
       assert.equal(await page.$eval('#jrScheduleAdd', element => element.hidden), !capabilities.canManageSchedule);
-      assert.equal(await page.$eval('#jrDispatch', element => element.hidden), !journalAccess.editSchedule);
+      assert.equal(await page.$('#jrDispatch'), null);
+      assert.equal(await page.evaluate(() => typeof window.jrDispatchOpen), 'undefined');
       assert.equal(await page.$eval('#jrSummaryBtn', element => element.hidden), !journalAccess.showStats);
       assert.equal(await page.$eval('.jr-visit', el => el.classList.contains('jr-draggable')), journalAccess.moveRecord);
       if (specialist) {
         assert.equal(await page.$$('.jr-cell-free[data-time]').then(elements => elements.length), 0);
         assert.equal(await page.$$('.jr-resize, [data-staff-action]').then(elements => elements.length), 0);
       }
-      if (role === 'admin_cashier') {
+      if (!journalOnly && role === 'admin_cashier') {
         await page.click('#jrSummaryPlus');
         await page.waitForSelector('#jrSalePopup:not([hidden])');
         assert.equal(await page.$eval('[data-jr-sale="goods"]',el=>getComputedStyle(el).display),'none');
@@ -180,6 +189,8 @@ async function main() {
         assert.deepEqual(draft.payments,[{method:'card',amount:200}]);
         await page.keyboard.press('Escape');
         await page.waitForSelector('#stockSaleModal:not([open])');
+      }
+      if (role === 'admin_cashier') {
         await page.locator('.jr-cell-free[data-time]').click();
         await page.waitForSelector('#jrClientSearch', { visible: true });
         await page.type('#jrClientSearch', 'test');
@@ -276,7 +287,7 @@ async function main() {
           assert.equal(await page.$('#jrCancel'), null);
         }
         const before = requests.length;
-        await page.evaluate(async () => { await jrSave({}); jrForm(); jrScheduleAddOpen(); await jrDispatchOpen(); });
+        await page.evaluate(async () => { await jrSave({}); jrForm(); jrScheduleAddOpen(); });
         assert.equal(requests.length, before, 'Specialist mutation entry points must not issue requests');
         const journalRequests = requests.filter(request => request.path.startsWith('/api/journal/'));
         assert(!journalRequests.some(request => request.path === '/api/journal/day-summary'));

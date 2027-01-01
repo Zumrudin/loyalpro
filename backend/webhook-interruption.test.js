@@ -74,12 +74,12 @@ if (typeof jest === 'undefined' && require.main === module) {
   simulate(process.argv[2]).catch(() => process.exit(2));
 } else {
   test.each([
-    ['after-ack', 77, ['received', 'ack']],
-    ['between-record', 77, ['received', 'ack', 'record', 'next:notifications']],
+    ['after-ack', 77, ['ack']],
+    ['between-record', 0, ['ack']],
     ['between-finance', 77, ['received', 'ack', 'finance', 'next:loyalty']],
     ['complete-finance', 0, ['received', 'ack', 'finance', 'next:loyalty', 'balance', 'processed']],
-    ['complete', 0, ['received', 'ack', 'record', 'next:notifications', 'notifications', 'next:care', 'care', 'next:reminders', 'reminders', 'next:attribution', 'attribution', 'processed']],
-    ['notification-error', 0, ['received', 'ack', 'record', 'next:notifications', 'next:care', 'care', 'next:reminders', 'reminders', 'next:attribution', 'attribution', 'review:notifications']],
+    ['complete', 0, ['ack']],
+    ['notification-error', 0, ['ack']],
   ])('T15 current webhook checkpoints — %s', (stop, status, steps) => {
     const child = spawnSync(process.execPath, [__filename, stop], {
       env: { NODE_ENV: 'test', TZ: 'Europe/Moscow' }, encoding: 'utf8', timeout: 4000,

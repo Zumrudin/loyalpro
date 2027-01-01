@@ -1195,7 +1195,7 @@ test('unverified booking goes to staff without a draft, retry or followup', asyn
   });
   dispatcher.enqueue(1, 'k', meta, d);
   await jest.advanceTimersByTimeAsync(1000);
-  expect(d.escalate).toHaveBeenCalledWith(1, 'k', expect.stringMatching(/проверить.*CRM/i));
+  expect(d.escalate).toHaveBeenCalledWith(1, 'k', expect.stringMatching(/проверьте.*журнале/i));
   expect(d.escalate).toHaveBeenCalledTimes(1);
   expect(d.send).toHaveBeenCalledTimes(1);
   expect(d.send.mock.calls[0][1]).not.toContain('UNVERIFIED_DRAFT');

@@ -130,3 +130,22 @@ test('alternate serialization of the same moment cannot change the idempotency k
   expect((await create.run(1, { ...args, datetime: '2026-10-18T14:00:00Z' }, ctx)).confirmation_reason).toBe('proposal_target_changed');
   expect(booking.createBookingRecord).not.toHaveBeenCalled();
 });
+
+test('structured offers accept a signed local service and signed existing visit', async () => {
+  const local = { ...input, service_yc_id: -101 };
+  const ctx = context();
+  ctx.liveBookings[0].record_id = -501;
+  ctx.slotEvidence = createSlotEvidence();
+  ctx.slotEvidence.add('get_available_slots', local, { slots: [{ datetime: local.datetime }] });
+  catalog.run.mockResolvedValue({ services: [{ yc_id: -101, title: 'Локальная услуга',
+    staff: [{ yc_id: 7, name: 'Тестовый специалист' }] }] });
+  const result = await prepare.run(1, local, ctx);
+  expect(result).toMatchObject({ proposal_id: expect.any(String), awaiting_confirmation: true });
+});
+
+test('same last digits in a different country do not authorize a proposal', async () => {
+  const { ctx, p, args } = await delivered({ ...context(), clientPhone: '+70000000000' });
+  expect(p.proposal_id).toBeTruthy();
+  expect((await create.run(1, { ...args, client_phone: '+170000000000' }, ctx)).confirmation_reason)
+    .toBe('proposal_patient_mismatch');
+});

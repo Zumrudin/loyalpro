@@ -7,32 +7,19 @@ const { ycGet, ycHeaders } = require('./services/yclients');
 const yc = require('./services/journal/yclients');
 const salon = { id: 3, yclients_company_id: 30 };
 beforeEach(() => jest.clearAllMocks());
-test('reads every page, including days with more than 200 appointments', async () => {
-  ycGet.mockResolvedValueOnce(Array.from({ length: 200 }, (_, i) => ({ id: i + 1 }))).mockResolvedValueOnce([{ id: 201 }]);
-  expect(await yc.records(salon, '2030-04-01')).toHaveLength(201);
-  expect(ycGet.mock.calls[1][2]).toMatchObject({ page: 2, start_date: '2030-04-01', end_date: '2030-04-01' });
+test.each(['records', 'getRecord'])('legacy adapter method %s reads no external visit data', async name => {
+  await expect(yc[name](salon, 8, { includeConsumables: true })).rejects.toMatchObject({ status: 410 });
+  expect(ycGet).not.toHaveBeenCalled();
 });
-test('ignoring pagination and foreign-company records fail closed', async () => {
-  ycGet.mockResolvedValue(Array.from({ length: 200 }, (_, i) => ({ id: i + 1 })));
-  await expect(yc.records(salon, '2030-04-01')).rejects.toThrow();
-  ycGet.mockResolvedValue([{ id: 1, company_id: 999 }]);
-  await expect(yc.records(salon, '2030-04-01')).rejects.toThrow();
-});
-test('record IDs are verified inside authenticated company', async () => {
-  ycGet.mockResolvedValue({ id: 8, company_id: 999 });
-  await expect(yc.getRecord(salon, 8)).rejects.toThrow();
-  expect(ycGet.mock.calls[0][1]).toBe('/record/30/8');
-  expect(ycGet).toHaveBeenCalledWith(salon, '/record/30/8');
-});
-test('only payment reads request consumables; ordinary booking reads retain the original service shape', async () => {
-  const record = { id: 8, company_id: 30, services: [{ id: 7 }] };
-  ycGet.mockImplementation(async (_salon, _path, params) => params?.include_consumables === 1
-    ? { ...record, services: [{ id: 7, staff_service_link: { id: 4 } }], goods_transactions: [] }
-    : record);
-  expect((await yc.getRecord(salon, 8)).services).toEqual([{ id: 7 }]);
-  expect(ycGet).toHaveBeenNthCalledWith(1, salon, '/record/30/8');
-  expect((await yc.getRecord(salon, 8, { includeConsumables: true })).goods_transactions).toEqual([]);
-  expect(ycGet).toHaveBeenNthCalledWith(2, salon, '/record/30/8', { include_consumables: 1 });
+test.each(['/records/30', '/record/30/8', '/schedule/30/5/2030-04-01/2030-04-01', '/staff/30', '/company/30/staff/schedule'])(
+  'generic adapter also blocks legacy journal path %s', async path => {
+    await expect(yc.list(salon, path)).rejects.toMatchObject({ status: 410 });
+    expect(ycGet).not.toHaveBeenCalled();
+  }
+);
+test.each(['/company/30/services/', '/service_categories/30'])('legacy catalog path %s cannot import into the journal', async path => {
+  await expect(yc.list(salon, path)).rejects.toMatchObject({status:410});
+  expect(ycGet).not.toHaveBeenCalled();
 });
 test.each(['write','remove','pay','removePayment','markArrived'])('%s is refused before any network call', async name => {
   await expect(yc[name](salon, 8, {})).rejects.toMatchObject({status:410});

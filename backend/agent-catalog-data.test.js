@@ -51,8 +51,9 @@ describe('canonical Mila catalog adapter', () => {
       { ...fixture().services[0], id: 9, yclients_id: null, linked: false },
     ] });
     const out = adaptCatalog(data, filter({ denyPairs: new Set(['77:501']) }));
-    expect(out).toHaveLength(1);
+    expect(out.map(service => service.yc_id)).toEqual([77, -9]);
     expect(out[0].staff.map(s => s.yc_id)).toEqual([502]);
+    expect(out[1].staff.map(s => s.yc_id)).toEqual([501, 502]);
   });
 
   test('inactive service cannot be resurrected by an old allow rule', () => {

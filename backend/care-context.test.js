@@ -1,5 +1,9 @@
 'use strict';
-const { splitRecords, hasMatchingRepeatVisit } = require('./services/care/context');
+jest.mock('./services/agent/identity', () => ({ resolveLocalClient: jest.fn(), clientRecords: jest.fn() }));
+jest.mock('./services/yclients-records', () => ({ ycGetClientRecords: jest.fn(() => { throw new Error('Unexpected external read'); }) }));
+const identity = require('./services/agent/identity');
+const { ycGetClientRecords } = require('./services/yclients-records');
+const { splitRecords, hasMatchingRepeatVisit, loadClientRecords } = require('./services/care/context');
 
 const anchorMs = Date.parse('2026-08-02T11:00:00Z');
 const nowMs = Date.parse('2026-08-10T09:00:00Z');
@@ -74,4 +78,21 @@ describe('splitRecords — граничные случаи', () => {
     expect(bareResult.completedAfter.map(r => r.id)).toEqual(tzResult.completedAfter.map(r => r.id));
     expect(bareResult.future.map(r => r.id)).toEqual(tzResult.future.map(r => r.id));
   });
+});
+
+test('local client without external ID has active future and completed visits scoped by salon', async () => {
+  const local = { id: 8, yclients_client_id: null };
+  identity.resolveLocalClient.mockResolvedValue(local);
+  identity.clientRecords.mockResolvedValue([
+    { ...recs[1], id: -20 },
+    { ...recs[2], id: -21 },
+    { ...recs[2], id: -22, attendance: -1 },
+    { ...recs[2], id: -23, deleted: true },
+  ]);
+  const result = await loadClientRecords(7, 'synthetic', anchorMs, nowMs);
+  expect(identity.resolveLocalClient).toHaveBeenCalledWith(7, 'synthetic');
+  expect(identity.clientRecords).toHaveBeenCalledWith(7, local);
+  expect(result.completedAfter.map(r => r.id)).toEqual([-20]);
+  expect(result.future.map(r => r.id)).toEqual([-21]);
+  expect(ycGetClientRecords).not.toHaveBeenCalled();
 });

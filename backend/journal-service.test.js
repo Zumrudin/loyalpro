@@ -11,7 +11,21 @@ jest.mock('./services/service-catalog', () => ({forJournal:jest.fn(),resolve:jes
 // separately checks that production requests always select the local adapter.
 jest.mock('./services/journal/sources', () => {
   const sources = jest.requireActual('./services/journal/sources');
-  return { ...sources, forSalon: sources.live };
+  // The retired HTTP adapter is a fixture only. Keep the legacy validation
+  // and audit cases isolated from the real, strictly local data sources.
+  const fixture = salon => {
+    const fake = require('./services/journal/yclients');
+    const cid = salon.yclients_company_id;
+    return {
+      kind: 'live', staff: () => fake.list(salon, `/staff/${cid}`),
+      services: () => fake.list(salon, `/company/${cid}/services/`),
+      resources: () => fake.list(salon, `/resources/${cid}`),
+      labels: () => sources.local(salon).labels(),
+      schedule: (id, date) => fake.list(salon, `/schedule/${cid}/${id}/${date}/${date}`),
+      records: (from, to) => fake.records(salon, from, to),
+    };
+  };
+  return { ...sources, live: fixture, local: fixture, forSalon: fixture };
 });
 jest.mock('./services/journal/yclients', () => ({ list: jest.fn(), records: jest.fn(), getRecord: jest.fn(), write: jest.fn(), remove: jest.fn() }));
 const { db, pool } = require('./db');
@@ -435,7 +449,7 @@ describe('parity fields (12.11.2026)', () => {
     const read = jest.spyOn(cache, 'getReference').mockResolvedValue([{ id: 3, title: 'VIP', color: 'FF0000' }]);
     try {
       const out = await service.day(3, '2030-04-01');
-      expect(out.labels).toEqual([{ id: 3, title: 'VIP', color: '#ff0000' }]);
+      expect(out.labels).toContainEqual({ id: 3, title: 'VIP', color: '#ff0000' });
       expect(read).toHaveBeenCalledWith(3, 'labels');
       expect(yc.list.mock.calls.some(([, path]) => path.includes('/labels/'))).toBe(false);
       read.mockRejectedValueOnce(new Error('unavailable'));

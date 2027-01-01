@@ -85,7 +85,8 @@ async function buildStaffDashboard() {
     if (utilDetailEl) {
       if (metrics.workingDays > 0) {
         const hrs = Math.round(metrics.bookedMins / 60 * 10) / 10;
-        utilDetailEl.textContent = `${hrs} ч из ${metrics.workingDays * 8} ч · ${metrics.workingDays} раб. дн.`;
+        const capacity = Math.round((metrics.availableMins ?? metrics.workingDays * 480) / 6) / 10;
+        utilDetailEl.textContent = `${hrs} ч из ${capacity} ч · ${metrics.workingDays} раб. дн.`;
       } else {
         utilDetailEl.textContent = '';
       }
@@ -302,7 +303,7 @@ function sgProgress(fact, target, forecast) {
 function sgRender(rows) {
   const box = document.getElementById('sg-table');
   if (!rows.length) {
-    box.innerHTML = '<div style="color:var(--t3);padding:10px">Нет сотрудников — выполните синхронизацию.</div>';
+    box.innerHTML = '<div style="color:var(--t3);padding:10px">В LoyalPro пока нет сотрудников.</div>';
     return;
   }
   box.innerHTML = `
@@ -351,17 +352,6 @@ async function sgSave(staffMemberId, btn) {
     notify('План сохранён', 'ok');
     sgLoad();
   } catch (e) { notify('Ошибка: ' + e.message, 'err'); }
-  finally { btn.disabled = false; }
-}
-
-async function saSyncStaff() {
-  const btn = document.getElementById('sa-sync-btn');
-  btn.disabled = true;
-  try {
-    await api('POST', '/api/staff-analytics/sync');
-    notify('Синхронизация запущена. Список сотрудников обновится через ~30 сек', 'ok');
-    setTimeout(loadStaffAnalytics, 15000);
-  } catch(e) { notify('Ошибка: ' + e.message, 'err'); }
   finally { btn.disabled = false; }
 }
 

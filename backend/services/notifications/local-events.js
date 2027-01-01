@@ -6,7 +6,12 @@ const { hasServiceOptOut } = require('./service-opt-out');
 
 const ACTIVE = ['queued', 'running', 'failed'];
 const VERSION_SQL = `SELECT source_version FROM notification_settings
-  WHERE salon_id=$1 AND event_source='loyalpro' AND mode IN ('live','shadow')`;
+  WHERE salon_id=$1 AND event_source='loyalpro' AND mode IN ('live','shadow')
+  UNION ALL SELECT 0 WHERE EXISTS (SELECT 1 FROM care_programs WHERE salon_id=$1 AND is_enabled)
+    OR EXISTS (SELECT 1 FROM reminder_rules WHERE salon_id=$1 AND is_enabled)
+    OR EXISTS (SELECT 1 FROM care_enrollments WHERE salon_id=$1 AND status='active' AND yclients_record_id=$2)
+    OR EXISTS (SELECT 1 FROM reminder_queue WHERE salon_id=$1 AND status='scheduled' AND anchor_record_id=$2)
+  ORDER BY source_version DESC LIMIT 1`;
 const INSERT_SQL = `INSERT INTO notification_local_events (salon_id,outbox_id,source_version,snapshot,record_id)
   VALUES ($1,$2,$3,$4,$5)`;
 
@@ -17,6 +22,7 @@ function forNotification(raw, id) {
     datetime: raw.datetime || raw.date,
     seance_length: Number(raw.seance_length || raw.length) || 0,
     attendance: Number(raw.attendance) || 0,
+    paid_full: Number(raw.paid_full) || 0,
     deleted: raw.deleted === true,
     staff_id: staffId,
     staff: { id: staffId, name: Number(raw.staff?.id) === Number(staffId) ? raw.staff.name : '' },
@@ -33,7 +39,7 @@ function forNotification(raw, id) {
 function signature(raw) {
   const snap = recordSnapshot({data: raw});
   return JSON.stringify([
-    snap.visitAt, snap.seanceLength, snap.attendance, snap.deleted, snap.staffId,
+    snap.visitAt, snap.seanceLength, snap.attendance, raw.paid_full, snap.deleted, snap.staffId,
     Number(raw.local_client_id ?? snap.clientYcId), snap.phone,
     [...new Set(snap.services.map(s => s.id))].sort(), hasServiceOptOut(snap.services), raw.notify_client,
     (Array.isArray(raw.record_labels) ? raw.record_labels : []).map(label => String(label?.id ?? label)).sort(),
@@ -78,7 +84,7 @@ async function enqueue(salonId, row, { recordId, createOutboxId, overlay, before
     await require('./label-opt-out').cancelPendingForLocalOptOut(salonId, id, after, query);
   }
   if (before && signature(before) === signature(after)) return;
-  const { rows } = await query(VERSION_SQL, [salonId]);
+  const { rows } = await query(VERSION_SQL, [salonId, id]);
   if (!rows.length) return;
   if (before && beforeRecord.notify_client === undefined) {
     if (recordId > 0) {
@@ -94,7 +100,7 @@ async function enqueue(salonId, row, { recordId, createOutboxId, overlay, before
   if (before && signature(before) === signature(after)) return;
   const [data, previous] = await clientAndStaff(salonId, before ? [after, before] : [after], query);
   const status = overlay.kind === 'create' ? 'create' : data.deleted ? 'delete' : 'update';
-  await query(INSERT_SQL, [salonId, row.id, rows[0].source_version, JSON.stringify({ status, data, previous }),id]);
+  await query(INSERT_SQL, [salonId, row.id, rows[0].source_version, JSON.stringify({ status, data, previous, postVisit: true }),id]);
 }
 
 async function snapshot(salonId, outboxId, query) {

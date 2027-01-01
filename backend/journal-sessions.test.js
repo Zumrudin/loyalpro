@@ -40,6 +40,7 @@ function setup(over = {}) {
     if (/WITH parent AS \(UPDATE journal_outbox/.test(sql)) { state.localCalls = [...(state.localCalls || []), { sql, args }]; return state.localCancel ?? null; }
     if (/FROM salons/.test(sql)) return state.salon;
     if (/FROM records/.test(sql)) return state.record ? { raw_payload: state.record } : null;
+    if (/INSERT INTO clients/.test(sql)) return {id: 17};
     if (/FROM clients/.test(sql)) return state.card;
     if (/FROM users/.test(sql)) return state.user;
     if (/FROM journal_record_prefs/.test(sql)) return state.prefs || null;
@@ -301,7 +302,7 @@ describe('enqueue', () => {
     expect([salonId, sessionId, userId, ycId, parent]).toEqual([3, SID, 4, null, null]);
     expect(hash).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.parse(steps)[0].kind).toBe('create');
-    expect(JSON.parse(overlay).kind).toBe('create');
+    expect(JSON.parse(overlay)).toMatchObject({kind:'create',client:{localId:17}});
   });
   test('existing record keeps its id', async () => {
     expect(await s.enqueue(3, 4, parse({ recordId: 42, status: 'confirm' }))).toEqual({ outboxId: 7, recordId: 42, status: 'queued' });

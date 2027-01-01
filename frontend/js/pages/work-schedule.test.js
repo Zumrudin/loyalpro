@@ -57,7 +57,7 @@ test('split shift totals exclude breaks, locked days have no actions, original v
   const page = setup('2027-01-01', async () => ({ staff: [staff], capabilities: { canManageSchedule: true } }));
   await page.open();
   assert.match(page.html(), /7 ч. 30 м./);
-  assert.match(page.html(), /В очереди/);
+  assert.doesNotMatch(page.html(), /В очереди|data-sync/);
   assert.match(page.html(), /Записей: 5/);
   assert.match(page.html(), /Нет данных о смене/);
   assert.doesNotMatch(page.html(), /data-day="0"/);

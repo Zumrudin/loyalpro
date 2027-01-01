@@ -45,12 +45,13 @@ test('book_chain НЕ наследует гейт: slotEvidence вырезает
   offers.remember(1, 'd', { o1: { booking_mode: 'separate_records', chain: [
     { service_yc_id: 10, staff_yc_id: 5, datetime: INPUT.datetime, seance_length: 3600 },
   ] } });
-  const createBooking = jest.fn(async (_s, _i, ctx) => {
+  const prepareCreate = jest.fn(async (_s, _i, ctx) => {
     expect(ctx.slotEvidence).toBeUndefined();
-    return { created: true, record_id: 1 };
+    return { draft: { dialogKey: 'd' } };
   });
+  const saveCreates = jest.fn(async () => ({ results: [{ created: true, record_id: -1 }] }));
   const res = await bookChain.run(1, { option_id: 'o1', comment: 'к' },
-    { ...CTX, slotEvidence: createSlotEvidence() }, { createBooking, modifyServices: jest.fn() });
+    { ...CTX, slotEvidence: createSlotEvidence() }, { prepareCreate, saveCreates });
   expect(res.booked_all).toBe(true);
-  expect(createBooking).toHaveBeenCalledTimes(1);
+  expect(prepareCreate).toHaveBeenCalledTimes(1);
 });

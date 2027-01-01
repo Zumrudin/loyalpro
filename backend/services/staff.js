@@ -2,6 +2,7 @@
 // Staff Analytics Service
 // ============================================================
 const { db } = require('../db');
+const { totals } = require('./journal/staff-schedule');
 const { ycGet } = require('./yclients');
 const { createLogger } = require('../logger');
 const logger = createLogger('Staff');
@@ -11,68 +12,6 @@ function calcWorkMinutes(from, to) {
   const [fh, fm] = (from + ':00').split(':').map(Number);
   const [th, tm] = (to + ':00').split(':').map(Number);
   return Math.max(0, (th * 60 + tm) - (fh * 60 + fm));
-}
-
-async function syncStaffData(salon) {
-  try {
-    const allStaff = await ycGet(salon, `/staff/${salon.yclients_company_id}`, {});
-    if (!Array.isArray(allStaff)) return;
-
-    const activeIds = [];
-    for (const s of allStaff) {
-      const isActive = !s.fired;
-      await db.query(`
-        INSERT INTO staff_members (salon_id, yclients_staff_id, name, specialization, avatar_url, is_active, synced_at)
-        VALUES ($1, $2, $3, $4, $5, $6, NOW())
-        ON CONFLICT (salon_id, yclients_staff_id) DO UPDATE
-          SET name=$3, specialization=$4, avatar_url=$5, is_active=$6, synced_at=NOW()
-      `, [salon.id, s.id, s.name || 'Сотрудник', s.specialization || null, s.avatar || null, isActive]);
-      if (isActive) activeIds.push(s.id);
-    }
-
-    const staffList = allStaff.filter(s => !s.fired);
-    logger.info(`Salon ${salon.id}: ${staffList.length} active, ${allStaff.length - staffList.length} fired`);
-
-    const now = new Date();
-    for (let mo = -1; mo <= 0; mo++) {
-      const d = new Date(now.getFullYear(), now.getMonth() + mo, 1);
-      const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-      const startDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-01`;
-
-      const endDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(lastDay).padStart(2,'0')}`;
-      for (const s of staffList) {
-        try {
-          // YClients: даты — сегменты пути (/schedule/{cid}/{staff}/{from}/{to});
-          // query-вариант с date/count возвращает 405. Ответ: {date, is_working, slots:[{from,to}]}.
-          const sched = await ycGet(salon,
-            `/schedule/${salon.yclients_company_id}/${s.id}/${startDate}/${endDate}`, {});
-          if (!Array.isArray(sched)) continue;
-          for (const day of sched) {
-            if (!day.date) continue;
-            const slots = Array.isArray(day.slots) ? day.slots : [];
-            const working = day.is_working && slots.length > 0;
-            const wm = working
-              ? slots.reduce((sum, sl) => sum + calcWorkMinutes(sl.from, sl.to), 0)
-              : 0;
-            const fromT = working ? slots[0].from : null;
-            const toT   = working ? slots[slots.length - 1].to : null;
-            await db.query(`
-              INSERT INTO staff_schedule (salon_id, yclients_staff_id, date, from_time, to_time, work_minutes)
-              VALUES ($1, $2, $3, $4, $5, $6)
-              ON CONFLICT (salon_id, yclients_staff_id, date)
-              DO UPDATE SET from_time=$4, to_time=$5, work_minutes=$6
-            `, [salon.id, s.id, day.date, fromT, toT, wm]);
-          }
-          await new Promise(r => setTimeout(r, 150));
-        } catch (e) {
-          logger.warn(`Schedule sync failed staff=${s.id}: ${e.message}`);
-        }
-      }
-    }
-    logger.info(`Salon ${salon.id}: ${staffList.length} staff synced`);
-  } catch(e) {
-    logger.error(`Error salon ${salon.id}: ${e.message}`);
-  }
 }
 
 async function syncGoodsSales(salonId) {
@@ -166,7 +105,8 @@ async function computeStaffMetrics(salonId, ycStaffId, fromDate, toDate) {
   const sid = parseInt(ycStaffId);
   const DONE = `status IN ('completed','arrived')`;
   const CANCELLED = `status IN ('no_show','deleted','cancelled')`;
-  const [basic, ret, reapp, sched, consult, goods] = await Promise.all([
+  const today = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+  const [basic, ret, reapp, sched, consult, goods, hours] = await Promise.all([
     db.one(`
       SELECT
         COUNT(*) FILTER (WHERE ${DONE}) AS visits,
@@ -296,12 +236,14 @@ async function computeStaffMetrics(salonId, ycStaffId, fromDate, toDate) {
         AND gsi.assigned_staff_yclients_id = $2
         AND gs.sale_date BETWEEN $3 AND $4
     `, [salonId, sid, fromDate, toDate]),
+    totals(salonId, [sid], fromDate, toDate, today),
   ]);
 
   const visits      = parseInt(basic.visits) || 0;
-  const workingDays = parseInt(sched.working_days) || 0;
+  const shift = hours.get(sid);
+  const workingDays = shift?.planned ?? (parseInt(sched.working_days) || 0);
   const bookedMins  = parseInt(sched.booked_mins) || 0;
-  const availMins   = workingDays * 480;
+  const availableMins = shift?.minutes ?? workingDays * 480;
 
   const retTotal    = parseInt(ret.total) || 0;
   const retNew      = parseInt(ret.new_clients) || 0;
@@ -325,7 +267,8 @@ async function computeStaffMetrics(salonId, ycStaffId, fromDate, toDate) {
     goodsRevenue:       parseFloat(goods.revenue) || 0,
     bookedMins,
     workingDays,
-    utilizationRate:    availMins > 0 ? parseFloat(Math.min(100, bookedMins / availMins * 100).toFixed(1)) : null,
+    availableMins,
+    utilizationRate:    availableMins > 0 ? parseFloat(Math.min(100, bookedMins / availableMins * 100).toFixed(1)) : null,
     consultConversion:  consult.total > 0 ? parseFloat((consult.converted / consult.total * 100).toFixed(1)) : null,
     totalConsults:      parseInt(consult.total) || 0,
   };
@@ -346,6 +289,6 @@ async function computeStaffSparklines(salonId, ycStaffId) {
 }
 
 module.exports = {
-  calcWorkMinutes, syncStaffData, syncGoodsSales,
+  calcWorkMinutes, syncGoodsSales,
   getStaffList, computeStaffMetrics, computeStaffSparklines,
 };

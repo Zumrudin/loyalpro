@@ -5,67 +5,99 @@ const { normalizePhoneKey } = require('../agent-gate');
 const { resolveGivenName } = require('../../utils/person-name');
 const salonNames = require('../../utils/salon-names');
 
-// ── Идентификация клиента по номеру из вебхука. ──
-// Для каналов, которые присылают телефон (WhatsApp, номерной Telegram/tdlib),
-// номер известен ещё до модели. Резолвим карточку клиента, чтобы Мила:
-//   • не переспрашивала номер, который уже есть;
-//   • обращалась к постоянному пациенту по имени;
-//   • у нового пациента (карточки нет) мягко уточнила, как обращаться.
-// Каналы без телефона (Telegram Bot / MAX) сюда приходят с пустым phone →
-// возвращаем null, и агент собирает контакты в диалоге как раньше.
-async function resolveClient(salonId, rawPhone) {
-  const phone = normalizePhoneKey(String(rawPhone || ''));
-  // Короткий ключ в суффиксном LIKE совпал бы с хвостом чужого номера —
-  // идентифицируем только по полному номеру (10+ цифр).
-  if (!salonId || !phone || phone.length < 10) return null;
-  // Число состоявшихся визитов — для факта «пациент уже бывал в клинике» в промпте
-  // (инцидент 2026-11-09, 79082417232: FAQ КБ «паспорт нужен на первичный визит»,
-  // а Мила не знала, что визит не первый, и велела взять паспорт клиентке с двумя
-  // визитами). Источников два, берём больший: visits_count из карточки YClients
-  // (client-вебхук) знает всю историю, records — только синхронизированные 730 дней,
-  // зато не зависят от того, дошёл ли client-вебхук.
-  const row = await db.oneOrNone(
-    `SELECT c.id, c.name, c.phone, c.yclients_data, c.visits_count, c.last_visit_at,
-            v.cnt AS rec_visits, v.last_at AS rec_last_at
-       FROM clients c
-       LEFT JOIN LATERAL (
-         SELECT count(*)::int AS cnt, max(r.visit_datetime) AS last_at
-           FROM records r
-          WHERE r.client_id = c.id AND r.status IN ('arrived', 'completed')
-            AND r.visit_datetime <= now()
-       ) v ON true
-      WHERE c.salon_id = $1 AND c.phone LIKE '%' || $2
-      LIMIT 1`,
-    [salonId, phone]);
-  if (!row) return null;
-  // name — ФИО целиком («Вихарева Мария Андреевна»), для обращения не годится:
-  // инцидент 2026-08-04, Мила написала пациентке «Мария Андреевна, …». В чат
-  // уходит только givenName (одно личное имя) либо ничего — см. utils/person-name.
-  // Разбор не имеет права уронить ход: без имени бот просто спросит, как обращаться.
-  let givenName = null;
-  try {
-    givenName = resolveGivenName(nameSource(row), { dictionary: await salonNames.load(salonId) });
-  } catch (e) { givenName = null; }
-  return { id: row.id, name: row.name, givenName, phone: row.phone, ...visitStats(row) };
+const bookingClient = require('../journal/booking-client');
+const sources = require('../journal/sources');
+const { applyOverlay } = require('../journal/overlay');
+const { moscowParts } = require('../journal/model');
+const { isRecordAlive } = require('./record-liveness');
+
+function phoneKey(raw) {
+  const value = String(raw ?? '').trim();
+  if (!/^\+?[\d ()-]+$/.test(value)) return '';
+  const digits = value.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15 || digits.startsWith('0')) return '';
+  return value.startsWith('+') ? digits : normalizePhoneKey(digits);
 }
 
-// { visits, lastVisitAt }: visits — null, если ни один источник ничего не знает
-// (тогда промпт молчит о визитах, а не утверждает «визитов нет»).
-function visitStats(row) {
-  const num = (x) => (x === null || x === undefined || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
-  const a = num(row.visits_count);
-  const b = num(row.rec_visits);
-  const visits = a === null && b === null ? null : Math.max(a || 0, b || 0);
-  const dates = [row.last_visit_at, row.rec_last_at]
-    .map(d => (d ? new Date(d) : null))
-    .filter(d => d && Number.isFinite(d.getTime()));
-  const lastVisitAt = dates.length ? new Date(Math.max(...dates.map(d => d.getTime()))) : null;
-  return { visits, lastVisitAt };
+async function resolveLocalClient(salonId, rawPhone, { rejectAmbiguous = false } = {}) {
+  const phone = phoneKey(rawPhone);
+  if (!salonId || !phone) return null;
+  const { clients } = await bookingClient.lookup(salonId, phone);
+  const own = clients.filter(row => phoneKey(row.phone) === phone);
+  if (rejectAmbiguous && own.length > 1) throw new Error('ambiguous_local_client');
+  return own.length === 1 ? own[0] : null;
+}
+
+function ownsRecord(record, client) {
+  if (!record || !client) return false;
+  const localId = record.client?.localId ?? record._linkedClientId;
+  if (localId != null) return Number(localId) === Number(client.id);
+  const externalId = record._linkedExternalClientId ?? record.client?.id;
+  if (Number(externalId) > 0) return Number(externalId) === Number(client.yclients_client_id);
+  // Older queued visits may only have a phone in their local snapshot.
+  return Boolean(phoneKey(client.phone)) && phoneKey(record.client?.phone) === phoneKey(client.phone);
+}
+
+async function clientRecords(salonId, client) {
+  const packages = await sources.openOutbox(salonId);
+  const assigned = packages
+    .filter(row => row.yclients_record_id != null && row.overlay?.patch?.client
+      && ownsRecord({ client: row.overlay.patch.client }, client))
+    .map(row => Number(row.yclients_record_id));
+  const rows = await db.any(
+    `SELECT yclients_record_id, client_id, yclients_client_id, raw_payload, status FROM records
+      WHERE salon_id=$1 AND (client_id=$2 OR yclients_client_id=$3 OR yclients_record_id=ANY($4::bigint[]))`,
+    [salonId, client.id, client.yclients_client_id, assigned]);
+  const bases = rows.map(row => ({
+    ...row.raw_payload,
+    id: Number(row.yclients_record_id),
+    deleted: row.status === 'deleted' || row.raw_payload?.deleted === true,
+    attendance: ['arrived', 'completed'].includes(row.status) ? 1
+      : ['cancelled', 'no_show'].includes(row.status) ? -1 : row.raw_payload?.attendance,
+  }));
+  const baseById = new Map(bases.map((record, i) => [record.id, { record, row: rows[i] }]));
+  const owned = applyOverlay(bases, packages).filter(record => {
+    const base = baseById.get(Number(record.id));
+    if (base && record.client === base.record.client) {
+      return ownsRecord({ ...record, _linkedClientId: base.row.client_id,
+        _linkedExternalClientId: base.row.yclients_client_id }, client);
+    }
+    return ownsRecord(record, client);
+  });
+  const staffIds = [...new Set(owned.map(record => Number(record.staff_id ?? record.staff?.id)).filter(id => id > 0))];
+  if (!staffIds.length) return owned;
+  const staff = await db.any(`SELECT yclients_staff_id, name FROM staff_members
+    WHERE salon_id=$1 AND yclients_staff_id=ANY($2::bigint[])`, [salonId, staffIds]);
+  const names = new Map(staff.map(row => [Number(row.yclients_staff_id), row.name]));
+  return owned.map(record => {
+    const id = Number(record.staff_id ?? record.staff?.id);
+    return names.has(id) ? { ...record, staff: { id, name: names.get(id) } } : record;
+  });
+}
+
+async function resolveClient(salonId, rawPhone) {
+  const row = await resolveLocalClient(salonId, rawPhone);
+  if (!row) return null;
+  let givenName = null;
+  try {
+    const profile = await db.oneOrNone('SELECT yclients_data, local_profile FROM clients WHERE salon_id=$1 AND id=$2', [salonId, row.id]);
+    givenName = resolveGivenName(nameSource({ ...row, ...profile }), { dictionary: await salonNames.load(salonId) });
+  } catch (_) { /* A missing dictionary must not prevent booking. */ }
+  let stats = { visits: null, lastVisitAt: null };
+  try {
+    const now = Date.now();
+    const past = (await clientRecords(salonId, row)).filter(record => isRecordAlive(record)
+      && Number(record.attendance) === 1).map(record => moscowParts(record.datetime || record.date)?.ms)
+      .filter(at => Number.isFinite(at) && at < now);
+    stats = { visits: past.length, lastVisitAt: past.length ? new Date(Math.max(...past)) : null };
+  } catch (_) { /* Unknown history must not be reported as a first visit. */ }
+  return { id: row.id, name: row.name, givenName, phone: row.phone, ...stats };
 }
 
 // Раздельные поля YClients точнее склеенного ФИО (в них видно, где имя, а где
 // фамилия), но заполнены меньше чем у 11% карточек — иначе разбираем строку.
 function nameSource(row) {
+  if (row.local_profile?.name) return row.name;
   const yc = row.yclients_data && typeof row.yclients_data === 'object' ? row.yclients_data : {};
   if (yc.name || yc.surname || yc.patronymic || yc.display_name) {
     return {
@@ -76,32 +108,14 @@ function nameSource(row) {
   return row.name;
 }
 
-// YClients client_id пациента по номеру. Основной источник — clients.yclients_client_id
-// (loyalty-синк); здесь запасной путь по последней синхронизированной записи
-// (records.yclients_client_id стабилен для клиента). Нужен для живого запроса записей
-// и проверки принадлежности при отмене/переносе. null, если у клиента нет ни одной
-// синхронизированной записи.
-// ИЗВЕСТНОЕ ОГРАНИЧЕНИЕ: только что созданную запись (клиент без прошлой истории
-// в records) агент не увидит до ближайшего 3-часового синка → list_client_bookings
-// вернёт client_not_found, а cancel/reschedule — fail-closed (эскалация на
-// администратора). Приемлемо для whitelist-пилота (клиенты уже с историей).
-// TODO(follow-up): при промахе резолвить client_id живьём через YClients
-// clients/search по телефону, чтобы покрыть свежесозданные записи.
+// Legacy bonus cards still use their stored integration ID.
 async function resolveYclientsClientId(salonId, rawPhone) {
-  const phone = normalizePhoneKey(String(rawPhone || ''));
-  // Та же защита от суффиксного совпадения, что и в resolveClient: fail-closed —
-  // по неполному номеру нельзя отменять/переносить чужие записи.
-  if (!salonId || !phone || phone.length < 10) return null;
-  const row = await db.oneOrNone(
-    `SELECT r.yclients_client_id AS yc_client_id
-       FROM records r
-       JOIN clients c ON c.id = r.client_id
-      WHERE c.salon_id = $1 AND c.phone LIKE '%' || $2
-        AND r.yclients_client_id IS NOT NULL
-      ORDER BY r.visit_datetime DESC NULLS LAST
-      LIMIT 1`,
-    [salonId, phone]);
-  return row && row.yc_client_id ? Number(row.yc_client_id) : null;
+  const client = await resolveLocalClient(salonId, rawPhone);
+  if (!client) return null;
+  if (Number(client.yclients_client_id) > 0) return Number(client.yclients_client_id);
+  const row = await db.oneOrNone(`SELECT yclients_client_id FROM records WHERE salon_id=$1 AND client_id=$2
+      AND yclients_client_id IS NOT NULL ORDER BY visit_datetime DESC NULLS LAST LIMIT 1`, [salonId, client.id]);
+  return Number(row?.yclients_client_id) || null;
 }
 
-module.exports = { resolveClient, resolveYclientsClientId, visitStats };
+module.exports = { resolveClient, resolveLocalClient, resolveYclientsClientId, clientRecords, ownsRecord, phoneKey };

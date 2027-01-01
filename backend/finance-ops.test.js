@@ -353,16 +353,11 @@ describe('a failing ledger never breaks the money path', () => {
     const { recordRevenueOperation } = require('./services/revenue');
     await expect(recordRevenueOperation({ status: 'delete', data: { id: 9 } }, { id: 1 }, 'webhook')).resolves.toBe(false);
   });
-  test('dispatch release still answers when marking steps as sending fails', async () => {
-    const d = require('./services/journal/dispatch');
-    db.any.mockImplementation(async (sql, args) => {
-      if (sql === d.PERIOD_SQL) return [{ id: '5', grp: 'r1' }];
-      if (sql === d.RELEASE_SQL) return args[2].map(id => ({ id }));
-      return [];
-    });
-    db.query.mockRejectedValue(new Error('finance_operations unavailable'));
-    const r = await d.release(1, { from: '2026-11-10', to: '2026-11-10' });
-    expect(r).toMatchObject({ packages: 1 });
+  test('disabled dispatch leaves existing finance statuses alone', async () => {
+    const dispatch = require('./services/journal/dispatch');
+    await expect(dispatch.release(1, { from: '2026-11-10', to: '2026-11-10' })).rejects.toMatchObject({ status: 410 });
+    expect(db.any).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
   });
 });
 

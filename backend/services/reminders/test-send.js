@@ -13,7 +13,7 @@
 // между вставкой и запуском теста перехватил бы боевой воркер: реальное
 // начисление бонусов, реальный анти-повтор — ровно то, чего в тесте не надо.
 
-const { parseVisitAt } = require('../care/schedule');
+const { visitAt: journalVisitAt } = require('../care/context');
 const { evaluateRule } = require('../notifications');
 const { recordContext } = require('./eligibility');
 
@@ -60,7 +60,7 @@ function pickAnchorVisit(records, nowMs = Date.now(), { conditions = null, catMa
   for (const r of (records || [])) {
     if (!r || r.deleted) continue;
     if (Number(r.attendance) !== 1) continue;
-    const d = parseVisitAt(r.datetime || r.date);
+    const d = journalVisitAt(r);
     if (!d || d.getTime() > nowMs) continue;
     if (best && d.getTime() <= best.visitAt.getTime()) continue;
     if (!matches(r)) continue;

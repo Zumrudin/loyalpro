@@ -1,9 +1,7 @@
 'use strict';
 // ============================================================
 // Ответы пациентов на НАШИ уведомления — без LLM и ДО Милы:
-//  • чистое подтверждение («Подтверждаю», «+», «Буду») после напоминания → в YClients «Подтвердил»
-//    (attendance=2) ПОЛНЫМ PUT через booking-modify.confirmBookingRecord (голый {attendance} YClients
-//    отвергает, 422) + отбивка;
+//  • чистое подтверждение после напоминания → «Подтвердил» в локальном журнале + отбивка;
 //  • чистая цифра 2–5 после опроса → visit_ratings + текст по полосе (5 / 4 / 2–3);
 //    2–3 → диалог на администратора ТЕМ ЖЕ инструментом escalate_to_operator, что у Милы
 //    (agent_dialogs + каскад «Заботы» + agent_events + SSE + гашение напоминания Милы о себе) —
@@ -35,12 +33,11 @@
 // тишины). По той же причине поиск job'а НЕ фильтрует confirmed_at: иначе повтор после первого
 // ответа не нашёл бы job и ушёл Миле. Наши же отбивки в pending-replies живым диалогом не считаются
 // (иначе повтор в окне, пока эхо отбивки не пришло, ушёл бы Миле и ответили бы дважды).
-//  • Подтверждение: захват → confirmBookingRecord. {ok:false} (YClients отказал, запись отменена/уже
-//    «Пришёл»/не своя) → захват СНЯТ (следующее «Подтверждаю» попробует снова), ход Миле: она умеет
-//    свериться с записью и ответить.
+//  • Подтверждение: захват → local-confirm. При отказе захват снимается,
+//    а диалог передаётся Миле.
 //  • Оценка: захват → visit_ratings → отбивка → перевод на администратора при 2–3. Не записалась
 //    оценка → захват снят, ход Миле (её детерминированная ветка ответит на цифру сама).
-//  • Отбивка — последний шаг: после неё ничего не бросает (запись в YClients/БД уже сделана,
+//  • Отбивка — последний шаг: после неё ничего не бросает (локальная запись уже сделана,
 //    исключение отдало бы ход Миле, и пациент получил бы второй ответ).
 // ============================================================
 const { db } = require('../../db');
@@ -49,7 +46,7 @@ const settingsSvc = require('./settings');
 const history = require('../agent/history');
 const { isPureConfirmation, isReminder } = require('../agent/visit-confirmation');
 const { parseRating, isRatingSurvey } = require('../agent/visit-rating');
-const { confirmBookingRecord } = require('../agent/booking-modify');
+const localConfirm = require('./local-confirm');
 const transport = require('../messaging/transport');
 const { recipientParams, DIALOG_KEY_SQL } = require('../chat');
 const { normalizePhoneKey } = require('../agent-gate');
@@ -133,7 +130,7 @@ async function liveDialogReason(salonId, msg, job, cfg, phoneKey, { withHistory 
 
 // В notification_jobs.phone лежит канон 7XXXXXXXXXX, а msg.phone приходит в форме мессенджера
 // ('89200255591', '+7…'): ищем по канону, а сырой номер оставляем адресату и ключу диалога.
-// Тестовые отправки правила (yclients_record_id = 0) не ищем: подтверждать в YClients нечего, а в
+// Тестовые отправки правила (yclients_record_id = 0) не ищем: нет визита для подтверждения, а в
 // visit_ratings легла бы «оценка записи 0».
 async function lastJob(salonId, phoneKey, type, hours) {
   return db.oneOrNone(
@@ -208,7 +205,7 @@ async function escalateToAdmin(salonId, key) {
 
 /**
  * Напоминание могло устареть, пока пациент собирался ответить. «Подтверждаю» на такое не должно ни
- * подтверждать СТАРОЕ время, ни откатывать в YClients «Пришёл» до «Подтвердил»: отвечает Мила, у
+ * подтверждать СТАРОЕ время, ни откатывать в журнале «Пришёл» до «Подтвердил»: отвечает Мила, у
  * неё есть блок актуальных записей. Данных нет (момент визита не разобран, состояния записи нет —
  * создана до выката) → не мешаем, «устарело» не выдумываем.
  */
@@ -226,6 +223,7 @@ async function staleReminder(salonId, job) {
 }
 
 async function handleConfirmation(salonId, msg, cfg, phoneKey, last) {
+  if (cfg.event_source !== 'loyalpro') return NOT_HANDLED;
   const job = await lastJob(salonId, phoneKey, 'visit_reminder', CONFIRM_WINDOW_H);
   if (job && cfg.source_version && await require('./label-opt-out').isBlocked(salonId,job.yclients_record_id)) return NOT_HANDLED;
   if (!job || !(job.meta && job.meta.askConfirmation)) return NOT_HANDLED;
@@ -249,9 +247,7 @@ async function handleConfirmation(salonId, msg, cfg, phoneKey, last) {
   }
   let res;
   try {
-    res = cfg.event_source === 'loyalpro'
-      ? await require('./local-confirm').confirm(salonId,job)
-      : Number(job.yclients_record_id) > 0 && await confirmBookingRecord(salonId, Number(job.yclients_record_id), { expectedPhone: phoneKey });
+    res = await localConfirm.confirm(salonId, job);
   } catch (e) {
     res = { ok: false, error: String((e && e.message) || e) };
   }
@@ -260,7 +256,7 @@ async function handleConfirmation(salonId, msg, cfg, phoneKey, last) {
     log.warn(`record ${job.yclients_record_id}: подтверждение не принято (${(res && res.error) || 'без причины'}) — ход Миле`);
     return NOT_HANDLED;
   }
-  log.info(`record ${job.yclients_record_id} ${res.already ? 'уже была подтверждена, повторный PUT не нужен' : 'подтверждён пациентом'} (${msg.channel})`);
+  log.info(`record ${job.yclients_record_id} ${res.already ? 'уже была подтверждена, повторное изменение не нужно' : 'подтверждён пациентом'} (${msg.channel})`);
   await sendReply(salonId, msg, cfg.confirm_reply_text);
   return { handled: true, kind: 'confirmed' };
 }

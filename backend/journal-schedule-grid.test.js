@@ -46,8 +46,8 @@ test('one local snapshot, Moscow starts, projected shifts and active record coun
   expect(grid.staff[0]).toEqual({
     id: 1, name: 'А', position: 'Врач', avatar: 'https://example.org/a.jpg',
     days: [
-      { date: from, known: true, slots: [{ from: '10:00', to: '12:00' }, { from: '13:00', to: '17:00' }], records: 2, sync: 'queued' },
-      { date: '2030-01-02', known: false, slots: [], records: 0 },
+      { date: from, known: true, slots: [{ from: '10:00', to: '12:00' }, { from: '13:00', to: '17:00' }], records: 2 },
+      { date: '2030-01-02', known: true, slots: [], records: 0 },
       { date: to, known: true, slots: [], records: 0 },
     ],
   });
@@ -74,11 +74,11 @@ test.each([{ from, to: '2030-02-01' }, { from: to, to: from }, { from, to: '2030
   await expect(load(4, query, await scope, true)).rejects.toMatchObject({ status: 400 });
   expect(db.oneOrNone).not.toHaveBeenCalled();
 });
-test('editors get the canonical version of each known day only', async () => {
+test('editors can add shifts on previously blank local days', async () => {
   const { versionOf } = require('./services/journal/staff-schedule');
   const grid = await load(4, { from, to, staffId: '1' }, await scope, false, true);
-  const [shift, unknown, off] = grid.staff[0].days;
-  expect(shift.baseVersion).toBe(versionOf({ staffId: 1, date: from, slots: shift.slots }));
+  const [shift, blank, off] = grid.staff[0].days;
+  expect(shift.baseVersion).toBe(versionOf({ staffId: 1, date: from, slots: shift.slots, revision: '10' }));
   expect(off.baseVersion).toBe(versionOf({ staffId: 1, date: to, slots: [] }));
-  expect(unknown).not.toHaveProperty('baseVersion');
+  expect(blank.baseVersion).toBe(versionOf({ staffId: 1, date: blank.date, slots: [] }));
 });

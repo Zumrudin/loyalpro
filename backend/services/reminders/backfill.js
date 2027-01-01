@@ -1,6 +1,6 @@
 'use strict';
 // Разовый догон по базе: «кому ушло бы напоминание, если бы правило работало
-// последние N дней». Чистые функции — ни БД, ни сети (сеть в routes/reminders.js).
+// последние N дней». Чистые функции: чтение журнала выполняет routes/reminders.js.
 //
 // Нужен потому, что планирование ЧИСТО СОБЫТИЙНОЕ: у только что созданного
 // правила очередь пуста, и без превью не отличить «условия кривые» от
@@ -11,13 +11,12 @@
 // (services/reminders/enroll.js) — предикат экспортируется ОДИН на оба
 // модуля именно затем, чтобы расхождение было невозможно молча.
 //
-// Будущие записи берутся из ТОЙ ЖЕ сводной выдачи /records (вызывающий тянет
-// диапазон, захватывающий будущее) — по отдельному запросу на каждого клиента
-// догон по базе в сотни человек стоил бы сотни обращений к YClients.
+// Вызывающий читает состоявшиеся визиты и будущие записи одним диапазоном.
 
 const { evaluateRule } = require('../notifications');
 const { normalizePhoneKey } = require('../agent-gate');
-const { parseVisitAt, computeScheduledAt } = require('../care/schedule');
+const { computeScheduledAt } = require('../care/schedule');
+const { visitAt: journalVisitAt } = require('../care/context');
 const { recordContext, visitReallyHappened } = require('./eligibility');
 
 /**
@@ -45,7 +44,7 @@ function matchBackfillVisits({ records = [], conditions, catMap = new Map(),
   for (const r of records) {
     if (!r || r.deleted) continue;
     if (Number(r.attendance) === -1) continue;
-    const at = parseVisitAt(r.date);
+    const at = journalVisitAt(r);
     if (!at || at.getTime() < nowMs) continue;
     if (!matches(r)) continue;
     const p = normalizePhoneKey(r.client && r.client.phone);
@@ -66,7 +65,7 @@ function matchBackfillVisits({ records = [], conditions, catMap = new Map(),
     if (!matches(r)) continue;
 
     const phone = normalizePhoneKey(r.client && r.client.phone);
-    const visitAt = parseVisitAt(r.date);
+    const visitAt = journalVisitAt(r);
     let skipReason = null;
     if (!phone) skipReason = 'no_phone';
     else if (blacklisted.has(phone)) skipReason = 'blacklist';

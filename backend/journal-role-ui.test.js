@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const UIEvents = require('../frontend/js/core/ui-events');
-const files = ['journal.js', 'journal-toolbar.js', 'journal-grid.js', 'journal-staff-menu.js', 'journal-card.js', 'journal-forms.js', 'journal-dispatch.js'];
+const files = ['journal.js', 'journal-toolbar.js', 'journal-grid.js', 'journal-staff-menu.js', 'journal-card.js', 'journal-forms.js'];
 function harness(role) {
   const nodes = new Map();
   const get = id => {
@@ -53,12 +53,12 @@ test('specialist card only renders detail and history without client tools, phon
 test('specialist mutation entry points stay inert even when invoked directly', async () => {
   const h = harness('specialist');
   for (const invoke of [() => h.context.jrForm(), () => h.context.jrGridCreate(), () => h.context.jrDeleteRecord(record),
-    () => h.context.jrRebook(record), () => h.context.jrScheduleAddOpen(), () => h.context.jrScheduleChangesOpen(),
-    () => h.context.jrStaffScheduleSave(), () => h.context.jrDispatchOpen(), () => h.context.jrSave({}),
+    () => h.context.jrRebook(record), () => h.context.jrScheduleAddOpen(),
+    () => h.context.jrStaffScheduleSave(), () => h.context.jrSave({}),
     () => h.context.jrPayFromCard(1), () => h.context.jrOpenClientCard(record), () => h.context.jrLoadClients('synthetic')]) await invoke();
   expect(h.context.fetch).not.toHaveBeenCalled();
   h.context.jrApplyPermissions();
-  for (const id of ['jrNew', 'jrSummaryPlus', 'jrScheduleAdd', 'jrScheduleChanges', 'jrDispatch']) {
+  for (const id of ['jrNew', 'jrSummaryPlus', 'jrScheduleAdd']) {
     expect(h.get(id).hidden).toBe(true);
     expect(h.get(id).disabled).toBe(true);
   }
@@ -141,7 +141,7 @@ test('journal permission revocation hides actions and masks phones independently
   expect(html).not.toContain('tel:');
   expect(h.context.jrDragAllowed(record)).toBe(false);
   expect(h.context.jrForm(record)).toBe(false);
-  for (const id of ['jrWaitlist', 'jrScheduleAdd', 'jrScheduleChanges', 'jrDispatch', 'jrSummaryBtn']) {
+  for (const id of ['jrWaitlist', 'jrScheduleAdd', 'jrSummaryBtn']) {
     expect(h.get(id).hidden).toBe(true);
     expect(h.get(id).disabled).toBe(true);
   }
@@ -158,7 +158,6 @@ test('specialist can move or set a shift only with a grant, without global dispa
   expect(h.context.jrDragAllowed({ ...record, paid: true })).toBe(false);
   expect(h.context.jrResizeAllowed(record)).toBe(false);
   expect(h.get('jrScheduleAdd').hidden).toBe(false);
-  expect(h.get('jrScheduleChanges').hidden).toBe(true);
   expect(h.get('jrWaitlist').hidden).toBe(false);
   const move = {sessionId: 'synthetic', recordId: 1, move: {date: record.date, time: '10:00', staffId: 1}};
   await h.context.jrApi('slots?recordId=1');
@@ -173,9 +172,8 @@ test('specialist can move or set a shift only with a grant, without global dispa
   expect(h.context.fetch).toHaveBeenCalledTimes(4);
 });
 
-test('scope limits history in Moscow, schedule dispatch and daily totals', () => {
+test('scope limits history in Moscow and daily totals', () => {
   const h = withJournal('admin', { editSchedule: true, showStats: true, historyDays: 1 });
-  expect(h.context.jrCanDispatchSchedule()).toBe(false);
   expect(h.context.jrCanManageSchedule()).toBe(true);
   const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2030-04-02T21:00:00Z'));
   try { expect(h.context.jrHistoryMin()).toBe('2030-04-02'); } finally { now.mockRestore(); }

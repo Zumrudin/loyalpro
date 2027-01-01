@@ -1,6 +1,6 @@
 'use strict';
 
-// Инцидент 2026-11-11 (прод, WhatsApp 79166123348, запись 2085514739 к Пери):
+// Инцидент 2026-11-11 (прод, WhatsApp 70000000000, запись -21 к Пери):
 // запись 17.11 12:00 из ТРЁХ услуг (Profhilo + Lumecca + 600 ИМП), длина 75 мин.
 // Перенос на 19.11: get_available_slots(service=Profhilo) считал окна под одну
 // услугу (30 мин) → «12:00 свободно», пациентка «да», reschedule_booking →
@@ -19,14 +19,13 @@ jest.mock('./db', () => ({
     ? { rows: [{ id: 1, yclients_company_id: 100, yclients_partner_token: 'p', yclients_user_token: 'u' }] }
     : { rows: [] })) },
 }));
-jest.mock('./services/yclients-booking', () => ({
-  ycGetBookTimes: jest.fn(async () => []),
-  ycGetStaffSeances: jest.fn(async () => []),
-  ycGetStaffSchedule: jest.fn(async () => []),
-  ycGetDayRecords: jest.fn(async () => []),
+jest.mock('./services/agent/journal-schedule', () => ({
+  ...jest.requireActual('./services/agent/journal-schedule'),
+  ...require('./services/agent/__fixtures__/availability').mockSchedule(jest),
 }));
-jest.mock('./services/yclients-records', () => ({ ycGetRecord: jest.fn(), ycUpdateRecord: jest.fn() }));
-jest.mock('./services/agent-settings', () => ({ loadServiceFilterSafe: jest.fn(async () => ({})) }));
+jest.mock('./services/journal/sessions', () => ({ parseSession: data => data, enqueueAgent: jest.fn() }));
+jest.mock('./services/journal/payments-local', () => ({ loadContext: jest.fn() }));
+jest.mock('./services/agent-settings', () => ({ loadServiceFilterSafe: jest.fn(async () => ({})), loadServiceFilter: jest.fn(async () => ({})) }));
 jest.mock('./services/agent/service-filter', () => ({
   isBookable: jest.fn(() => true),
   decideServiceVisible: jest.fn(() => true),
@@ -41,19 +40,24 @@ jest.mock('./services/agent/staff-service-guard', () => ({
   checkStaffPerformsService: jest.fn(async (_s, sid, staff) => {
     const list = PERFORMERS[Number(sid)] || [];
     return { ok: list.some(m => String(m.yc_id) === String(staff)), unknown: false,
-      performers: list.map(m => m.name), staffList: list };
+      performers: list.map(m => m.name), staffList: list.map(person => ({ ...person, duration_min: 30 })) };
   }),
 }));
 jest.mock('./services/agent/equipment-context', () => ({
   loadEquipmentContext: jest.fn(async () => ({})),
-  durationMin: jest.fn(() => 30),              // Profhilo в YClients — 30 мин
-  instancesFor: jest.fn(() => []),
-  busyForService: jest.fn(() => []),
+  resourcePools: jest.fn(() => []),
+  available: jest.fn(() => true),
 }));
-jest.mock('./services/agent/identity', () => ({ resolveYclientsClientId: jest.fn(async () => 777) }));
+jest.mock('./services/agent/identity', () => ({
+  resolveLocalClient: jest.fn(async () => ({ id: 8, phone: '70000000000' })),
+  ownsRecord: jest.fn(() => true),
+  phoneKey: value => value,
+}));
 
-const { ycGetBookTimes, ycGetStaffSeances } = require('./services/yclients-booking');
-const ycr = require('./services/yclients-records');
+const { openingFixtures, gridFixtures } = require('./services/agent/journal-schedule');
+const { JournalError } = require('./services/journal/model');
+const session = require('./services/journal/sessions');
+const payments = require('./services/journal/payments-local');
 const slotsTool = require('./services/agent/tools/get-available-slots');
 const reschedule = require('./services/agent/tools/reschedule-booking');
 const { rescheduleBookingRecord } = require('./services/agent/booking-modify');
@@ -76,7 +80,7 @@ const NOW = Date.parse('2026-11-11T09:10:30+03:00');
 const PERI = 1910274;
 const PROFHILO = 9536495;
 const RECORD = {
-  record_id: 2085514739, datetime: '2026-11-17T12:00:00+03:00', staff_yc_id: PERI, staff_name: 'Гаджиева Пери',
+  record_id: -21, datetime: '2026-11-17T12:00:00+03:00', staff_yc_id: PERI, staff_name: 'Гаджиева Пери',
   services: ['Profhilo 2 ml ( 60 минут )', 'Фотоомоложение Lumeca - лицо', '600 ИМП Лицо лечение'],
   service_yc_ids: [PROFHILO, 15394152, 26099275], seance_length: 4500,
 };
@@ -85,9 +89,14 @@ const ARGS = { staff_yc_id: PERI, service_yc_id: PROFHILO, date: '2026-11-19' };
 
 beforeEach(() => {
   jest.clearAllMocks();
-  ycGetBookTimes.mockResolvedValue([]);
-  ycGetStaffSeances.mockResolvedValue(DAY_19);
+  jest.spyOn(Date, 'now').mockReturnValue(NOW);
+  session.enqueueAgent.mockReset();
+  session.enqueueAgent.mockResolvedValue([{ recordId: -21, outboxId: 99 }]);
+  openingFixtures.mockResolvedValue([]);
+  gridFixtures.mockResolvedValue(DAY_19);
 });
+
+afterEach(() => jest.restoreAllMocks());
 
 describe('get_available_slots: окна под ВСЮ переносимую запись', () => {
   test('до фикса (новый визит): под одну услугу 12:00 «свободно»', async () => {
@@ -103,20 +112,18 @@ describe('get_available_slots: окна под ВСЮ переносимую з�
     expect(times).not.toContain('12:30');
     expect(times).toEqual(['15:15', '15:30', '15:45']);   // 15:15 сразу после занятости, 15:45 + 75 = 17:00 вплотную
     expect(res.slots[0].seance_length).toBe(4500);
-    expect(res.record_length_applied).toEqual({ record_id: 2085514739, minutes: 75 });
+    expect(res.record_length_applied).toEqual({ record_id: -21, minutes: 75 });
     expect(res.hint).toMatch(/new_visit:true/);
   });
 
   test('явный record_id — то же, без оговорки про new_visit', async () => {
-    const res = await slotsTool.run(1, { ...ARGS, record_id: 2085514739 }, CTX);
+    const res = await slotsTool.run(1, { ...ARGS, record_id: -21 }, CTX);
     expect(res.slots.map(s => s.time)).toEqual(['15:15', '15:30', '15:45']);
     expect(res.hint).not.toMatch(/new_visit/);
   });
 
-  test('при длине записи онлайн-запись (старты под одну услугу) не используется', async () => {
-    ycGetBookTimes.mockResolvedValue([{ time: '12:00', datetime: '2026-11-19T12:00:00+03:00', seance_length: 1800 }]);
-    const res = await slotsTool.run(1, { ...ARGS, record_id: 2085514739 }, CTX);
-    expect(ycGetBookTimes).not.toHaveBeenCalled();
+  test('явный ID оставляет весь интервал в расчёте', async () => {
+    const res = await slotsTool.run(1, { ...ARGS, record_id: -21 }, CTX);
     expect(res.slots.map(s => s.time)).toEqual(['15:15', '15:30', '15:45']);
   });
 
@@ -164,58 +171,58 @@ describe('slot-evidence: длительность слота', () => {
   });
 });
 
-const YC_REC = {
-  id: 2085514739, attendance: 0, staff_id: PERI, datetime: '2026-11-17T12:00:00+03:00', seance_length: 4500,
-  comment: '', client: { id: 777, name: 'Гаяна', phone: '79166123348' },
+const LOCAL_REC = {
+  id: -21, attendance: 0, staff_id: PERI, datetime: '2026-11-17T12:00:00+03:00', seance_length: 4500,
+  comment: '', client: { localId: 8 },
   services: [{ id: PROFHILO }, { id: 15394152 }, { id: 26099275 }],
 };
 
 describe('booking-modify: гейт short_slot и сохранение длительности', () => {
   test('боевой случай: слот 12:00 под одну услугу → shortSlot, PUT не идёт', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
     const ev = createSlotEvidence();
     ev.add('get_available_slots', ARGS, { slots: [{ datetime: '2026-11-19T12:00:00+03:00', seance_length: 1800 }] });
-    const res = await rescheduleBookingRecord(1, { recordId: YC_REC.id, expectedYcClientId: 777,
+    const res = await rescheduleBookingRecord(1, { recordId: LOCAL_REC.id, clientPhone: '70000000000',
       datetime: '2026-11-19T12:00:00+03:00', slotEvidence: ev });
     expect(res.ok).toBe(false);
     expect(res.shortSlot).toBe(true);
-    expect(res.error).toMatch(/record_id=2085514739/);
-    expect(ycr.ycUpdateRecord).not.toHaveBeenCalled();
+    expect(res.error).toMatch(/record_id=-21/);
+    expect(session.enqueueAgent).not.toHaveBeenCalled();
   });
 
   test('слот под всю запись → PUT, длительность записи сохраняется (не 1800 из аргумента)', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
-    ycr.ycUpdateRecord.mockResolvedValue({ id: YC_REC.id });
-    const ev = createSlotEvidence();
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
+        const ev = createSlotEvidence();
     ev.add('get_available_slots', ARGS, { slots: [{ datetime: '2026-11-19T15:30:00+03:00', seance_length: 4500 }] });
-    const res = await rescheduleBookingRecord(1, { recordId: YC_REC.id, expectedYcClientId: 777,
+    const res = await rescheduleBookingRecord(1, { recordId: LOCAL_REC.id, clientPhone: '70000000000',
       datetime: '2026-11-19T15:30:00+03:00', seanceLength: 1800, slotEvidence: ev });
     expect(res.ok).toBe(true);
-    expect(ycr.ycUpdateRecord.mock.calls[0][2].seance_length).toBe(4500);
+    expect(session.enqueueAgent.mock.calls[0][1][0]).toMatchObject({ move: { date: '2026-11-19', time: '15:30' }, recordId: -21 });
+    expect(session.enqueueAgent.mock.calls[0][1][0]).not.toHaveProperty('edit');
   });
 });
 
 describe('reschedule_booking: инструмент', () => {
   const consent = {
-    clientPhone: '79166123348', nowMs: NOW, liveBookings: [RECORD],
+    clientPhone: '70000000000', nowMs: NOW, liveBookings: [RECORD],
     previousAssistantText: 'В четверг, 19 ноября, 12:00 — переносим?', patientLastText: 'да',
     recentDialogText: 'В четверг, 19 ноября, 12:00 — переносим?\nда',
   };
 
   test('short_slot — hint, не провал переноса', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
     const ev = createSlotEvidence();
     ev.add('get_available_slots', ARGS, { slots: [{ datetime: '2026-11-19T12:00:00+03:00', seance_length: 1800 }] });
-    const res = await reschedule.run(1, { record_id: YC_REC.id, datetime: '2026-11-19T12:00:00+03:00', patient_confirmed: true },
+    const res = await reschedule.run(1, { record_id: LOCAL_REC.id, datetime: '2026-11-19T12:00:00+03:00', patient_confirmed: true },
       { ...consent, slotEvidence: ev });
     expect(res.short_slot).toBe(true);
     expect(reschedule.isHintResult(res)).toBe(true);
   });
 
   test('YClients «время недоступно» → свежие старты ПОД ВСЮ запись, а не голая ошибка', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
-    ycr.ycUpdateRecord.mockRejectedValue(new Error('Выбранное время недоступно. Выберите другое время.'));
-    const res = await reschedule.run(1, { record_id: YC_REC.id, datetime: '2026-11-19T12:00:00+03:00', patient_confirmed: true },
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
+    session.enqueueAgent.mockRejectedValue(new JournalError(409, 'Время уже занято. Выберите другое.', 'slot_taken'));
+    const res = await reschedule.run(1, { record_id: LOCAL_REC.id, datetime: '2026-11-19T12:00:00+03:00', patient_confirmed: true },
       consent);   // без slotEvidence — гейты fail-open, доходим до YClients
     expect(res.slot_unavailable).toBe(true);
     expect(res.available_slots.map(s => s.time)).toEqual(['15:15', '15:30', '15:45']);
@@ -226,13 +233,13 @@ describe('reschedule_booking: инструмент', () => {
   });
 
   test('прочие ошибки YClients — как раньше, без перезапроса слотов', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
-    ycr.ycUpdateRecord.mockRejectedValue(new Error('Request failed with status code 500'));
-    const res = await reschedule.run(1, { record_id: YC_REC.id, datetime: '2026-11-19T12:00:00+03:00', patient_confirmed: true },
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
+    session.enqueueAgent.mockRejectedValue(new Error('fixture error'));
+    const res = await reschedule.run(1, { record_id: LOCAL_REC.id, datetime: '2026-11-19T12:00:00+03:00', patient_confirmed: true },
       consent);
-    expect(res.error).toMatch(/500/);
+    expect(res.review_required).toBe(true);
     expect(res.slot_unavailable).toBeUndefined();
-    expect(ycGetStaffSeances).not.toHaveBeenCalled();
+    expect(gridFixtures).not.toHaveBeenCalled();
   });
 });
 
@@ -252,7 +259,7 @@ describe('сетка 15 минут у краёв занятости', () => {
   });
 
   test('плотная запись предлагает время вплотную к занятости (15:15 или 15:45), а не 15:30', async () => {
-    const res = await slotsTool.run(1, { ...ARGS, record_id: 2085514739 }, CTX);
+    const res = await slotsTool.run(1, { ...ARGS, record_id: -21 }, CTX);
     const offer = res.offer_slots.map(s => s.time);
     expect(offer.length).toBeGreaterThan(0);
     expect(offer).not.toContain('15:30');
@@ -264,12 +271,12 @@ describe('перенос к другому мастеру: он обязан д�
   const BOTASHEV = 5708379;
 
   test('get_available_slots: мастер делает только Profhilo → staff_mismatch, слоты не отдаются', async () => {
-    const res = await slotsTool.run(1, { ...ARGS, staff_yc_id: BOTASHEV, record_id: 2085514739 }, CTX);
+    const res = await slotsTool.run(1, { ...ARGS, staff_yc_id: BOTASHEV, record_id: -21 }, CTX);
     expect(res.staff_mismatch).toBe(true);
     expect(res.record_staff_mismatch).toBe(true);
     expect(res.slots).toEqual([]);
     expect(res.error).toMatch(/Гаджиева Пери/);
-    expect(ycGetStaffSeances).not.toHaveBeenCalled();
+    expect(gridFixtures).not.toHaveBeenCalled();
   });
 
   test('новый визит той же услуги к нему же (new_visit) — разрешён как раньше', async () => {
@@ -278,24 +285,26 @@ describe('перенос к другому мастеру: он обязан д�
   });
 
   test('без мастера: в выбор попадают только те, кто делает все услуги записи', async () => {
-    const res = await slotsTool.run(1, { service_yc_id: PROFHILO, date: '2026-11-19', record_id: 2085514739 }, CTX);
+    const res = await slotsTool.run(1, { service_yc_id: PROFHILO, date: '2026-11-19', record_id: -21 }, CTX);
     expect((res.staff_options || []).map(o => o.staff_yc_id)).toEqual([PERI]);
   });
 
   test('booking-modify: перенос к мастеру, делающему не все услуги → staffMismatch, PUT не идёт', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
-    const res = await rescheduleBookingRecord(1, { recordId: YC_REC.id, expectedYcClientId: 777,
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
+    session.enqueueAgent.mockRejectedValue(new JournalError(409, 'Услуга недоступна у сотрудника.', 'service_assignment'));
+    const res = await rescheduleBookingRecord(1, { recordId: LOCAL_REC.id, clientPhone: '70000000000',
       datetime: '2026-11-19T15:30:00+03:00', staffYcId: BOTASHEV });
     expect(res.ok).toBe(false);
     expect(res.staffMismatch).toBe(true);
-    expect(ycr.ycUpdateRecord).not.toHaveBeenCalled();
+    expect(session.enqueueAgent).toHaveBeenCalledTimes(1);
   });
 
   test('reschedule_booking: staff_mismatch — hint, не провал', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
-    const res = await reschedule.run(1, { record_id: YC_REC.id, datetime: '2026-11-19T15:30:00+03:00',
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
+    session.enqueueAgent.mockRejectedValue(new JournalError(409, 'Услуга недоступна у сотрудника.', 'service_assignment'));
+    const res = await reschedule.run(1, { record_id: LOCAL_REC.id, datetime: '2026-11-19T15:30:00+03:00',
       staff_yc_id: BOTASHEV, patient_confirmed: true }, {
-      clientPhone: '79166123348', nowMs: NOW, liveBookings: [RECORD],
+      clientPhone: '70000000000', nowMs: NOW, liveBookings: [RECORD],
       previousAssistantText: '19 ноября в 15:30 — переносим?', patientLastText: 'да',
       recentDialogText: '19 ноября в 15:30 — переносим?\nда',
     });
@@ -304,9 +313,8 @@ describe('перенос к другому мастеру: он обязан д�
   });
 
   test('тот же мастер записи — проверки исполнителей нет, PUT идёт', async () => {
-    ycr.ycGetRecord.mockResolvedValue(YC_REC);
-    ycr.ycUpdateRecord.mockResolvedValue({ id: YC_REC.id });
-    const res = await rescheduleBookingRecord(1, { recordId: YC_REC.id, expectedYcClientId: 777,
+    payments.loadContext.mockResolvedValue({ record: LOCAL_REC });
+        const res = await rescheduleBookingRecord(1, { recordId: LOCAL_REC.id, clientPhone: '70000000000',
       datetime: '2026-11-19T15:30:00+03:00', staffYcId: PERI });
     expect(res.ok).toBe(true);
   });

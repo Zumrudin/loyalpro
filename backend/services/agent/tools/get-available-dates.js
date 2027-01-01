@@ -4,24 +4,11 @@ const { db } = require('../../../db');
 const shifts = require('../journal-schedule');
 const staffSchedule = require('../staff-schedule');
 
-// Минимум дней от `from`, которые тул проверяет В ЗАПРОСЕ К YCLIENTS ВСЕГДА —
-// даже когда модель сама сузила date_from/date_to до одного дня. Иначе узкий
-// запрос («работает ли во вторник?») на выходной отвечает пустотой, а следующий
-// день Мила выясняет вслепую перебором по одному — вместо того чтобы получить
-// ближайший рабочий день сразу этим же вызовом.
-const FLOOR_DAYS = 14;
+const { addDays, moscowIsoDate } = require('../staff-schedule-preflight');
 
-// YYYY-MM-DD по Москве со сдвигом на N дней. Москва — фиксированный UTC+3, DST нет.
-function moscowDatePlus(days) {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(new Date());
-  const [y, m, d] = today.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d) + days * 86400000).toISOString().slice(0, 10);
-}
-// Тот же сдвиг, но от ПРОИЗВОЛЬНОЙ даты (не от «сегодня») — считает пол окна от запрошенного date_from.
-function addDaysStr(dateStr, days) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d) + days * 86400000).toISOString().slice(0, 10);
-}
+// Look ahead even when asked about a single day so the nearest shift can be named.
+const FLOOR_DAYS = 14;
+const MAX_DAYS = 366;
 
 const schema = {
   name: 'get_available_dates',
@@ -33,7 +20,7 @@ const schema = {
   input_schema: {
     type: 'object',
     properties: {
-      staff_yc_id: { type: 'integer', description: 'YClients-id мастера (из list_staff).' },
+      staff_yc_id: { type: 'integer', description: 'ID специалиста (из list_staff).' },
       date_from:   { type: 'string',  description: 'Начало периода YYYY-MM-DD. По умолчанию сегодня.' },
       date_to:     { type: 'string',  description: 'Конец периода YYYY-MM-DD. По умолчанию +14 дней.' },
     },
@@ -45,17 +32,17 @@ const schema = {
 async function run(salonId, input) {
   const staffId = Number(input && input.staff_yc_id);
   if (!Number.isSafeInteger(staffId) || staffId <= 0) return { error: 'Нужен staff_yc_id (из list_staff).' };
-  const from = (input && input.date_from) || moscowDatePlus(0);
+  const from = (input && input.date_from) || moscowIsoDate();
   if (!shifts.validDate(from)) return { error: 'Нужна корректная дата YYYY-MM-DD.' };
-  const floorTo = addDaysStr(from, FLOOR_DAYS);
+  const floorTo = addDays(from, FLOOR_DAYS);
   const to = (input && input.date_to) || floorTo;
   if (!shifts.validDate(to) || to < from) return { error: 'Нужен корректный период YYYY-MM-DD.' };
-  const queryTo = to > floorTo ? to : floorTo;  // сам запрос к YClients — не уже пола, даже если модель попросила один день
-  const salon = await shifts.loadSalon(db.one, salonId, from, queryTo);
-  if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
+  if (to > addDays(from, MAX_DAYS)) return { error: 'Укажи период не более года.' };
+  const queryTo = to > floorTo ? to : floorTo;
   try {
-    const rows = await shifts.getStaffSchedule(salon, staffId, from, queryTo);
-    const allRows = Array.isArray(rows) ? rows : [];
+    const salon = await shifts.loadSalon(db.one, salonId);
+    if (!salon) return shifts.readError();
+    const allRows = await shifts.getStaffSchedule(salon, staffId, from, queryTo);
     const schedule = allRows
       .filter(r => r && r.is_working && Array.isArray(r.slots) && r.slots.length && r.date >= from && r.date <= to)
       .map(r => ({
@@ -82,7 +69,7 @@ async function run(salonId, input) {
     }
     return result;
   } catch (_) {
-    return { error: 'Не удалось получить график мастера.' };
+    return shifts.readError();
   }
 }
 

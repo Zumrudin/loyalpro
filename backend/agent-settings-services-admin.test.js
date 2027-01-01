@@ -13,12 +13,13 @@ const serviceCatalog = require('./services/service-catalog');
 const yclients = require('./services/yclients');
 const { getServicesForAdmin } = require('./services/agent-settings');
 
-test('getServicesForAdmin builds canonical local tree and keeps external IDs only for visibility rules', async () => {
+test('getServicesForAdmin builds the local tree and applies visibility rules to both kinds of journal ID', async () => {
   db.oneOrNone.mockResolvedValue({ service_mode: 'all' });
   db.any.mockResolvedValue([
     { yc_service_id: 7001, yc_staff_id: null, rule_type: 'deny' },
     { yc_service_id: 7002, yc_staff_id: null, rule_type: 'allow' },
     { yc_service_id: 7003, yc_staff_id: 501, rule_type: 'deny' },
+    { yc_service_id: -35, yc_staff_id: 501, rule_type: 'deny' },
   ]);
   serviceCatalog.list.mockResolvedValue({
     categories: [
@@ -39,6 +40,8 @@ test('getServicesForAdmin builds canonical local tree and keeps external IDs onl
         active: true, price_min: 3000, price_max: 4000, assignments: [{ staffMemberId: 21 }] },
       { id: 34, yclients_id: 7004, linked: false, title: 'Не связана', category_id: 11,
         active: true, assignments: [{ staffMemberId: 21 }] },
+      { id: 35, yclients_id: null, linked: false, title: 'Локальная услуга', category_id: 11,
+        active: true, assignments: [{ staffMemberId: 21 }] },
     ],
   });
 
@@ -52,11 +55,12 @@ test('getServicesForAdmin builds canonical local tree and keeps external IDs onl
   const rootService = out.categories[0].services[0];
   expect(rootService).toEqual(expect.objectContaining({ yc_id: 7002, category_id: 10, active: false, visible: false }));
   const nested = out.categories[0].subcategories[0].services;
-  expect(nested.map(s => s.yc_id)).toEqual([7001, 7003]);
+  expect(nested.map(s => s.yc_id)).toEqual([7001, 7003, -35]);
   expect(nested[0]).toEqual(expect.objectContaining({ yc_id: 7001, category_id: 11, visible: false }));
   expect(nested[0].staff).toEqual([{ yc_id: 501, name: 'Анна', hidden: false }]);
   expect(nested[1]).toEqual(expect.objectContaining({ yc_id: 7003, category_id: 11, visible: true }));
   expect(nested[1].staff).toEqual([{ yc_id: 501, name: 'Анна', hidden: true }]);
+  expect(nested[2]).toMatchObject({ yc_id: -35, visible: true, staff: [{ yc_id: 501, hidden: true }] });
 
   expect(serviceCatalog.list).toHaveBeenCalledWith(4);
   expect(db.oneOrNone).toHaveBeenCalledWith(expect.stringContaining('agent_settings'), [4]);

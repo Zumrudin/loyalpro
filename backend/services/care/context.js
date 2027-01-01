@@ -1,32 +1,26 @@
 'use strict';
-// Живые записи клиента от даты якоря: retention-проверке нужны состоявшиеся
-// визиты ПОСЛЕ якоря, care-промпту — будущие записи. Один запрос YClients
-// обслуживает обоих.
-
 const { db } = require('../../db');
 const identity = require('../agent/identity');
-const { ycGetClientRecords } = require('../yclients-records');
+const sources = require('../journal/sources');
+const { moscowParts } = require('../journal/model');
 const { evaluateRule } = require('../notifications');
-const { parseVisitAt } = require('./schedule');
 
-function moscowDate(ms) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(new Date(ms));
+function moscowDate(date) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(date);
 }
 
-/**
- * Чистая: делит записи на состоявшиеся-после-якоря и будущие.
- * Дата парсится через parseVisitAt (якорь +03:00, без опоры на TZ процесса) —
- * Date.parse() на «голой» строке YClients ('2026-08-20 14:00:00', без зоны)
- * взял бы TZ процесса; в не-московской TZ якорный визит перестал бы совпадать
- * с anchorMs и ложно засчитался бы как повторный (hasMatchingRepeatVisit=true
- * на самом якоре → программа молча завершается как «цель достигнута»).
- */
+function visitAt(record) {
+  const at = moscowParts(record?.datetime || record?.date);
+  return at && new Date(Math.floor(at.ms / 60000) * 60000);
+}
+
+/** Sort the effective visits into completed after the anchor and future. */
 function splitRecords(recs, anchorMs, nowMs) {
   const completedAfter = [];
   const future = [];
   for (const r of (recs || [])) {
-    if (r.deleted) continue;
-    const d = parseVisitAt(r.datetime || r.date);
+    if (!r || r.deleted) continue;
+    const d = visitAt(r);
     if (!d) continue;
     const t = d.getTime();
     const att = Number(r.attendance);
@@ -35,7 +29,7 @@ function splitRecords(recs, anchorMs, nowMs) {
     // не проставлен салоном) в прошлом сознательно не попадают никуда: не
     // completedAfter (нет подтверждения, что визит состоялся) и не future
     // (дата уже прошла) — засчитать их как состоявшиеся значило бы ложно
-    // завершать программу по визитам, о которых YClients ничего не сказал.
+    // завершать программу по визитам без отметки о результате.
     if (att !== -1 && t >= nowMs) future.push(r);
   }
   return { completedAfter, future };
@@ -55,22 +49,45 @@ function hasMatchingRepeatVisit(completedAfter, conditions, catMap) {
   });
 }
 
-/**
- * Живая загрузка. THROWS при сбое YClients (ycGetClientRecords не оборачивается
- * в try/catch здесь) — вызывающий обязан ловить и решать сам (см. Task 9: fail-open,
- * warn + слать касание без retention-проверки). Пустые списки возвращаются только
- * когда клиент не резолвится в YClients (нет client_id) или салон не подключён
- * (нет yclients_company_id) — это не сбой, а отсутствие данных.
- */
+// Callers retain their existing handling of journal read failures.
 async function loadClientRecords(salonId, phone, anchorMs, nowMs) {
-  const ycClientId = await identity.resolveYclientsClientId(salonId, phone);
-  if (!ycClientId) return { completedAfter: [], future: [] };
-  const salon = await db.one(
-    `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token
-       FROM salons WHERE id = $1`, [salonId]);
-  if (!salon.yclients_company_id) return { completedAfter: [], future: [] };
-  const recs = await ycGetClientRecords(salon, ycClientId, { startDate: moscowDate(anchorMs) });
-  return splitRecords(recs, anchorMs, nowMs);
+  const client = await identity.resolveLocalClient(salonId, phone);
+  const records = client ? await identity.clientRecords(salonId, client) : [];
+  return splitRecords(records, anchorMs, nowMs);
 }
 
-module.exports = { splitRecords, hasMatchingRepeatVisit, loadClientRecords };
+async function listJournalRecords(salonId, from, to) {
+  const records = await sources.local({ id: salonId }).records(from, to);
+  const scoped = records.filter(record => {
+    const at = moscowParts(record?.datetime || record?.date);
+    return !record?.deleted && at && from <= at.date && at.date <= to;
+  });
+  const staffIds = [...new Set(scoped.map(r => Number(r.staff_id ?? r.staff?.id)).filter(id => id > 0))];
+  if (!staffIds.length) return scoped;
+  const staff = await db.any(`SELECT yclients_staff_id, name FROM staff_members
+    WHERE salon_id=$1 AND yclients_staff_id=ANY($2::bigint[])`, [salonId, staffIds]);
+  const names = new Map(staff.map(row => [Number(row.yclients_staff_id), row.name]));
+  return scoped.map(record => {
+    const id = Number(record.staff_id ?? record.staff?.id);
+    if (!names.has(id)) return record;
+    return { ...record, staff: { id, name: names.get(id) } };
+  });
+}
+
+// Keep stable identifiers for existing category rules and use local IDs for new categories.
+async function loadCategoryMap(salonId, storage = db) {
+  const [reference, catalog] = await Promise.all([
+    storage.oneOrNone("SELECT payload FROM journal_reference_cache WHERE salon_id=$1 AND kind='services'", [salonId]),
+    storage.any(`SELECT COALESCE(c.yclients_id,-c.id) AS service,
+      COALESCE(k.yclients_id,-k.id) AS category
+      FROM service_catalog c JOIN service_categories k ON k.salon_id=c.salon_id AND k.id=c.category_id
+      WHERE c.salon_id=$1`, [salonId]),
+  ]);
+  const legacy = Array.isArray(reference?.payload) ? reference.payload : [];
+  const map = new Map(legacy.filter(row => row?.id != null && row.category_id != null)
+    .map(row => [String(row.id), String(row.category_id)]));
+  for (const row of catalog) map.set(String(row.service), String(row.category));
+  return map;
+}
+
+module.exports = { splitRecords, hasMatchingRepeatVisit, loadClientRecords, listJournalRecords, loadCategoryMap, moscowDate, visitAt };

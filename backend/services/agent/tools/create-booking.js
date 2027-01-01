@@ -14,15 +14,14 @@ const slotEvidence = require('../slot-evidence');
 const writeGuard = require('../booking-write-guard');
 const listBookings = require('./list-client-bookings');
 const proposals = require('../additional-proposals');
+const { fail } = require('../../journal/model');
 
-// Отказ YClients именно по времени старта («Выбранное время недоступно…»,
-// «мастер занят…»), а не по услуге/токену/клиенту. Только на нём есть смысл
-// перезапрашивать слоты.
+// Only re-read slots when the journal rejects the proposed time.
 const TIME_UNAVAILABLE_RE = /недоступн|занят|пересек|overlap|busy/i;
 
 const schema = {
   name: 'create_booking',
-  description: 'СОЗДАТЬ запись клиента в YClients. Вызывать ТОЛЬКО после того, как ' +
+  description: 'СОЗДАТЬ запись клиента в журнале. Вызывать ТОЛЬКО после того, как ' +
     'клиент явно подтвердил детали (услуга, мастер, дата/время) текстом. ' +
     'Выбор ранее предложенного варианта уже является согласием; не требуй повторного подтверждения неизменившихся условий. ' +
     'Телефон основного пациента чаще всего уже известен системе (см. блок «Идентификация ' +
@@ -33,8 +32,8 @@ const schema = {
     properties: {
       proposal_id: { type: 'string', description: 'Для дополнительного визита: ID доставленного серверного предложения prepare_additional_booking из контекста. Все параметры должны совпадать. При изменении условий сначала подготовь новое предложение.' },
       patient_confirmed: { type: 'boolean', description: 'true только после согласия пациента по смыслу на эту запись (включая отдельный дополнительный визит или запись гостя). При вопросе, отказе или изменении условий не ставь true.' },
-      staff_yc_id:   { type: 'integer', description: 'YClients-id мастера.' },
-      service_yc_id: { type: 'integer', description: 'YClients-id услуги.' },
+      staff_yc_id:   { type: 'integer', description: 'Идентификатор мастера в журнале.' },
+      service_yc_id: { type: 'integer', description: 'Идентификатор услуги в журнале.' },
       datetime:      { type: 'string',  description: 'ISO datetime слота — передавай ТОЧНУЮ строку из ' +
         'get_available_slots.datetime вместе с часовым поясом (…+03:00), не собирай её вручную.' },
       seance_length: { type: 'integer', description: 'Длительность в секундах (из слота).' },
@@ -56,39 +55,7 @@ const schema = {
   },
 };
 
-// Имя, которое уйдёт в карточку YClients.
-//
-// ГЛАВНОЕ, ЧТО НАДО ЗНАТЬ: POST /records ищет карточку ПО ТЕЛЕФОНУ и
-// ПЕРЕЗАПИСЫВАЕТ у неё поле name присланным значением. То есть каждая запись —
-// это ещё и переименование клиента, хотим мы того или нет.
-//
-// Поэтому имя от МОДЕЛИ (input.client_name) главным быть не может: в переписке
-// Мила знает только личное имя (см. utils/person-name — обращаться по ФИО
-// запрещено с инцидента 2026-08-04), и промпт прямо велит ей класть это имя в
-// client_name. Инцидент 2026-08-12: карточка «Пунина Юлия Владимировна»
-// (yc 231299724) после записи 06.08 стала «Юлия» с пустыми surname/patronymic —
-// фамилия и отчество потеряны безвозвратно; тем же порядком пострадали
-// «Сотникова Софья Сергеевна» и «Старкова Нелли Равильевна». Масштаб: на проде
-// PERI всё ФИО лежит ОДНОЙ строкой в поле name у 3027 карточек из 4313, то есть
-// затиралось бы у 70% пациентов при первой же записи через агента.
-//
-// Отсюда правило: у ОСНОВНОГО пациента побеждает ФИО из его карточки
-// (ctx.clientName), личное имя от модели — только когда карточки нет вовсе
-// (новый пациент сам назвал имя в диалоге).
-//
-// ТРЕТЬЕ ЛИЦО (гость, ребёнок — другой номер) разведено отдельно, и прежний
-// фолбэк на ctx.clientName там был вторым дефектом того же места: имя
-// СОБЕСЕДНИКА чужому номеру не принадлежит, и запись гостя без имени уходила в
-// его карточку под ФИО того, кто писал. Своего имени модель не дала — тянем ФИО
-// из карточки самого гостя, чтобы пустое имя её не обнулило; карточки нет —
-// оставляем пусто (затирать нечего, номер нам неизвестен). Резолв best-effort:
-// его сбой не имеет права отменить запись.
-//
-// ОСТАТОЧНЫЙ РИСК: карточка есть в YClients, но не синхронизирована в clients —
-// тогда имени у нас нет и в YClients уйдёт пустое. Промпт требует спросить имя у
-// незнакомого пациента, так что путь редкий; закрывать его отказом от поля name
-// нельзя — POST /records считает client обязательным, и цена ошибки была бы
-// провалом всех записей без имени.
+// Keep the full card name for the patient and keep a guest's identity separate.
 async function resolveCardName(salonId, { input, ctx, thirdParty, clientPhone }) {
   const named = String((input && input.client_name) || '').trim();
   if (!thirdParty) return String(ctx.clientName || '').trim() || named || undefined;
@@ -104,7 +71,7 @@ async function resolveCardName(salonId, { input, ctx, thirdParty, clientPhone })
 // вебхука: модель не переспрашивает уже известный номер, а инструмент подставляет
 // его детерминированно (Flash Lite ненадёжен — на него нельзя перекладывать
 // «не забудь номер»). Номер из input (второй гость, собранный в диалоге) приоритетен.
-async function run(salonId, input, ctx = {}) {
+async function prepare(salonId, input, ctx = {}) {
   const clientPhone = String((input && input.client_phone) || ctx.clientPhone || '').trim();
   if (!clientPhone) {
     // Канал без номера (Telegram/MAX со скрытым номером), и модель не передала
@@ -122,10 +89,17 @@ async function run(salonId, input, ctx = {}) {
       error: 'Имя пациента неизвестно. Система сама уточнит, как обращаться. Затем повтори тот же инструмент с client_name, сохранив выбранные условия и согласие.' };
   }
   let guardCtx = ctx;
+  let recheck;
   if (Object.prototype.hasOwnProperty.call(input, 'proposal_id')) {
     const rejection = proposals.rejection(salonId, input, ctx);
     if (rejection) return rejection;
     guardCtx = writeGuard.withAdditionalProposal(ctx, input);
+    recheck = async () => {
+      const current = await listBookings.run(salonId, {}, { clientPhone: ctx.clientPhone, nowMs });
+      if (current.error) fail('Не удалось проверить прежние визиты в журнале.', 503, 'read_failed');
+      const changed = proposals.rejection(salonId, input, { ...ctx, liveBookings: current.bookings });
+      if (changed) fail(changed.error, 409, 'edit_conflict');
+    };
   }
   // Never compare a guest's request against the owner's visits. Their history
   // is loaded through the same tenant-scoped service, not supplied by the model.
@@ -135,7 +109,7 @@ async function run(salonId, input, ctx = {}) {
     let rows = null;
     try {
       const res = await listBookings.run(salonId, {}, { clientPhone, nowMs });
-      if (res && !res.error && res.reason !== 'no_yclients' && Array.isArray(res.bookings)) rows = res.bookings;
+      if (res && !res.error && Array.isArray(res.bookings)) rows = res.bookings;
     } catch (_) { /* Unknown is not an empty list. */ }
     guardCtx = { ...ctx, liveBookings: rows };
   }
@@ -161,13 +135,7 @@ async function run(salonId, input, ctx = {}) {
         'Предложи другую услугу или мастера, либо передай оператору.',
     };
   }
-  // Детерминированная защита от ВЫДУМАННЫХ id: услуга и мастер должны реально
-  // существовать в каталоге салона, и мастер должен выполнять эту услугу.
-  // Flash Lite иногда подставляет несуществующие id → YClients отвечает 404 уже
-  // ПОСЛЕ «подтверждения». Ловим до вызова YClients и возвращаем модели
-  // корректирующую ошибку, чтобы она взяла точные id из list_services.
-  // Fail-open: если каталог недоступен/пуст — не блокируем (иначе при сбое
-  // YClients ни одна легитимная запись не пройдёт).
+  // Validate catalog IDs before saving. Journal validation repeats assignment and availability under the lock.
   let catalog = null;
   try { catalog = await listServices.run(salonId); } catch (_) { catalog = null; }
   if (catalog && Array.isArray(catalog.services) && catalog.services.length) {
@@ -209,37 +177,49 @@ async function run(salonId, input, ctx = {}) {
   // Минимальный срок до визита (день в день +2ч, вечером на завтра — с 12:00).
   // Инструменты слотов такие старты уже не выдают, но пациент может назвать
   // раннее время сам, а модель — послушно передать его сюда. Детерминированный
-  // отказ до похода в YClients; сообщение — корректирующее, модель предложит
+  // отказ до сохранения в журнале; сообщение — корректирующее, модель предложит
   // допустимое время. Тот же guard срабатывает и внутри book_chain.
   // Время обязано быть в выдаче слот-инструмента этого хода или свежего журнала
   // (инцидент 2026-09-19: write на выдуманное время; см. slot-evidence.js).
-  // Hint-ответ без похода в YClients; fail-open без ctx.slotEvidence.
-  if (ctx.slotEvidence && !ctx.slotEvidence.has(input.datetime, { staffYcId: input.staff_yc_id })) {
+  // Hint-ответ без сохранения в журнале; fail-open без ctx.slotEvidence.
+  if (ctx.slotEvidence && !ctx.slotEvidence.has(input.datetime, { staffYcId: input.staff_yc_id, serviceYcIds: [input.service_yc_id] })) {
     return { unverified_slot: true, invalid_args: true,
       error: slotEvidence.unverifiedSlotHint(input.datetime) };
   }
   const v = leadTime.violation(leadTime.moscowNow(nowMs), input.datetime);
   if (v) return { too_soon: true, error: leadTime.violationHint(v) };
-  const res = await booking.createBookingRecord(salonId, {
+  return { draft: {
     dialogKey: ctx.dialogKey || clientPhone,
+    commandKey: ctx.patientWatermark,
     staffYcId: input.staff_yc_id,
     serviceYcId: input.service_yc_id,
     datetime: input.datetime,
     seanceLength: input.seance_length,
+    ...(recheck ? { validatedLength: input.seance_length } : {}),
     clientPhone,
     clientName,
     comment: input.comment,
-  });
-  if (res?.review_required) return res;
-  // Лимит тратят только УСПЕШНЫЕ записи (и не дубли): неудачная попытка не должна
-  // блокировать честную переигровку с тем же гостем.
-  if (thirdParty && res && res.created === true && !res.duplicate) {
-    tpLimit.record(salonId, ctx.dialogKey || clientPhone, clientPhone, nowMs);
+  }, thirdParty, nowMs, recheck };
+}
+
+function noteGuest(salonId, prepared, res) {
+  if (prepared.thirdParty && res?.created === true && !res.duplicate) {
+    tpLimit.record(salonId, prepared.draft.dialogKey, prepared.draft.clientPhone, prepared.nowMs);
   }
+}
+
+async function run(salonId, input, ctx = {}) {
+  const prepared = await prepare(salonId, input, ctx);
+  if (!prepared.draft) return prepared;
+  const res = prepared.recheck
+    ? await booking.createBookingRecord(salonId, prepared.draft, prepared.recheck)
+    : await booking.createBookingRecord(salonId, prepared.draft);
+  if (res?.review_required) return res;
+  noteGuest(salonId, prepared, res);
   return withFreshSlotsOnTimeFailure(salonId, input, ctx, res);
 }
 
-// YClients отказал по времени → детерминированно кладём в ответ СВЕЖИЕ реальные
+// Журнал отклонил время → детерминированно кладём в ответ СВЕЖИЕ реальные
 // старты именно этой услуги у этого мастера на эту дату.
 // Инцидент 2026-07-31 (диалог 79200255591): на отказ модель сочинила причину
 // («окошко на 11:30 только что заняли» — этого никто не сообщал) и предложила
@@ -266,6 +246,7 @@ async function withFreshSlotsOnTimeFailure(salonId, input, ctx, res) {
     const fresh = await getSlots.run(salonId, {
       staff_yc_id: input.staff_yc_id, service_yc_id: input.service_yc_id, date,
     }, ctx);
+    if (fresh?.schedule_unavailable) return { ...res, schedule_unavailable: true, error: fresh.error };
     if (fresh && Array.isArray(fresh.slots)) slots = fresh.slots;
     if (fresh && Array.isArray(fresh.offer_slots)) offerSlots = fresh.offer_slots;
   } catch (_) { /* fail-open: подсказка без списка всё равно полезнее исходной ошибки */ }
@@ -296,4 +277,4 @@ async function withFreshSlotsOnTimeFailure(salonId, input, ctx, res) {
   return out;
 }
 
-module.exports = { schema, run };
+module.exports = { schema, run, prepare, noteGuest };

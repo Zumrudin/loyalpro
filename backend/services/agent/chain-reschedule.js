@@ -4,6 +4,8 @@ const { normalizePhoneKey } = require('../agent-gate');
 const { createSlotEvidence } = require('./slot-evidence');
 const { recordFact } = require('./chain-confirmation');
 const writeGuard = require('./booking-write-guard');
+const moveTools = require('./tools/reschedule-booking');
+const booking = require('./booking-modify');
 
 function isTransferProposal(text) {
   const s = String(text || '');
@@ -43,7 +45,7 @@ function plan(offer, input, ctx) {
     if (offer.anchored) return null; // Adding new services after a fixed visit.
     return ctx.rescheduleRequested || isTransferProposal(ctx.previousAssistantText) ? refuse() : null;
   }
-  // No mixed create+move transaction: stop before the first external effect.
+  // Mixed create and move require separate confirmations.
   if (offer.anchored || items.length !== offer.chain.length) return refuse();
   if (!offer.reschedulePlan && !isTransferProposal(ctx.previousAssistantText)) {
     const oneToOne = candidates.every(rows => rows.length === 1)
@@ -72,31 +74,30 @@ function plan(offer, input, ctx) {
   return { sources, items };
 }
 
-async function execute(salonId, selected, ctx, rescheduleBooking) {
+async function execute(salonId, selected, ctx, deps = {}) {
   const { sources, items } = selected;
-  // Cached chain is the evidence, including when journal memory is disabled.
-  // Keep all ordinary ownership, lead-time and service checks in reschedule_booking.
   const evidence = createSlotEvidence();
   evidence.add('get_sequential_slots', {}, { variants: [{ starts: [{ chain: items }] }] });
   const moveCtx = writeGuard.withChainTransfer({ ...ctx, slotEvidence: evidence, recentDialogText: ctx.previousAssistantText },
     items.map((link, i) => ({ record_id: sources[i].record_id, datetime: link.datetime, staff_yc_id: link.staff_yc_id })));
-  const records = [];
+  const prepare = deps.prepareMove || booking.prepareMove;
+  const save = deps.saveMoves || booking.saveMoves;
+  const fail = error => ({ ...error, booked_all: false, reschedule_blocked: true, rescheduled: false, partial: false, records: [],
+    hint: 'Записи сохранятся на прежних местах. Проверь актуальные окна через get_sequential_slots.' });
+  const moves = [];
   for (let i = 0; i < items.length; i++) {
     const link = items[i];
-    let result;
-    try {
-      result = await rescheduleBooking(salonId, { record_id: sources[i].record_id,
-        datetime: link.datetime, staff_yc_id: link.staff_yc_id, seance_length: link.seance_length },
-        { ...moveCtx, expectedServiceYcIds: [link.service_yc_id] });
-    } catch (_) { result = null; }
-    if (!result || !result.rescheduled) {
-      return { booked_all: false, reschedule_blocked: true, rescheduled: records.length > 0, partial: records.length > 0, records,
-        failed_at: link.service_title, error: 'Не удалось перенести запись. Новые записи не создавались.',
-        hint: 'Сообщи только о переносах из records. Остальные записи не перенесены; передай диалог администратору.' };
-    }
-    records.push(recordFact(link, sources[i].record_id));
+    const request = moveTools.prepare({ record_id: Number(sources[i].record_id), datetime: link.datetime, staff_yc_id: link.staff_yc_id },
+      { ...moveCtx, expectedServiceYcIds: [link.service_yc_id], expectedDatetime: sources[i].datetime });
+    if (!request.draft) return fail(request);
+    const move = await prepare(salonId, request.draft);
+    if (!move.session) return fail(move);
+    moves.push(move);
   }
-  return { booked_all: true, rescheduled: true, records };
+  const saved = await save(salonId, moves);
+  if (!saved.records) return fail(saved);
+  return { booked_all: true, rescheduled: true,
+    records: items.map((item, i) => recordFact(item, saved.records[i].record_id)) };
 }
 
 module.exports = { plan, execute };

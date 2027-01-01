@@ -366,7 +366,7 @@ async function _sdRender() {
             ? `<span style="color:${PACE_COLORS.tight}">🟡 По текущему темпу идёте впритык</span>`
             : `<span style="color:${PACE_COLORS.behind}">🔴 По текущему темпу план не закрывается</span>`;
         return `<div style="font-size:12px;font-weight:600;margin-top:4px">${verdict}</div>
-          <div style="font-size:11px;color:var(--t3);margin-top:2px">Синхронизируйте график в YClients, чтобы видеть расчёт по сменам</div>`;
+          <div style="font-size:11px;color:var(--t3);margin-top:2px">Для расчёта по сменам нужны дни работы в графике</div>`;
       }
       return '';
     };

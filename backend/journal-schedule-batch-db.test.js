@@ -12,6 +12,7 @@ const yc = require('./services/journal/yclients');
 const service = require('./services/journal');
 const sources = require('./services/journal/sources');
 const reference = require('./services/journal/reference-cache');
+const { JOURNAL_LOCAL_DDL } = require('./migrations');
 
 const socket = process.env.FINANCE_TEST_SOCKET;
 (socket ? describe : describe.skip)('local schedule range on isolated PostgreSQL', () => {
@@ -79,10 +80,34 @@ const socket = process.env.FINANCE_TEST_SOCKET;
       overlay: { kind: 'schedule', staffId: id, date: sunday, slots: id === 1 ? slots : [] } }));
     const edited = await service.week(3, sunday);
     expect(edited.staff.id).toBe(1);
-    expect(edited.days[6]).toMatchObject({ working: true, scheduleSync: { outboxId: 1 } });
+    expect(edited.days[6]).toMatchObject({ working: true });
     const day = await service.day(3, sunday);
     expect(day.staff.map(s => s.working)).toEqual([true, false]);
-    expect(day.staff[1].scheduleSync.outboxId).toBe(2);
+    expect(day.staff[1].scheduleSync).toBeUndefined();
     expect(reads).toBe(4);
+  });
+  test('migration freezes visible completed shifts without promoting old or cancelled packages', async () => {
+    await pg.query(`SET search_path TO pg_temp;
+      CREATE TEMP TABLE salons (id INTEGER PRIMARY KEY);
+      CREATE TEMP TABLE users (id INTEGER PRIMARY KEY);
+      INSERT INTO salons VALUES (3), (4);`);
+    const ddl = JOURNAL_LOCAL_DDL.replaceAll('CREATE TABLE IF NOT EXISTS', 'CREATE TEMP TABLE IF NOT EXISTS');
+    await pg.query(ddl);
+    const date = '2031-02-21';
+    const slots = [{ from: '10:00', to: '12:00' }, { from: '13:00', to: '18:00' }];
+    const overlay = JSON.stringify({ kind: 'schedule', staffId: 1, date, slots });
+    await pg.query(`INSERT INTO journal_outbox(salon_id,session_id,request_hash,status,steps,overlay,schedule_key,updated_at)
+      VALUES (3, '12345678-4321-4123-a123-123456789011','test','done','[]',$1,$2,NOW()-interval '1 day'),
+             (4, '12345678-4321-4123-a123-123456789012','test','done','[]',$1,$2,NOW()),
+             (4, '12345678-4321-4123-a123-123456789013','test','cancelled','[]',$1,$2,NOW())`, [overlay, '1:' + date]);
+    await pg.query(ddl);
+    await pg.query("UPDATE journal_outbox SET updated_at=NOW()-interval '1 day' WHERE salon_id=ANY($1::int[])", [[3, 4]]);
+    await pg.query(ddl);
+    const packages = await pg.query("SELECT salon_id, status, released_at, overlay->'localSchedule' AS local FROM journal_outbox ORDER BY id");
+    expect(packages.rows).toEqual([
+      { salon_id: 3, status: 'done', released_at: null, local: null },
+      { salon_id: 4, status: 'done', released_at: null, local: true },
+      { salon_id: 4, status: 'cancelled', released_at: null, local: null },
+    ]);
   });
 });

@@ -4,7 +4,7 @@ const vm = require('vm');
 const path = require('path');
 // All journal files share ONE global scope in the browser (classic <script>s,
 // index.html order). The harness runs them the same way, one script each.
-const JR_FILES = ['journal.js', 'journal-toolbar.js', 'journal-grid.js', 'journal-staff-menu.js', 'journal-card.js', 'journal-prescriptions.js', 'journal-forms.js', 'journal-payment.js', 'journal-dispatch.js', 'journal-stock.js', 'journal-visits.js', 'journal-loyalty.js', 'journal-chat.js'];
+const JR_FILES = ['journal.js', 'journal-toolbar.js', 'journal-grid.js', 'journal-staff-menu.js', 'journal-card.js', 'journal-prescriptions.js', 'journal-forms.js', 'journal-payment.js', 'journal-stock.js', 'journal-visits.js', 'journal-loyalty.js', 'journal-chat.js'];
 const readJr = file => fs.readFileSync(path.join(__dirname, '../frontend/js/pages', file), 'utf8');
 const JR_SOURCES = JR_FILES.map(file => ({ file, code: readJr(file) }));
 const JR_ALL = JR_SOURCES.map(s => s.code).join('\n');
@@ -89,8 +89,7 @@ test('reference tile keeps time, services and client separate and escapes text a
   expect(html).toContain('<b class="jr-visit-time">10:00 — 11:00');
   expect(html).toContain('<span class="jr-visit-body"><span class="jr-visit-services">&lt;svg onload=x&gt; &amp; service</span>');
   expect(html).toContain('<span class="jr-visit-client">&lt;img src=x&gt; &quot;Synthetic&quot;</span>');
-  expect(html).toContain('&quot;&gt;&lt;script&gt;bad()&lt;/script&gt;');
-  expect(html).toContain('jr-sync-failed-note');
+  expect(html).not.toContain('jr-sync-failed-note');
   expect(html).not.toMatch(/<(?:img|svg|script)\b/);
   expect(html).toContain('Технический перерыв 15 мин');
   expect(html).not.toContain('10:00 — 11:15');
@@ -439,7 +438,7 @@ test('unavailable buttons use ordinary disabled cursor, only active requests sho
  const css=fs.readFileSync(path.join(__dirname,'../frontend/css/journal.css'),'utf8');
  expect(css).not.toContain('.jr-dialog button:disabled{opacity:.5;cursor:wait}');
  expect(css).toContain('.jr-dialog.jr-payment-busy .jr-pay-method:disabled{cursor:wait}');
- for (const cls of ['.jr-visit-syncing','.jr-visit-failed','.jr-sync-alert','.jr-pay-queued']) expect(css).toContain(cls);
+ expect(css).toContain('.jr-pay-queued');
 });
 test('index bumps journal stylesheet cache buster',()=>{
  const html=fs.readFileSync(path.join(__dirname,'../frontend/index.html'),'utf8');
@@ -675,7 +674,7 @@ test('create with «Карта» validates once, chooses methods locally and «�
  h.context.jrPayMethod(0);  // rest by card
  expect(h.context.jrApi).toHaveBeenCalledTimes(1);
  const html=h.get('jrModalBody').innerHTML;
- expect(html).toContain('будет передано');expect(html).toContain('Будет оплачено полностью');
+ expect(html).toContain('Будет сохранено');expect(html).toContain('Будет оплачено полностью');
  expect(h.run('journal.payment.data.due')).toBe(0);
  await h.get('jrPayDone').onclick();
  expect(h.context.jrApi).toHaveBeenCalledTimes(2);
@@ -873,36 +872,18 @@ test('fully paid notice is in the success panel and includes actual bank transac
 function syncDay(sync, id=8) {
  return `journal.data = {date:'2030-04-01',staff:[{id:1,name:'Test',working:true,workRanges:[{start:540,end:720}]}],records:[{id:${id},staffId:1,time:'09:30',duration:30,clientName:'Test',attendance:0,services:[],sync:${JSON.stringify(sync)}}]};jrRender()`;
 }
-test('grid marks syncing and failed visits; negative ids stay clickable',()=>{
- const h=harness();
- h.run(syncDay({outboxId:1,status:'queued'},-3));
- expect(h.get('jrGrid').innerHTML).toContain('jr-visit-syncing');expect(h.get('jrGrid').innerHTML).toContain('⏳ ');
- expect(h.get('jrGrid').innerHTML).toContain('data-record="-3"');
- h.run(syncDay({outboxId:1,status:'failed',errorText:'<Нет связи>',errorCode:'network'}));
- const html=h.get('jrGrid').innerHTML;
- expect(html).toContain('jr-visit-failed');expect(html).toContain('Ошибка отправки');expect(html).not.toContain('YClients');
- expect(html).toContain('&lt;Нет связи&gt;');expect(html).not.toContain('<Нет связи>');
+test('grid keeps saved negative ids clickable and omits old dispatch status', () => {
+  const h = harness();
+  h.run(syncDay({ outboxId: 1, status: 'queued' }, -3));
+  expect(h.get('jrGrid').innerHTML).toContain('data-record="-3"');
+  expect(h.get('jrGrid').innerHTML).not.toMatch(/отправк|jr-visit-syncing/);
 });
-test('failed card shows reason and retry; uncertain hides retry and dismiss; dismiss for any other failed package',async()=>{
- const h=harness();
- const base={id:8,staffId:1,staffName:'Test',date:'2030-04-01',time:'09:15',duration:60,clientName:'Test',attendance:0,paid:false,services:[]};
- let html=h.context.jrAppointmentCard({...base,sync:{outboxId:4,status:'failed',errorText:'<Сбой>',errorCode:'network'}});
- expect(html).toContain('Ошибка отправки: &lt;Сбой&gt;');expect(html).toContain('id="jrSyncRetry"');
- expect(html).toContain('id="jrSyncDismiss"');expect(html).toContain('Отменить неотправленные изменения');expect(html).not.toContain('Убрать из журнала');
- html=h.context.jrAppointmentCard({...base,sync:{outboxId:4,status:'failed',errorText:'Ответ потерян',errorCode:'uncertain'}});
- expect(html).not.toContain('id="jrSyncRetry"');expect(html).toContain('Нужна сверка');expect(html).not.toContain('id="jrSyncDismiss"');
- html=h.context.jrAppointmentCard({...base,id:-3,sync:{outboxId:4,status:'failed',errorText:'x',errorCode:'uncertain'}});
- expect(html).not.toContain('id="jrSyncDismiss"');
- html=h.context.jrAppointmentCard({...base,id:-3,sync:{outboxId:4,status:'failed',errorText:'x',errorCode:'busy'}});
- expect(html).toContain('id="jrSyncDismiss"');expect(html).toContain('Убрать из журнала');expect(html).not.toContain('id="jrMove"');expect(html).not.toContain('id="jrCancel"');
- h.context.jrApi=jest.fn().mockResolvedValueOnce({...base,sync:{outboxId:4,status:'failed',errorText:'x',errorCode:'network'}}).mockResolvedValueOnce({ok:true});
- h.context.loadJournal=jest.fn();
- await h.context.jrOpen(8);await h.get('jrSyncRetry').onclick();
- expect(h.context.jrApi.mock.calls[1]).toEqual(['sessions/4/retry',{}]);
- expect(h.get('jrModal').open).toBe(false);expect(h.context.loadJournal).toHaveBeenCalledWith({silent:true});
- h.context.jrApi=jest.fn().mockResolvedValueOnce({...base,sync:{outboxId:5,status:'failed',errorText:'x',errorCode:'rejected'}}).mockResolvedValueOnce({ok:true});
- await h.context.jrOpen(8);await h.get('jrSyncDismiss').onclick();
- expect(h.context.jrApi.mock.calls[1]).toEqual(['sessions/5/dismiss',{}]);
+test('ambiguous legacy record shows a local review message and no retries or financial changes', () => {
+  const h = harness();
+  const base = { id: -3, staffId: 1, date: '2030-04-01', time: '09:15', duration: 60, attendance: 0, services: [] };
+  const html = h.context.jrAppointmentCard({ ...base, sync: { reviewRequired: true, errorText: 'Старая ошибка' } });
+  expect(html).toContain('требуют проверки администратором');
+  expect(html).not.toMatch(/jrSyncRetry|jrSyncDismiss|jrMobilePay|jrSaveChanges|jrDelete|Старая ошибка/);
 });
 test('session key already used (lost response, then edited form): key kept, form closed, journal reloaded',async()=>{
  const h=harness();h.context.loadJournal=jest.fn();
@@ -916,14 +897,7 @@ test('session key already used (lost response, then edited form): key kept, form
  expect(h.context.loadJournal).toHaveBeenCalledWith({silent:true});
  expect(h.run('journal.session')).toBe(null);
 });
-test('negative record still being sent has no move/confirm/cancel and says so',()=>{
- const h=harness();
- const html=h.context.jrAppointmentCard({id:-3,staffName:'Test',date:'2030-04-01',time:'09:15',duration:60,clientName:'Test',attendance:0,paid:false,services:[],sync:{outboxId:4,status:'running'}});
- expect(html).toContain('Идёт отправка изменений');
- for(const id of ['jrMove','jrConfirm','jrCancel'])expect(html).not.toContain(`id="${id}"`);
- expect(html).toContain('id="jrPaymentOpen"');
-});
-test('unsent new record (manual dispatch) stays editable and does not talk about YClients',()=>{
+test('a saved local record stays editable',()=>{
  const h=harness();
  const r={id:-3,staffName:'Test',date:'2030-04-01',time:'09:15',duration:60,clientName:'Test',attendance:0,paid:false,services:[],sync:{outboxId:4,status:'queued',released:false}};
  const html=h.context.jrAppointmentCard(r);
@@ -953,11 +927,6 @@ test('card is tinted by status and follows a status click before saving',()=>{
  expect(modal.dataset.status).toBe('2');
  h.context.jrShowModal('x');
  expect(modal.dataset.status).toBeUndefined();
-});
-test('released queued package is on its way and locks the card',()=>{
- const h=harness();
- const r={id:42,staffName:'Test',date:'2030-04-01',time:'09:15',duration:60,clientName:'Test',attendance:0,paid:false,services:[],sync:{outboxId:4,status:'queued',released:true}};
- expect(h.context.jrAppointmentCard(r)).not.toContain('id="jrSaveChanges"');
 });
 test('confirm and move are sent as one session each',async()=>{
  const h=harness();h.context.loadJournal=jest.fn();
@@ -992,172 +961,17 @@ test.each([false, true])('cashier move shows and submits the same service select
     ...(pending ? {edit} : {}),
   });
 });
-test('polling is scheduled only while a package is queued or running, on the journal page',async()=>{
- const h=harness();h.context.document.body={dataset:{page:'journal'}};
- const day=status=>({date:'2030-04-01',fetchedAt:'2030-04-01T06:00:00Z',staff:[],records:status?[{id:-3,staffId:1,time:'09:00',services:[],sync:{status}}]:[]});
- const timers=[];h.context.setTimeout=jest.fn((fn,ms)=>{timers.push([fn,ms]);return timers.length;});h.context.clearTimeout=jest.fn();
- h.context.jrApi=jest.fn().mockResolvedValue(day('queued'));h.get('jrDate').value='2030-04-01';
- await h.context.loadJournal();
- expect(h.run('journal.pollTimer')).toBeTruthy();expect(timers.at(-1)[1]).toBe(5000);
- h.context.jrApi.mockResolvedValue(day(null));
- await h.context.loadJournal({silent:true});
- expect(h.run('journal.pollTimer')).toBe(null);
- h.context.jrApi.mockResolvedValue(day('running'));h.context.document.body.dataset.page='clients';
- await h.context.loadJournal({silent:true});expect(h.run('journal.pollTimer')).toBe(null);
-});
-function journalPollHarness() {
-  const document = { body: { dataset: { page: 'journal' } }, hidden: false, addEventListener: jest.fn() };
-  const h = harness(document);
-  const timers = [];
-  h.context.setTimeout = jest.fn((callback, delay) => {
-    timers.push({ callback, delay });
-    return timers.length;
-  });
-  h.context.clearTimeout = jest.fn();
-  const setVisibility = hidden => {
-    h.context.document.hidden = hidden;
-    for (const [type, handler] of document.addEventListener.mock.calls) {
-      if (type === 'visibilitychange') handler();
-    }
-  };
-  const day = sync => ({ date: '2030-04-01', staff: [], records: [{ id: -3, staffId: 1, time: '09:00', services: [], sync }] });
-  h.context.jrApi = jest.fn().mockResolvedValue(day({ status: 'queued', released: true }));
+test('journal loads saved records without freshness warnings or polling', async () => {
+  const h = harness({ body: { dataset: { page: 'journal' } } });
   h.get('jrDate').value = '2030-04-01';
-  return { ...h, timers, setVisibility, day };
-}
-test('polling resumes once after its timer expires in a hidden tab', async () => {
-  const h = journalPollHarness();
+  h.context.setTimeout = jest.fn();
+  h.context.jrApi = jest.fn().mockResolvedValue({ date: '2030-04-01', staff: [], records: [],
+    freshness: { mirrorOkAt: '2020-01-01' }, unsent: { records: 5 } });
   await h.context.loadJournal();
-  h.setVisibility(true);
-  await h.timers[0].callback();
   expect(h.context.jrApi).toHaveBeenCalledTimes(1);
-  expect(h.run('journal.pollTimer')).toBe(null);
-
-  h.setVisibility(false);
-  h.setVisibility(false);
-  expect(h.timers.map(timer => timer.delay)).toEqual([5000, 5000]);
-  h.context.jrApi.mockResolvedValue(h.day({ status: 'done' }));
-  await h.timers[1].callback();
-  expect(h.context.jrApi).toHaveBeenCalledTimes(2);
-  expect(h.run('journal.pollTimer')).toBe(null);
+  expect(h.context.setTimeout.mock.calls).not.toContainEqual([expect.any(Function), 5000]);
+  expect(h.get('jrState').textContent).toBe('');
 });
-test.each([
-  ['another page', 'clients', { status: 'running' }],
-  ['an unreleased package', 'journal', { status: 'queued', released: false }],
-  ['a completed package', 'journal', { status: 'done' }],
-])('visibility does not resume journal polling for %s', async (_label, page, sync) => {
-  const h = journalPollHarness();
-  h.setVisibility(true);
-  h.context.jrApi.mockResolvedValue(h.day(sync));
-  await h.context.loadJournal();
-  h.context.document.body.dataset.page = page;
-  h.setVisibility(false);
-  expect(h.timers).toHaveLength(0);
-  expect(h.context.jrApi).toHaveBeenCalledTimes(1);
-});
-test('visibility keeps a scheduled poll and waits for an in-flight journal reload', async () => {
-  const h = journalPollHarness();
-  await h.context.loadJournal();
-  h.setVisibility(true);
-  h.setVisibility(false);
-  expect(h.timers).toHaveLength(1);
-
-  let resolve;
-  h.context.jrApi.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
-  const reload = h.context.loadJournal({ silent: true });
-  h.setVisibility(true);
-  h.setVisibility(false);
-  expect(h.timers).toHaveLength(1);
-  const completion = h.day({ status: 'running' });
-  resolve(completion);
-  await reload;
-  expect(h.timers).toHaveLength(2);
-  await h.timers[0].callback(); // An obsolete timer cannot overwrite the new timer.
-  expect(h.run('journal.pollTimer')).toBe(2);
-  expect(h.context.jrApi).toHaveBeenCalledTimes(2);
-});
-describe('journal loading and last successful reconciliation', () => {
-  const now = Date.parse('2030-04-01T22:00:00Z');
-  const data = mirrorOkAt => ({ date: '2030-04-02', fetchedAt: new Date(now).toISOString(),
-    staff: [{ id: 1, name: 'Test', working: true, workRanges: [] }], records: [], freshness: { mirrorOkAt } });
-  beforeEach(() => jest.spyOn(Date, 'now').mockReturnValue(now));
-  afterEach(() => jest.restoreAllMocks());
-
-  test.each([
-    [null, 'Время сверки неизвестно', false],
-    ['invalid', 'Время сверки неизвестно', false],
-    ['2030-04-01T21:30:00Z', 'Загружено 01:00 · МСК', true],
-    ['2030-04-01T21:29:00Z', 'Последняя сверка 00:29', false],
-  ])('load with mirror timestamp %s', async (mirror, text, ready) => {
-    const h = harness();
-    h.context.jrUpdateDispatchButton = jest.fn();
-    const status = h.get('jrState');
-    status.classList = { toggle: jest.fn() };
-    h.context.jrApi = jest.fn(async () => data(mirror));
-    await h.context.loadJournal();
-    expect(status.textContent).toContain(text);
-    expect(status.textContent).toContain('Загружено 01:00');
-    expect(status.textContent).not.toContain('YClients');
-    expect(status.classList.toggle).toHaveBeenLastCalledWith('jr-state-ready', ready);
-    expect(h.get('jrNew').disabled).toBe(false);
-  });
-
-  test('silent reload preserves the grid and stale warning until a fresh response arrives', async () => {
-    const h = harness();
-    h.context.jrUpdateDispatchButton = jest.fn();
-    h.get('jrDate').value = '2030-04-02';
-    h.get('jrGrid').innerHTML = 'OLD GRID';
-    h.get('jrState').textContent = 'Последняя сверка 00:29';
-    let resolve;
-    h.context.jrApi = jest.fn(() => new Promise(r => { resolve = r; }));
-    const load = h.context.loadJournal({ silent: true });
-    expect(h.get('jrGrid').innerHTML).toBe('OLD GRID');
-    expect(h.get('jrState').textContent).toBe('Последняя сверка 00:29');
-    resolve(data('2030-04-01T21:30:00Z'));
-    await load;
-    expect(h.get('jrState').textContent).toBe('Загружено 01:00 · МСК');
-    h.context.jrUpdateFreshness(now + 60000);
-    expect(h.get('jrState').textContent).toBe('Загружено 01:00 · Последняя сверка 00:30 · МСК');
-  });
-});
-
-test('open syncing card enables editing automatically when its package completes', async () => {
- const h=harness(), timers=[];
- h.context.setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length;};
- const r={id:8,attendance:1,services:[],version:'a'.repeat(64),sync:{status:'running'}};
- h.context.jrApi=jest.fn().mockResolvedValueOnce(r).mockResolvedValueOnce({...r,sync:null});
- await h.context.jrOpen(8);
- expect(h.get('jrModalBody').innerHTML).not.toContain('data-attendance=');
- expect(h.get('jrModalBody').innerHTML).toContain('карточка обновится автоматически');
- expect(timers.at(-1).ms).toBe(2000);
- await timers.at(-1).fn();
- expect(h.get('jrModalBody').innerHTML).toContain('data-attendance="0"');
- expect(h.get('jrModalBody').innerHTML).toContain('id="jrEditServices"');
- expect(h.run('journal.session.recordId')).toBe(8);
- expect(h.run('journal.cardWatch')).toBe(null);
-});
-test('late syncing card response cannot replace another modal', async () => {
- const h=harness(), timers=[];let resolve;
- h.context.setTimeout=(fn)=>{timers.push(fn);return timers.length;};
- h.context.jrApi=jest.fn().mockResolvedValueOnce({id:8,attendance:1,services:[],sync:{status:'queued'}}).mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
- await h.context.jrOpen(8);
- const refresh=timers.at(-1)();
- h.context.jrShowModal('Другая форма');
- h.get('jrModalBody').innerHTML='NEW FORM';
- resolve({id:8,attendance:1,services:[],sync:null});await refresh;
- expect(h.get('jrModalBody').innerHTML).toBe('NEW FORM');
- expect(h.run('journal.cardWatch')).toBe(null);
-});
-test('card polling retries a read failure and displays a terminal failure', async () => {
- const h=harness(),timers=[];
- h.context.setTimeout=fn=>{timers.push(fn);return timers.length;};
- const r={id:8,attendance:1,services:[],sync:{status:'queued'}};
- h.context.jrApi=jest.fn().mockResolvedValueOnce(r).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({...r,sync:{status:'failed',outboxId:2,errorText:'Отказ'}});
- await h.context.jrOpen(8);await timers.at(-1)();await timers.at(-1)();
- expect(h.get('jrModalBody').innerHTML).toContain('jrSyncRetry');
- expect(h.run('journal.cardWatch')).toBe(null);
-});
-
 test('closing a card with a changed status asks; discard closes without sending (11.11.2026)',async()=>{
  const h=harness();h.context.loadJournal=jest.fn();
  h.run(`journal.session={sessionId:'s',recordId:8,servicesVersion:'b'.repeat(64),edit:{attendance:1}}`);h.get('jrModal').open=true;
@@ -1247,7 +1061,7 @@ test('payment form shows line breakdown, totals, queued payments with badges and
  const html=h.get('jrModalBody').innerHTML;
  expect(html).toContain('&lt;b&gt;Маска&lt;/b&gt;');expect(html).not.toContain('<b>Маска');expect(html).not.toContain('<i>Касса');
  expect(html).toContain('× 3');expect(html).toContain('скидка −');expect(html).toContain('(10 %)');
- for(const t of ['Без скидки','Скидка','Итого к оплате за визит','Бонусов списано','Остаток к оплате','Баланс бонусов после оплаты','Проведено','Ошибка отправки','Отмена оплаты'])expect(html).toContain(t);
+ for(const t of ['Без скидки','Скидка','Итого к оплате за визит','Бонусов списано','Остаток к оплате','Баланс бонусов после оплаты','Проведено','Требуется проверка','Отмена оплаты'])expect(html).toContain(t);
  expect(html).toContain('data-remove-payment="0"');
 });
 test('payment form falls back to the plain bill for responses without breakdown fields',()=>{
@@ -1382,7 +1196,7 @@ test.each([true, false])('week staff switch clears stale actions and ignores lat
     await earlier;
     expect(filter.value).toBe('3');
     expect(h.get('jrGrid').innerHTML).toContain('Master 3');
-    expect(h.get('jrState').textContent).toContain('Загружено');
+    expect(h.get('jrState').textContent).toBe('');
   }
 });
 test('week: a free cell of another day opens the form on that day', () => {
@@ -1493,13 +1307,6 @@ test('month button toggles: second press closes without a request', async () => 
   expect(h.context.jrApi).toHaveBeenCalledTimes(1);
   expect(h.get('jrMonth').hidden).toBe(true);
 });
-test('week: queue polling looks at records of every day of the week', () => {
-  const h = harness();
-  h.context.document.body = { dataset: { page: 'journal' } };
-  h.run(`journal.view='week'; journal.data={records:[]}; journal.week={days:[{records:[]},{records:[{id:1,sync:{status:'queued',released:true}}]}]}; jrSchedulePoll()`);
-  expect(h.run('journal.pollTimer')).toBeTruthy();
-  h.run('clearTimeout(journal.pollTimer)');
-});
 test('phone with no staff keeps the chips strip hidden', () => {
   const h = harness(); h.context.window = { matchMedia: () => ({ matches: true }) };
   h.get('jrWorkingOnly').checked = true;
@@ -1567,7 +1374,7 @@ test('resize-only permission covers paid, arrived and no-show records but never 
     expect(h.context.jrResizeAllowed(record)).toBe(true);
     expect(h.context.jrDragAllowed(record)).toBe(false);
   }
-  for (const change of [{ deleted: true }, { continued: true }, { sync: { status: 'running', released: true } }, { sync: { status: 'failed' } }, { time: '' }]) {
+  for (const change of [{ deleted: true }, { continued: true }, { sync: { reviewRequired: true } }, { time: '' }]) {
     expect(h.context.jrResizeAllowed({ id: 8, time: '10:00', ...change })).toBe(false);
   }
 });
@@ -1614,7 +1421,7 @@ test('a tiny movement is a click; locked records do not start a drag', async () 
   const base = { id: 1, time: '10:00', attendance: 0 };
   expect(h.context.jrDragAllowed(base)).toBe(true);
   for (const r of [{ ...base, continued: true }, { ...base, paid: true }, { ...base, deleted: true }, { ...base, attendance: 1 }, { ...base, attendance: -1 },
-    { ...base, sync: { status: 'running', released: true } }, { ...base, sync: { status: 'failed' } }]) expect(h.context.jrDragAllowed(r)).toBe(false);
+    { ...base, sync: { reviewRequired: true } }]) expect(h.context.jrDragAllowed(r)).toBe(false);
   expect(h.context.jrDragAllowed({ ...base, sync: { status: 'queued', released: false } })).toBe(true);
   expect(h.context.jrDragStart({ button: 2, clientX: 0, clientY: 0 }, 8, 'move')).toBe(false);
 });
@@ -1851,9 +1658,9 @@ test('create form: «не уведомлять» goes into create.notifyClient',
   h.get('jrCreateNoNotify').checked = true;
   expect(h.context.jrFormDraft(null).notifyClient).toBe(false);
 });
-test('a record deleted locally says it waits for sending', () => {
+test('a locally deleted visit is shown as deleted', () => {
   const h = harness();
-  expect(h.context.jrStatusBar({ deleted: true, sync: { status: 'queued', released: false } })).toContain('Удалена (ждёт отправки)');
+  expect(h.context.jrStatusBar({ deleted: true, sync: { status: 'queued', released: false } })).toContain('Запись удалена');
   expect(h.context.jrStatusBar({ deleted: true })).toContain('Запись удалена');
 });
 // ---- Task 12 review fixes ----
@@ -1913,7 +1720,7 @@ test('colour outside the palette, off-grid break and unknown labels are kept vis
 });
 test('deleting status text and cancelled (-1) record fields', () => {
   const h = cardHarness();
-  expect(h.context.jrStatusBar({ deleted: true, sync: { status: 'running' } })).toContain('Удаляется…');
+  expect(h.context.jrStatusBar({ deleted: true, sync: { status: 'running' } })).toContain('Запись удалена');
   const html = h.context.jrAppointmentCard({ ...CARD, attendance: -1 });
   expect(html).not.toMatch(/id="jrCommentEdit"[^>]* readonly>/);
   expect(html).toMatch(/id="jrDurationEdit"[^>]*value="60">/);
@@ -2205,7 +2012,7 @@ describe('unsent payment and unsent new record can be deleted locally (13.11.202
   const r={id:-3,staffName:'Test',date:'2030-04-01',time:'09:15',duration:60,clientName:'Test',attendance:1,paid:true,services:[],sync:{outboxId:4,status:'queued',released:false}};
   expect(h.context.jrAppointmentCard(r)).toContain('id="jrDelete"');
   expect(h.context.jrAppointmentCard({...r,id:42,sync:null})).not.toContain('id="jrDelete"');
-  expect(h.context.jrAppointmentCard({...r,sync:{outboxId:4,status:'queued',released:true}})).not.toContain('id="jrDelete"');
+  expect(h.context.jrAppointmentCard({...r,sync:{reviewRequired:true}})).not.toContain('id="jrDelete"');
  });
 });
 
@@ -2431,22 +2238,22 @@ describe('employee schedule menu', () => {
     expect(on).not.toContain('data-staff-action="add"'); expect(on).not.toContain('<img>');
     expect(h.context.jrStaffMenuButton({ id: 5, working: false }, '2030-04-01', 'A')).toContain('Добавить рабочий день');
   });
-  test('failed off-day stays accessible with working-only filter and error badge', () => {
+  test('an off day hides with the working-only filter and has no dispatch badge', () => {
     const h = harness(); h.get('jrWorkingOnly').checked = true;
     h.run(`journal.data = {date:'2030-04-01',staff:[{id:5,name:'A',working:false,scheduleSync:{status:'failed',outboxId:21}}],records:[]}; jrRender()`);
-    expect(h.context.jrStaffList().map(s => s.id)).toEqual([5]);
-    expect(h.get('jrGrid').innerHTML).toContain('График не отправлен: ошибка');
+    expect(h.context.jrStaffList().map(s => s.id)).toEqual([]);
+    expect(h.get('jrGrid').innerHTML).not.toContain('График не отправлен');
     const html = fs.readFileSync(path.join(__dirname, '../frontend/index.html'), 'utf8');
-    expect(html).toContain('id="jrScheduleChanges"');
+    expect(html).not.toMatch(/id="(?:jrScheduleChanges|jrDispatch|jrReview)"/);
   });
   test('form submits captured employee/date even after journal navigation', async () => {
     const h = harness();
     h.context.jrApi = jest.fn().mockResolvedValue({}); h.context.loadJournal = jest.fn();
-    h.context.jrStaffMenuForm({ staffId: 5, date: '2030-04-01', name: 'A' }, 'break');
+    h.context.jrStaffMenuForm({ staffId: 5, date: '2030-04-01', name: 'A', baseVersion: 'a'.repeat(64) }, 'break');
     h.get('jrScheduleStart').value = '12:00'; h.get('jrScheduleEnd').value = '13:00';
     h.get('jrDate').value = '2030-04-02';
     await h.context.jrStaffScheduleSave();
-    expect(h.context.jrApi).toHaveBeenCalledWith('staff-schedule', expect.objectContaining({ staffId: 5, date: '2030-04-01', start: '12:00', end: '13:00' }));
+    expect(h.context.jrApi).toHaveBeenCalledWith('staff-schedule', expect.objectContaining({ staffId: 5, date: '2030-04-01', start: '12:00', end: '13:00', baseVersion: 'a'.repeat(64) }));
     expect(h.get('jrModal').open).toBe(false);
   });
   test('double submit only writes once; timeout preserves key; key conflict keeps form open', async () => {
@@ -2463,7 +2270,7 @@ describe('employee schedule menu', () => {
     await h.context.jrStaffScheduleSave();
     expect(h.get('jrModal').open).toBe(true);
     expect(h.context.notify).not.toHaveBeenCalled();
-    expect(h.get('jrModalError').textContent).toContain('Новое время не сохранено');
+    expect(h.get('jrModalError').textContent).toContain('Обновите график перед повтором');
   });
   test('removing a day requires confirmation; closing clears schedule state', async () => {
     const h = harness(); h.context.jrApi = jest.fn();
@@ -2472,17 +2279,6 @@ describe('employee schedule menu', () => {
     expect(h.context.confirm).toHaveBeenCalled(); expect(h.context.jrApi).not.toHaveBeenCalled();
     h.context.jrClose(); expect(h.run('journal.closeAsk')).toBe(true);
     h.context.jrClose(true); expect(h.run('journal.scheduleForm')).toBeNull();
-  });
-  test('failed changes remain reachable after reopening; stale list response is ignored', async () => {
-    const h = harness(); let resolve;
-    h.context.jrApi = jest.fn().mockResolvedValue([{ outboxId:21, staffId:5, date:'2030-04-01', status:'failed', errorText:'Conflict' }]);
-    await h.context.jrScheduleChangesOpen();
-    expect(h.get('jrModalBody').innerHTML).toContain('data-schedule-dismiss="21"');
-    expect(h.get('jrModalBody').innerHTML).toContain('Conflict');
-    h.context.jrApi.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
-    const pending = h.context.jrScheduleChangesOpen(); h.context.jrClose(true);
-    h.get('jrModalBody').innerHTML = 'another screen'; resolve([]); await pending;
-    expect(h.get('jrModalBody').innerHTML).toBe('another screen');
   });
   test('menu opens, focuses its first item and closes with focus restored', () => {
     const h = harness(), toggle = { setAttribute: jest.fn(), focus: jest.fn() }, menu = { hidden: true }, item = { focus: jest.fn() };

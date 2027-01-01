@@ -2,6 +2,7 @@
 const serviceCatalog = require('../service-catalog');
 const settings = require('../agent-settings');
 const svcFilter = require('./service-filter');
+const { isAdministrator } = require('../journal/model');
 const { createLogger } = require('../../logger');
 const logger = createLogger('AgentCatalogData');
 const UNIT_PRICE_SERVICE_TITLE = 'Ботулинотерапия Ботулакс 1 ед';
@@ -21,24 +22,25 @@ function categoryPath(categories, categoryId) {
 // Pure local-catalog DTO adapter: no HTTP, writes or legacy price/name fallback.
 function adaptCatalog(data, filter) {
  const categories=data?.categories||[];
- const activeStaff=new Map((data?.staffMembers||[]).filter(m=>m.is_active&&m.yclients_staff_id!=null).map(m=>[String(m.yclients_staff_id),m]));
+ const activeStaff=new Map((data?.staffMembers||[]).filter(m=>m.is_active&&Number(m.yclients_staff_id)>0&&!isAdministrator(m)).map(m=>[String(m.yclients_staff_id),m]));
  return (data?.services||[]).flatMap(service=>{
   const externalId=numberOrNull(service.yclients_id);
-  if(externalId==null||!service.linked||service.active!==true||service.assignmentsUnresolved||!svcFilter.decideOfferVisible(filter,externalId,true))return [];
+  const serviceId=externalId ?? -Number(service.id);
+  if((externalId!=null&&!service.linked)||service.active!==true||service.assignmentsUnresolved||!svcFilter.decideOfferVisible(filter,serviceId,true))return [];
   const staff=(Array.isArray(service.staff)?service.staff:[]).flatMap(raw=>{
    const externalStaffId=numberOrNull(raw?.id??raw),member=activeStaff.get(String(externalStaffId));
-   if(!member||!svcFilter.filterServiceStaff(filter,externalId,[externalStaffId]).length)return [];
+   if(!member||!svcFilter.filterServiceStaff(filter,serviceId,[externalStaffId]).length)return [];
    const rawPrice=raw&&typeof raw==='object'?raw.price:null,rawDuration=raw&&typeof raw==='object'?numberOrNull(raw.seance_length):null;
    const priceMin=rawPrice?.min==null?numberOrNull(service.price_min):numberOrNull(rawPrice.min);
    const priceMax=rawPrice?.min==null?numberOrNull(service.price_max):(rawPrice.max==null?priceMin:numberOrNull(rawPrice.max));
-   const durationMin=rawDuration==null?numberOrNull(service.duration):Math.round(rawDuration/60);
+   const durationMin=rawDuration==null?numberOrNull(service.duration):Math.ceil(rawDuration/60);
    if(!Number.isInteger(durationMin)||durationMin<=0)return [];
    return [{yc_id:externalStaffId,name:member.name,price_min:priceMin,price_max:priceMax,duration_min:durationMin}];
   });
   if(!staff.length)return [];
   const allPriced=staff.every(s=>s.price_min!=null);
   const mins=staff.map(s=>s.price_min),maxs=staff.map(s=>s.price_max==null?s.price_min:s.price_max);
-  return [{local_id:Number(service.id),yc_id:externalId,title:service.title,duration_min:numberOrNull(service.duration),price_min:allPriced?Math.min(...mins):null,price_max:allPriced?Math.max(...maxs):null,category_id:service.category_id==null?null:Number(service.category_id),category_path:categoryPath(categories,service.category_id),category_paths:[...new Set([service.category_id,...(service.secondary_category_ids||[])].filter(x=>x!=null).map(Number))].map(id=>categoryPath(categories,id)),staff}];
+  return [{local_id:Number(service.id),yc_id:serviceId,title:service.title,duration_min:numberOrNull(service.duration),price_min:allPriced?Math.min(...mins):null,price_max:allPriced?Math.max(...maxs):null,category_id:service.category_id==null?null:Number(service.category_id),category_path:categoryPath(categories,service.category_id),category_paths:[...new Set([service.category_id,...(service.secondary_category_ids||[])].filter(x=>x!=null).map(Number))].map(id=>categoryPath(categories,id)),staff}];
  });
 }
 async function loadCatalogServices(salonId) {

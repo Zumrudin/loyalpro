@@ -532,12 +532,14 @@ async function getServicesForAdmin(salonId) {
   for(const c of local.categories){const node=nodes.get(Number(c.id));const parent=nodes.get(Number(c.parent_id));
     if(parent&&parent!==node)parent.subcategories.push(node);else roots.push(node);}
   let uncategorized;
-  for(const s of local.services.filter(s=>s.linked)){
+  for(const s of local.services.filter(s=>s.linked || s.yclients_id == null)){
+    const serviceId = Number(s.yclients_id) || -Number(s.id);
     const staff=s.assignments.flatMap(a=>{const member=local.staffMembers.find(m=>Number(m.id)===a.staffMemberId);
-      return member?.is_active?[{yc_id:Number(member.yclients_staff_id),name:member.name,
-        hidden:filter.denyPairs.has(`${s.yclients_id}:${member.yclients_staff_id}`)}]:[];});
-    const service={yc_id:Number(s.yclients_id),title:s.title,price_min:s.price_min,price_max:s.price_max,
-      active:s.active,visible:!!s.active&&svcFilter.decideOfferVisible(filter,s.yclients_id,true),
+      return member?.is_active && Number(member.yclients_staff_id) > 0
+        ? [{yc_id:Number(member.yclients_staff_id),name:member.name,
+          hidden:filter.denyPairs.has(`${serviceId}:${member.yclients_staff_id}`)}] : [];});
+    const service={yc_id:serviceId,title:s.title,price_min:s.price_min,price_max:s.price_max,
+      active:s.active,visible:!!s.active&&svcFilter.decideOfferVisible(filter,serviceId,true),
       category_id:s.category_id,subcategory_id:null,staff};
     let node=nodes.get(Number(s.category_id));
     if(!node){if(!uncategorized){uncategorized={id:null,title:'Без категории',services:[],subcategories:[]};roots.push(uncategorized);}node=uncategorized;}

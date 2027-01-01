@@ -1,7 +1,7 @@
 'use strict';
 
 const { db, withTransaction } = require('../../db');
-const { bound } = require('./enrollment-db');
+const { bound, current } = require('./enrollment-db');
 const { handleEvent } = require('./enroll');
 const { DEFAULTS } = require('./settings');
 const log = require('../../logger').createLogger('NotificationEvents');
@@ -21,7 +21,18 @@ async function processNext() {
       if (!event) return false;
       const {salon_id:id, outbox_id:outbox} = event;
       const cfg = (await query('SELECT * FROM notification_settings WHERE salon_id=$1 FOR SHARE',[id])).rows[0];
-      if (cfg?.event_source === 'loyalpro' && cfg.source_version === event.source_version && ['shadow','live'].includes(cfg.mode)) {
+      // Only new journal events have this marker. Historical snapshots have
+      // already gone through the former webhook and must never be replayed.
+      if (event.snapshot?.postVisit) {
+        await bound(query, async () => {
+          const deps = { db: current() };
+          const reminders = require('../reminders/enroll');
+          await require('../care/enroll').handleRecordEvent({id}, event.snapshot, deps);
+          await reminders.handleRecordEvent({id}, event.snapshot, deps);
+          await reminders.handleAttribution({id}, event.snapshot, deps);
+        });
+      }
+      if (event.source_version > 0 && cfg?.event_source === 'loyalpro' && cfg.source_version === event.source_version && ['shadow','live'].includes(cfg.mode)) {
         const salon = (await query('SELECT id,name FROM salons WHERE id=$1',[id])).rows[0];
         const result = await bound(query, () => handleEvent(salon,event.snapshot,{...DEFAULTS,...cfg}));
         if (result?.reviewRequired) throw new Error('rule_failed');

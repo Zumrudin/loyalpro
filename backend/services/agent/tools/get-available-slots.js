@@ -2,28 +2,25 @@
 
 const { db } = require('../../../db');
 const shifts = require('../journal-schedule');
-const { ycGetBookTimes } = require('../../yclients-booking');
 const settings = require('../../agent-settings');
 const svcFilter = require('../service-filter');
 const staffGuard = require('../staff-service-guard');
-const eq = require('../equipment');
 const eqContext = require('../equipment-context');
 const leadTime = require('../lead-time');
 const density = require('../slot-density');
 const staffSchedule = require('../staff-schedule');
 const { mentionsPerson } = require('../reply-guard');
 const patientTime = require('../patient-time');
+const { nonNegSeconds, recordResourceIds } = require('../../journal/model');
 
 // Насколько вперёд смотрим график мастера, когда на запрошенную дату у него пусто.
 // Отпуск исчисляется неделями (у PERI — 12–31.08), и вопрос пациента «а когда
 // тогда?» должен получать ответ из ЭТОГО же вызова, а не из нового перебора дат.
 const SCHEDULE_HORIZON_DAYS = 30;
 
-const DEFAULT_STEP_MIN = 30;       // шаг предлагаемых стартов в fallback-режиме
-const DEFAULT_DURATION_MIN = 60;   // если YClients не отдал duration услуги (как в get_parallel_slots)
+const DEFAULT_STEP_MIN = 30;       // шаг предлагаемых стартов
 const MAX_ALT_STAFF = 3;           // сколько других мастеров услуги проверяем при пустой выдаче
-// Столько исполнителей проверяем, когда мастера выбирает пациент: каждый мастер —
-// отдельный (параллельный) запрос в YClients, кап держит их число ограниченным.
+// Столько исполнителей проверяем, когда мастера выбирает пациент.
 // Значение НЕ произвольное: на боевом каталоге PERI максимум исполнителей у услуги — 4
 // (42 услуги из 226), и кап обязан быть выше него, иначе перебор перестаёт быть полным
 // на пятой части каталога. Инцидент 2026-08-06 (79200255591): при капе 3 и сортировке
@@ -93,12 +90,6 @@ function hintStaffNotWorking(name, nextDate, checkedUntil) {
     'ни из этой выдачи, ни из предыдущих ходов, ни из окон других специалистов.';
 }
 
-// Ни один исполнитель не ответил — это техническая неудача, а не занятость клиники.
-// Тон и формулировка — как в одномастерной ветке («Не удалось получить слоты: …»).
-const ERR_STAFF_UNREACHABLE = 'Не удалось получить слоты: ни один исполнитель услуги не ответил ' +
-  '(временный сбой). НЕ говори пациенту, что свободного времени нет — этого мы не знаем. ' +
-  'Извинись за задержку и предложи уточнить у администратора.';
-
 // День у мастера ПУСТОЙ (ни одной записи) — предлагать «плотное» время не из чего:
 // любое разрывает свободный день на две дыры. Решение салона (07.08): выбор половины
 // дня делает пациент. Хинт намеренно требует НЕ называть время: без этого модель
@@ -138,8 +129,8 @@ const schema = {
   input_schema: {
     type: 'object',
     properties: {
-      staff_yc_id:   { type: 'integer', description: 'YClients-id мастера (из каталога услуг). Передавай также при продолжении ранее предложенного тобой варианта с этим мастером. НЕ передавай, если пациент специалиста не называл и ты ещё не предлагала ему конкретного мастера.' },
-      service_yc_id: { type: 'integer', description: 'YClients-id услуги (из каталога услуг).' },
+      staff_yc_id:   { type: 'integer', description: 'ID журнала мастера (из каталога услуг). Передавай также при продолжении ранее предложенного тобой варианта с этим мастером. НЕ передавай, если пациент специалиста не называл и ты ещё не предлагала ему конкретного мастера.' },
+      service_yc_id: { type: 'integer', description: 'ID журнала услуги (из каталога услуг).' },
       date:          { type: 'string',  description: 'Дата YYYY-MM-DD.' },
       day_part:      { type: 'string',  enum: ['morning', 'afternoon', 'evening'],
         description: 'Половина дня, которую назвал ПАЦИЕНТ: morning — до обеда (до 14:00), ' +
@@ -172,11 +163,11 @@ const schema = {
 //     промпта тут не держится). Отключается new_visit:true; односервисные
 //     записи автоматом не трогаем — повторная запись на ту же услугу обычна.
 function resolveRecordContext(input, ctx, serviceId) {
-  const ids = (list) => (Array.isArray(list) ? list : []).map(Number).filter(n => Number.isFinite(n) && n > 0);
+  const ids = (list) => (Array.isArray(list) ? list : []).map(Number).filter(n => Number.isSafeInteger(n) && n !== 0);
   const ov = ctx && ctx.recordLengthOverride;
   if (ov && Number(ov.seance_length) > 0) {
     return { recordId: ov.record_id, lenMin: Math.ceil(Number(ov.seance_length) / 60), serviceIds: ids(ov.service_yc_ids),
-      staffYcId: ov.staff_id || null, auto: false };
+      staffYcId: ov.staff_id || null, technicalBreak: ov.technical_break_duration, resourceIds: ov.resource_instance_ids, auto: false };
   }
   const rows = (Array.isArray(ctx && ctx.liveBookings) ? ctx.liveBookings : [])
     .filter(b => b && b.record_id && Number(b.seance_length) > 0);
@@ -190,7 +181,7 @@ function resolveRecordContext(input, ctx, serviceId) {
   }
   if (!b) return null;
   return { recordId: b.record_id, lenMin: Math.ceil(Number(b.seance_length) / 60), serviceIds: ids(b.service_yc_ids),
-    staffYcId: b.staff_yc_id || null, auto };
+    staffYcId: b.staff_yc_id || null, technicalBreak: b.technical_break_duration, resourceIds: b.resource_instance_ids, auto };
 }
 
 // Кто выполняет ВСЕ услуги переносимой записи (пересечение исполнителей по
@@ -244,31 +235,10 @@ function decorateRecord(out, rec) {
 const toMin = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
 const toHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 
-// Текущий момент по Москве: { date:'YYYY-MM-DD', minutes: часы*60+минуты }.
-function moscowNow(ms) {
-  const d = new Date(ms);
-  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow' }).format(d);
-  const hm = new Intl.DateTimeFormat('en-GB',
-    { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
-  const [h, m] = hm.split(':').map(Number);
-  return { date, minutes: h * 60 + m };
-}
-
-// Отрезаем недопустимые старты: прошедшее время И слоты ближе минимального
-// срока до визита (lead-time: день в день +2ч, вечером на завтра — с 12:00).
-// Для сегодня floor = now+2ч сам по себе строже отсечки прошлого.
 function dropDisallowedStarts(result, date, nowMs) {
-  const now = moscowNow(nowMs);
+  const now = leadTime.moscowNow(nowMs);
   const cut = leadTime.minStartMin(now, date);
-  if (!cut) return result;
-  if (Array.isArray(result.slots)) {
-    result.slots = result.slots.filter(s => toMin(s.time) >= cut);
-  }
-  if (Array.isArray(result.free_ranges)) {
-    result.free_ranges = result.free_ranges
-      .map(r => ({ from: toMin(r.from) < cut ? toHHMM(cut) : r.from, to: r.to }))
-      .filter(r => toMin(r.from) < toMin(r.to) && toMin(r.to) > cut);
-  }
+  result.slots = date < now.date ? [] : result.slots.filter(s => toMin(s.time) >= cut);
   return result;
 }
 
@@ -319,102 +289,43 @@ function rangesToSlots(ranges, date, step, durationMin, opts = {}) {
 
 const EDGE_STEP_MIN = 15;
 
-// Слоты одного мастера под услугу на дату: сперва онлайн-запись (точные слоты),
-// иначе fallback из графика с вычетом занятого оборудования. Вынесено из run(),
-// чтобы тем же кодом считать альтернативных мастеров при пустой выдаче.
-async function computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart, rec) {
-  const policy = require('../../service-catalog-policy');
-  const managed = await policy.load(salon.id);
-  let effective;
-  try { effective = serviceId ? policy.pair(managed, serviceId, staffId) : null; }
-  catch (_) { return { slots: [], staff_mismatch: true }; }
-  // 1) Онлайн-запись включена и известна услуга → точные слоты под услугу.
-  // Под ПЕРЕНОС многоуслужной записи (rec) онлайн-запись не годится: она
-  // отдаёт старты под одну услугу — считаем по графику с длиной всей записи.
-  if (serviceId && !rec && !effective) {
-    const times = await ycGetBookTimes(salon, staffId, date, [serviceId]);
-    if (Array.isArray(times) && times.length) {
-      // If the journal rules out every online start, do not switch to a
-      // less restrictive fallback and generate other starts for this day.
-      const slots = shifts.filterBookTimes(salon, staffId, date, times).map(t => ({
-        time: t.time, datetime: t.datetime, seance_length: t.seance_length,
-      }));
-      if (!slots.length) return { slots, source: 'booking' };
-      const out = dropDisallowedStarts({ slots, source: 'booking' }, date, nowMs);
-      // Занятость для ранжирования здесь взять неоткуда: онлайн-запись отдаёт
-      // только свободные старты. Тянем сетку смены ОТДЕЛЬНО — это один лишний
-      // запрос, но только на салонах с включённой онлайн-записью (у PERI это
-      // 4 услуги из 317, обычный путь идёт ниже и сетку уже загрузил).
-      // Сбой → занятость НЕИЗВЕСТНА (busyKnown=false) → offer_slots = самые ранние,
-      // то есть ровно сегодняшнее поведение. Ранжирование не должно стоить пациенту
-      // ответа. Пустую занятость от неизвестной отличаем именно флагом: молчание
-      // сетки нельзя выдать за «день полностью свободен» (это вопрос пациенту о
-      // половине дня там, где у мастера может быть занят весь вечер).
-      let busy = [];
-      let busyKnown = false;
-      try {
-        const seances = await shifts.getStaffSeances(salon, staffId, date);
-        // ПУСТАЯ сетка — это не «день полностью свободен», а отсутствие информации:
-        // так выглядит и день, в который мастер не работает, и молчание API. При этом
-        // онлайн-запись выше уже отдала реальные слоты, то есть мастер работает —
-        // выдать пустоту за свободный день значило бы спросить пациента о половине
-        // дня там, где у мастера может быть занят весь вечер.
-        busyKnown = Array.isArray(seances) && seances.length > 0;
-        busy = density.seancesToBusy(seances);
-      } catch (_) { busyKnown = false; busy = []; }
-      applyOffer(out, out.slots, busy, { busyKnown, dayPart });
-      return out;
-    }
-  }
-  // 2) Иначе (или пусто) — свободность из графика (management API, без онлайн-записи).
-  // Этот график знает только занятость кресла мастера и слеп к аппаратам,
-  // поэтому вычитаем время, когда занято оборудование услуги: иначе предложим
-  // окно, на котором создание записи упрётся в save_if_busy:false.
-  const seances = await shifts.getStaffSeances(salon, staffId, date);
-  let ranges = seancesToRanges(seances);
+// Keep the journal's five-minute starts and rank the same half-hour and edge
+// candidates Mila offers. Each equipment instance must cover the whole start.
+async function computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart, rec, staffDuration) {
+  const { ranges, busy, working } = await shifts.getStaffDay(salon, staffId, date, rec?.recordId);
+  if (!working) return { slots: [], source: 'schedule' };
+  const duration = Math.max(Number(staffDuration) || 0, rec?.lenMin || 0);
+  if (!(duration > 0 && duration <= 1440)) throw new Error('В журнале отсутствует длительность услуги.');
+  const saved = rec && (await shifts.dayRecords(salon, date)).find(r => String(r.id) === String(rec.recordId));
+  const span = duration + nonNegSeconds(saved?.technical_break_duration ?? rec?.technicalBreak) / 60;
+  const services = [...new Set([Number(serviceId), ...(rec?.serviceIds || [])])];
+  const visit = rec && { id: rec.recordId, resource_instance_ids: saved ? recordResourceIds(saved) : rec.resourceIds };
+  const equipment = await eqContext.loadEquipmentContext(salon, date, services, visit);
+  const pools = eqContext.resourcePools(equipment, services);
+  const availableRanges = [];
   let equipmentBusy = false;
-  // Длительность услуги: старт годится, только если услуга влезает целиком до
-  // конца окна мастера (как в get_parallel_slots). Без service_yc_id длительность
-  // знать неоткуда — остаётся прежняя проверка «хотя бы один шаг».
-  let svcDurationMin = 0;
-  if (serviceId) {
-    const eqCtx = await eqContext.loadEquipmentContext(salon, date);
-    svcDurationMin = effective?.duration || eqContext.durationMin(eqCtx, serviceId) || DEFAULT_DURATION_MIN;
-    // Перенос записи: окно обязано вместить ВСЮ запись, и аппараты ВСЕХ её услуг.
-    if (rec && rec.lenMin > svcDurationMin) svcDurationMin = rec.lenMin;
-    const eqServices = rec ? [...new Set([Number(serviceId), ...rec.serviceIds])] : [serviceId];
-    const busy = eqServices.flatMap(id => eqContext.busyForService(eqCtx, id) || []);
-    if (busy.length) {
-      const trimmed = eq.subtractRanges(ranges, busy);
-      equipmentBusy = trimmed.length !== ranges.length
-        || trimmed.some((r, i) => !ranges[i] || r.start !== ranges[i].start || r.end !== ranges[i].end);
-      ranges = trimmed;
+  for (const range of ranges) {
+    let first = null;
+    let last = null;
+    for (let t = Math.ceil(range.start / 5) * 5; t + span <= range.end && t + span <= 1440; t += 5) {
+      if (!eqContext.available(equipment, pools, t, span)) {
+        equipmentBusy = true;
+        continue;
+      }
+      if (first === null || t !== last + 5) {
+        if (first !== null) availableRanges.push({ start: first, end: last + span });
+        first = t;
+      }
+      last = t;
     }
+    if (first !== null) availableRanges.push({ start: first, end: last + span });
   }
-  // Отдаём модели ТОЛЬКО slots — детерминированные старты, куда услуга влезает
-  // целиком. Раньше рядом возвращались free_ranges («сырые» окна кресла до
-  // фильтра длительности, «для ответа пациенту»), но слабая модель цитировала и
-  // округляла их границы как время записи: инцидент 2026-07-28 — окно с 14:40
-  // названо пациенту «14:00», create_booking упал «время недоступно» → ложная
-  // эскалация. Единственный допустимый источник предлагаемого времени — slots.
-  let slots = rangesToSlots(ranges, date, DEFAULT_STEP_MIN, svcDurationMin,
-    { edgeStep: svcDurationMin ? EDGE_STEP_MIN : 0 });
-  // seance_length — как у get_parallel_slots: create_booking без него ловил 422
-  // на салонах с выключенной онлайн-записью.
-  if (svcDurationMin) {
-    slots = slots.map(s => ({ ...s, seance_length: svcDurationMin * 60 }));
-  }
-  const out = { slots, source: 'schedule' };
-  if (equipmentBusy) out.equipment_busy = true;   // часть окон срезана занятым аппаратом
-  const ranked = dropDisallowedStarts(out, date, nowMs);
-  // Плотность считаем ПОСЛЕ lead-time и ПОСЛЕ вычета занятого оборудования:
-  // иначе порекомендуем старт, который сам же отфильтровали, и create_booking
-  // упрётся в save_if_busy:false уже после согласования времени с пациентом.
-  applyOffer(ranked, ranked.slots, density.seancesToBusy(seances),
-    // Пустая сетка = мастер в этот день не работает (тогда и слотов нет), а не
-    // «свободен весь день» — тот же водораздел, что в booking-ветке выше.
-    { busyKnown: Array.isArray(seances) && seances.length > 0, dayPart, durationMin: svcDurationMin });
-  return ranked;
+  const slots = rangesToSlots(availableRanges, date, DEFAULT_STEP_MIN, span, { edgeStep: EDGE_STEP_MIN })
+    .map(slot => ({ ...slot, seance_length: duration * 60 }));
+  const out = dropDisallowedStarts({ slots, source: 'schedule' }, date, nowMs);
+  if (equipmentBusy) out.equipment_busy = true;
+  applyOffer(out, out.slots, busy, { busyKnown: true, dayPart, durationMin: duration });
+  return out;
 }
 
 // Решение «что предложить» приезжает из чистого модуля, а тут только раскладывается
@@ -461,28 +372,14 @@ async function findAlternativeStaff(salon, filter, staffList, staffId, serviceId
   // обо ВСЕХ исполнителях услуги, а перебираем мы максимум MAX_ALT_STAFF.
   const others = eligible.slice(0, MAX_ALT_STAFF);
   if (!others.length) return null;
-  const checked = await Promise.all(others.map(async (m) => {
-    try {
-      // В booking-ветке computeStaffSlots делает ДОПОЛНИТЕЛЬНЫЙ запрос сетки на
-      // КАЖДОГО мастера (до MAX_ALT_STAFF штук) — цена осознанная: offer_slots
-      // нужен по каждому специалисту отдельно, плотность считается по ЕГО дню.
-      const r = await computeStaffSlots(salon, m.yc_id, serviceId, date, nowMs, dayPart, rec);
-      const item = { staff_yc_id: m.yc_id, name: m.name, slots: r.slots || [], offer_slots: r.offer_slots || [] };
-      if (r.free_day) item.free_day = true;   // весь день свободен — времени по нему не называем
-      return item;
-    } catch (_) { return null; }   // сбой по одному мастеру не валит весь ответ
+  const checked = await Promise.all(others.map(async m => {
+    const r = await computeStaffSlots(salon, m.yc_id, serviceId, date, nowMs, dayPart, rec, m.duration_min);
+    return { staff_yc_id: m.yc_id, name: m.name, slots: r.slots, offer_slots: r.offer_slots || [],
+      ...(r.free_day ? { free_day: true } : {}) };
   }));
-  const reachable = checked.filter(Boolean);
-  const withSlots = reachable.filter(a => a.slots.length);
+  const withSlots = checked.filter(option => option.slots.length);
   if (withSlots.length) return { alternative_staff: withSlots };
-  // Сказать «ни у кого» можно, только когда проверка РЕАЛЬНО состоялась по всем:
-  // все подходящие исполнители попали в перебор (кап никого не срезал) И каждый
-  // ответил. Непроверенный мастер выглядит снаружи ровно как занятый — выдать его
-  // за занятого значит соврать пациенту от лица клиники.
-  if (reachable.length === others.length && others.length === eligible.length) {
-    return { no_alternative_staff: true };
-  }
-  return null;
+  return others.length === eligible.length ? { no_alternative_staff: true } : null;
 }
 
 // YYYY-MM-DD + n дней. Москва — фиксированный UTC+3 без перехода на летнее время,
@@ -504,7 +401,7 @@ function patientSelectedStaff(texts, staffList, staffId) {
   return false;
 }
 
-async function findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart) {
+async function findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart, staffDuration) {
   const end = addDays(date, SCHEDULE_HORIZON_DAYS);
   let checkedUntil = date;
   try {
@@ -516,7 +413,7 @@ async function findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart) 
       if (!row || ![0, 1, true, false].includes(row.is_working) || !Array.isArray(row.slots)) break;
       if (row.is_working && !row.slots.length) break;
       if (staffSchedule.isWorkingRow(row)) {
-        const result = await computeStaffSlots(salon, staffId, serviceId, next, nowMs, dayPart, null);
+        const result = await computeStaffSlots(salon, staffId, serviceId, next, nowMs, dayPart, null, staffDuration);
         if (result.staff_mismatch || result.error) break;
         const slots = density.filterByDayPart(result.slots, dayPart)
           .filter(slot => /^\d{2}:\d{2}$/.test(slot.time) && slot.datetime?.startsWith(next + 'T'))
@@ -526,30 +423,14 @@ async function findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart) 
       checkedUntil = next;
     }
   } catch (_) {
-    // Only the contiguous, successfully checked prefix can be reported as full.
+    return { checked_until: checkedUntil, incomplete: true, schedule_unavailable: true };
   }
   return { checked_until: checkedUntil, incomplete: checkedUntil < end };
 }
 
-// Работает ли мастер в этот день — спрашиваем ТОЛЬКО когда слотов не нашлось:
-// на счастливом пути это лишний запрос в YClients на каждом ходу каждого диалога.
-// Строго best-effort: сбой графика оставляет выдачу ровно такой, какой она была
-// до фикса. Выдуманный отпуск дороже неназванного — это тот же класс ошибки, что
-// «это время только что заняли» (инцидент 2026-07-31).
 async function describeStaffSchedule(salon, staffId, date) {
-  try {
-    const rows = await shifts.getStaffSchedule(salon, staffId, date, addDays(date, SCHEDULE_HORIZON_DAYS));
-    return staffSchedule.summarizeWorkingDays(rows, { date });
-  } catch (_) {
-    return { unknown: true };
-  }
-}
-
-// Салон с токенами YClients. Обе ветки run() ходят в БД ПОСЛЕ своих проверок
-// (filtered/staff_mismatch отвечают, не дёргая базу), поэтому запрос нельзя поднять
-// выше ветвления — но и копировать его дважды незачем.
-async function loadSalon(salonId, date) {
-  return shifts.loadSalon(db.one, salonId, date, addDays(date, SCHEDULE_HORIZON_DAYS));
+  const rows = await shifts.getStaffSchedule(salon, staffId, date, addDays(date, SCHEDULE_HORIZON_DAYS));
+  return staffSchedule.summarizeWorkingDays(rows, { date });
 }
 
 // Пациент мастера не называл → окна считаем у ВСЕХ исполнителей услуги, а выбор
@@ -569,36 +450,15 @@ async function computeStaffOptions(salon, filter, staffList, serviceId, date, no
     // тихо исчезла бы.
     .sort((a, b) => Number(a.yc_id) - Number(b.yc_id));
   const candidates = eligible.slice(0, MAX_STAFF_OPTIONS);
-  const checked = await Promise.all(candidates.map(async (m) => {
-    try {
-      // В booking-ветке computeStaffSlots делает ДОПОЛНИТЕЛЬНЫЙ запрос сетки на
-      // КАЖДОГО мастера (до MAX_STAFF_OPTIONS штук) — цена осознанная: offer_slots
-      // нужен по каждому специалисту отдельно, плотность считается по ЕГО дню.
-      const r = await computeStaffSlots(salon, m.yc_id, serviceId, date, nowMs, dayPart, rec);
-      const item = {
-        staff_yc_id: m.yc_id, name: m.name, position: null,
-        slots: r.slots || [], offer_slots: r.offer_slots || [],
-      };
-      if (r.free_day) item.free_day = true;   // весь день свободен — времени по нему не называем
-      return item;
-    } catch (_) { return null; }   // сбой по одному мастеру не валит весь ответ
+  const checked = await Promise.all(candidates.map(async m => {
+    const r = await computeStaffSlots(salon, m.yc_id, serviceId, date, nowMs, dayPart, rec, m.duration_min);
+    return { staff_yc_id: m.yc_id, name: m.name, position: null, slots: r.slots,
+      offer_slots: r.offer_slots || [], ...(r.free_day ? { free_day: true } : {}) };
   }));
-  const reachable = checked.filter(Boolean);
-  const options = reachable
-    .filter(o => o.slots.length)
-    // Ближайшее окно — первым. Порядок детерминированный: тай-брейк по yc_id
-    // (Number по той же причине, что и в сортировке кандидатов выше).
+  const options = checked.filter(o => o.slots.length)
     .sort((a, b) => (toMin(a.slots[0].time) - toMin(b.slots[0].time))
       || (Number(a.staff_yc_id) - Number(b.staff_yc_id)));
-  // Наружу отдаём три РАЗНЫХ числа, потому что пустой список окон имеет три разные
-  // причины, и только одна из них — «занято»:
-  //   total    — сколько исполнителей у услуги вообще подходит (после фильтра админки);
-  //   checked  — скольких мы успели спросить (кап MAX_STAFF_OPTIONS режет остальных);
-  //   reachable— сколько из спрошенных реально ответили (остальные — сбой YClients).
-  // Мастер непроверенный и мастер недостижимый выпадают из выдачи ровно так же, как
-  // занятый, и по одному пустому списку их не различить. Ровно та же развилка, что у
-  // findAlternativeStaff — две ветки одного файла обязаны лечить это одинаково.
-  return { options, reachable: reachable.length, checked: candidates.length, total: eligible.length };
+  return { options, checked: candidates.length, total: eligible.length };
 }
 
 // Должность — из карточки сотрудника (то же поле, что отдаёт list_staff): хинт требует
@@ -618,7 +478,7 @@ async function attachPositions(salonId, options) {
   } catch (_) { /* без должности реплика просто короче */ }
 }
 
-async function run(salonId, input, ctx = {}) {
+async function search(salonId, input, ctx = {}) {
   const serviceId = input && input.service_yc_id;
   const staffId = input && input.staff_yc_id;
   const date = input && input.date;
@@ -651,7 +511,7 @@ async function run(salonId, input, ctx = {}) {
   }
   // Мастер не назван — считаем окна у всех исполнителей услуги (выбор за пациентом).
   if (!staffId) {
-    const filter = await settings.loadServiceFilterSafe(salonId);
+    const filter = await settings.loadServiceFilter(salonId);
     // Услугу, скрытую админкой ЦЕЛИКОМ, отсекаем ДО каталога и БД — тем же мягким
     // ответом, что и одномастерная ветка. Через isBookable отфильтровались бы ВСЕ
     // кандидаты, и наружу ушёл бы пустой выбор, который читается как «нет времени»:
@@ -659,10 +519,7 @@ async function run(salonId, input, ctx = {}) {
     // это «предлагать нельзя вообще», а не «на этот день никого нет».
     if (!svcFilter.decideServiceVisible(filter, serviceId)) return { slots: [], filtered: true };
     const chk = await staffGuard.checkStaffPerformsService(salonId, serviceId, 0);
-    // Каталог не отдал исполнителей (fail-open предпроверки: сбой YClients или услуги
-    // нет в каталоге) — перебирать некого. Отдать пустой выбор нельзя: он неотличим от
-    // «на этот день никого нет», и модель начнёт предлагать другие даты, которых тоже
-    // не проверить. Просим повторить вызов с конкретным мастером — id есть в каталоге.
+    // A catalog entry without eligible performers cannot be offered.
     if (!chk.staffList || !chk.staffList.length) {
       return { error: 'Не удалось получить список исполнителей услуги. Вызови get_available_slots ещё раз, ' +
         'указав конкретный staff_yc_id (id мастера — в колонке мастеров строки услуги в каталоге).' };
@@ -676,15 +533,12 @@ async function run(salonId, input, ctx = {}) {
         if (!candidates.length) return { ...recordStaffMismatch(perf), staff_options: [] };
       }
     }
-    const salon = await loadSalon(salonId, date);
-    if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
-    const { options, reachable, checked, total } = await computeStaffOptions(salon, filter, candidates, serviceId, date, nowMs, dayPart, rec);
+    const salon = await shifts.loadSalon(db.one, salonId);
+    if (!salon) return shifts.readError();
+    const { options, checked, total } = await computeStaffOptions(salon, filter, candidates, serviceId, date, nowMs, dayPart, rec);
     if (options.length) {
       await attachPositions(salonId, options);
-      // «Один специалист» законно ровно там же, где законно «ни у кого»: кап никого не
-      // срезал (checked === total) И все спрошенные ответили (reachable === checked).
-      // Иначе единственность — выдумка о клинике поверх непроверенных мастеров.
-      const exhaustive = reachable === checked && checked === total;
+      const exhaustive = checked === total;
       let hint = options.length > 1 ? HINT_STAFF_CHOICE
         : (exhaustive ? HINT_STAFF_SINGLE : HINT_STAFF_ONE_OF_PARTIAL);
       // Хоть у одного мастера день пустой — базовый хинт («назови время из его
@@ -695,29 +549,16 @@ async function run(salonId, input, ctx = {}) {
         ? { staff_options: options, hint, day_part_inferred: inferredDayPart }
         : { staff_options: options, hint }, rec);
     }
-    // Пустой список окон САМ ПО СЕБЕ не означает «времени нет»: недостижимый мастер
-    // (сбой YClients) выпадает из выдачи так же, как занятый. Утверждать «свободного
-    // времени нет ни у кого» можно ТОЛЬКО когда все кандидаты реально ответили —
-    // иначе это выдуманная причина отказа от лица клиники (тот же класс, что инцидент
-    // 2026-07-31 с «это время только что заняли»).
-    // Кандидатов не осталось после фильтра админки (скрыты пары со ВСЕМИ мастерами,
-    // хотя услуга целиком не скрыта) — спрашивать было некого, и это решение салона,
-    // а не сбой. Ответ тот же мягкий, что у скрытой услуги.
     if (!total) return { slots: [], filtered: true };
-    if (!reachable) return { error: ERR_STAFF_UNREACHABLE };
-    // «Ни у кого» законно ровно в одном случае: кап никого не срезал (checked === total)
-    // И все спрошенные ответили (reachable === checked). Услугу может вести пятеро, а
-    // спрашиваем мы троих — молчание про 4-го и 5-го нельзя выдавать за занятость
-    // клиники: это дословный повтор инцидента 2026-08-01 («а почему к Тане не
-    // предлагаешь?»), только на дефолтном пути любого «а когда можно?».
-    if (reachable < checked || checked < total) return { staff_options: [], hint: HINT_STAFF_PARTIAL };
+    // A capped search cannot establish that all specialists are unavailable.
+    if (checked < total) return { staff_options: [], hint: HINT_STAFF_PARTIAL };
     return { staff_options: [], no_staff_available: true, hint: HINT_NO_STAFF };
   }
   // Скрытую услугу/пару не предлагаем (мягкий пустой ответ, без «технических сложностей»).
   let filter = {};
   let staffList = [];
   if (serviceId) {
-    filter = await settings.loadServiceFilterSafe(salonId);
+    filter = await settings.loadServiceFilter(salonId);
     if (!svcFilter.isBookable(filter, serviceId, staffId)) {
       return { slots: [], filtered: true };
     }
@@ -746,16 +587,16 @@ async function run(salonId, input, ctx = {}) {
       }
     }
   }
-  const salon = await loadSalon(salonId, date);
-  if (!salon || !salon.yclients_company_id) return { error: 'YClients не подключён для салона.' };
+  const salon = await shifts.loadSalon(db.one, salonId);
+  if (!salon) return shifts.readError();
   try {
-    const out = await computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart, rec);
+    const performer = staffList.find(m => String(m.yc_id) === String(staffId));
+    const out = await computeStaffSlots(salon, staffId, serviceId, date, nowMs, dayPart, rec, performer?.duration_min);
     if (inferredDayPart) out.day_part_inferred = inferredDayPart;
     // Имя запрошенного мастера едет рядом с его слотами — оно нужно reply-guard'у
     // (checkStaffAttribution): без него оркестратор знает, что выдача пуста, но не
     // знает, ЧЬЯ, и приписанное чужое время сверять не с чем (инцидент 10.08).
-    // Каталог мог не отдать исполнителей (fail-open предпроверки) — тогда поля нет.
-    const staffName = (staffList.find(m => String(m.yc_id) === String(staffId)) || {}).name || null;
+    const staffName = performer?.name || null;
     if (staffName) out.staff_name = staffName;
     if (out.slots.length) {
       // Названное пациентом свободное время — ДО хинтов: оно снимает free_day, и
@@ -772,7 +613,8 @@ async function run(salonId, input, ctx = {}) {
     }
     if (!rec && !ctx.rescheduleRequested && !out.staff_mismatch && staffName
         && patientSelectedStaff(ctx.patientRecentTexts, staffList, staffId)) {
-      out.next_opening = await findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart);
+      out.next_opening = await findNextOpening(salon, staffId, serviceId, date, nowMs, dayPart, performer?.duration_min);
+      if (out.next_opening.schedule_unavailable) return shifts.readError();
       return out;
     }
     // У запрошенного мастера на эту дату пусто → сразу подсвечиваем альтернативу:
@@ -783,6 +625,7 @@ async function run(salonId, input, ctx = {}) {
       findAlternativeStaff(salon, filter, staffList, staffId, serviceId, date, nowMs, dayPart, rec),
       describeStaffSchedule(salon, staffId, date),
     ]);
+    if (sched.unknown) return shifts.readError();
     if (alt && alt.alternative_staff) {
       out.alternative_staff = alt.alternative_staff;
       out.hint = 'У выбранного мастера на эту дату свободного времени нет, но ЭТУ ЖЕ услугу в этот день ' +
@@ -818,8 +661,16 @@ async function run(salonId, input, ctx = {}) {
       out.hint = out.hint ? `${notWorking} ${out.hint}` : notWorking;
     }
     return decorateRecord(out, rec);
-  } catch (e) {
-    return { error: `Не удалось получить слоты: ${e.message}` };
+  } catch (_) {
+    return shifts.readError();
+  }
+}
+
+async function run(salonId, input, ctx) {
+  try {
+    return await search(salonId, input, ctx);
+  } catch (_) {
+    return shifts.readError();
   }
 }
 

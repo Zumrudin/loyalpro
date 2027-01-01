@@ -19,7 +19,7 @@ const written = () => db.query.mock.calls.find(([sql]) => /INSERT INTO notificat
 describe('getSettings', () => {
   test('строки нет → дефолты, режим off (ничего не уходит без явного включения)', async () => {
     const s = await settings.getSettings(1);
-    expect(s).toMatchObject({ salon_id: 1, mode: 'off', event_source: 'yclients', source_version: 1, prefer_last_channel: true, quiet_from: '21:00', quiet_to: '09:00',
+    expect(s).toMatchObject({ salon_id: 1, mode: 'off', event_source: 'loyalpro', source_version: 1, prefer_last_channel: true, quiet_from: '21:00', quiet_to: '09:00',
       default_channels: ['tdlib', 'whatsapp', 'max'], rating_escalate_low: true });
     expect(s.confirm_reply_text).toMatch(/подтверждена/);
   });
@@ -95,7 +95,7 @@ describe('updateSettings', () => {
     const changeMode = require('./services/notifications/source-switch').changeMode;
     db.oneOrNone.mockImplementation(async (sql, [salonId]) =>
       salonId === 2 ? { mode: 'shadow', event_source: 'loyalpro', source_version: 3 } : null);
-    expect(await settings.getSettings(1)).toMatchObject({ event_source: 'yclients', source_version: 1 });
+    expect(await settings.getSettings(1)).toMatchObject({ event_source: 'loyalpro', source_version: 1 });
     expect(await settings.updateSettings(2, { mode: 'live' }))
       .toMatchObject({ event_source: 'loyalpro', source_version: 3 });
     expect(changeMode).toHaveBeenCalledWith(2, 'shadow', 'live', expect.any(Function));

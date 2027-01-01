@@ -1,5 +1,5 @@
 'use strict';
-// Зачисление в программы заботы. Триггер — вебхук записи, у которой визит
+// Зачисление в программы заботы по сохранённому событию записи, у которой визит
 // СОСТОЯЛСЯ: attendance=1 ИЛИ paid_full=1 (именно ИЛИ — кэшбэчный критерий
 // «оплачено деньгами» тут не годится: визит с оплатой бонусами тоже
 // заслуживает заботы). Дедуп повторных доставок — UNIQUE (program_id, record_id).
@@ -12,10 +12,11 @@
 // Отмена записи / неявка (delete-вебхук или attendance=-1) гасит уже
 // зачисленные цепочки этой записи — см. classifyRecordEvent('unenroll').
 
-const { db } = require('../../db');
-const { evaluateRule, getServiceCategoryMap } = require('../notifications');
+const { db: storage } = require('../../db');
+const { evaluateRule } = require('../notifications');
 const { normalizePhoneKey } = require('../agent-gate');
-const { parseVisitAt, computeScheduledAt } = require('./schedule');
+const { computeScheduledAt } = require('./schedule');
+const { loadCategoryMap, visitAt: journalVisitAt } = require('./context');
 const { createLogger } = require('../../logger');
 
 const log = createLogger('CareEnroll');
@@ -50,7 +51,7 @@ function classifyRecordEvent(data, payloadStatus) {
  * Останавливает все активные enrollment'ы этой записи (любых программ салона)
  * и отменяет их ещё не отправленные касания. Вызывается на 'unenroll'.
  */
-async function stopEnrollmentsForRecord(salon, ycRecordId, reason) {
+async function stopEnrollmentsForRecord(db, salon, ycRecordId, reason) {
   const rows = await db.any(
     `UPDATE care_enrollments
         SET status = 'stopped', status_reason = $3, updated_at = NOW()
@@ -62,24 +63,39 @@ async function stopEnrollmentsForRecord(salon, ycRecordId, reason) {
   await db.query(
     `UPDATE care_touch_sends
         SET status = 'cancelled', decision_reason = $2
-      WHERE enrollment_id = ANY($1::bigint[]) AND status = 'scheduled'`,
-    [rows.map(r => r.id), `enrollment stopped: ${reason}`]
+      WHERE enrollment_id = ANY($1::bigint[]) AND status = 'scheduled' AND salon_id = $3`,
+    [rows.map(r => r.id), `enrollment stopped: ${reason}`, salon.id]
   );
   log.info(`record=${ycRecordId}: ${reason} — остановлены enrollments [${rows.map(r => r.id).join(',')}]`);
 }
 
-/**
- * Вызывается из routes/webhook.js на resource==='record' (любой status —
- * attendance проставляют апдейтом после визита, а отмена приходит отдельным
- * status='delete' или апдейтом с attendance=-1). Ошибки ловит вызывающий.
- */
-async function handleRecordEvent(salon, payload) {
-  const data = (payload && payload.data) || {};
-  if (!data.id) return;
+function localClientId(data) {
+  return data.local_client_id ?? data.client?.localId;
+}
+
+async function enrollmentContact(db, salonId, data) {
+  const localId = localClientId(data);
+  const snapshotPhone = normalizePhoneKey(data.client?.phone);
+  if (!snapshotPhone && localId == null) return null;
+  const client = localId != null
+    ? await db.oneOrNone(`SELECT id, phone, yclients_client_id, is_blacklisted FROM clients
+        WHERE salon_id = $1 AND id = $2`, [salonId, localId])
+    : await db.oneOrNone(`SELECT id, phone, yclients_client_id, is_blacklisted FROM clients
+        WHERE salon_id = $1 AND (yclients_client_id = $2 OR phone = $3)
+        ORDER BY (yclients_client_id = $2) DESC NULLS LAST LIMIT 1`, [salonId, data.client?.id, snapshotPhone]);
+  if ((localId != null && !client) || client?.is_blacklisted) return null;
+  const phone = localId != null && client.phone ? normalizePhoneKey(client.phone) : snapshotPhone;
+  return phone ? { client, phone } : null;
+}
+
+async function handleRecordEvent(salon, payload, { db = storage } = {}) {
+  const data = payload?.data || {};
+  const recordId = Number(data.id);
+  if (!Number.isSafeInteger(recordId) || recordId === 0) return;
 
   const kind = classifyRecordEvent(data, payload && payload.status);
   if (kind === 'unenroll') {
-    await stopEnrollmentsForRecord(salon, data.id, 'запись отменена/неявка');
+    await stopEnrollmentsForRecord(db, salon, recordId, 'запись отменена/неявка');
     return;
   }
   if (kind !== 'enroll') return;
@@ -99,11 +115,9 @@ async function handleRecordEvent(salon, payload) {
 
   const serviceIds = (Array.isArray(data.services) ? data.services : [])
     .map(s => s && s.id).filter(v => v != null);
-  // getServiceCategoryMap принимает ПОЛНЫЙ объект салона (нужны .id и
-  // .yclients_company_id), не salonId — см. контракт в services/notifications.js.
-  const catMap = await getServiceCategoryMap(salon).catch(() => new Map());
+  const catMap = await loadCategoryMap(salon.id, db);
   const ctx = {
-    staffId: data.staff && data.staff.id != null ? data.staff.id : null,
+    staffId: data.staff_id ?? data.staff?.id ?? null,
     serviceIds,
     categoryIds: [...new Set(serviceIds.map(id => catMap.get(String(id))).filter(Boolean))],
   };
@@ -116,24 +130,10 @@ async function handleRecordEvent(salon, payload) {
     return;
   }
 
-  const phone = normalizePhoneKey(data.client && data.client.phone);
-  if (!phone) { log.info(`record=${data.id}: нет телефона клиента — забота невозможна`); return; }
-
-  // Фолбэк по телефону: несинкнутый в clients клиент (yclients_client_id ещё
-  // не проставлен строке) не должен проскакивать мимо ЧС — приоритет у
-  // точного совпадения по yclients_client_id, если оно есть.
-  const client = await db.oneOrNone(
-    `SELECT id, name, is_blacklisted FROM clients
-      WHERE salon_id = $1 AND (yclients_client_id = $2 OR phone = $3)
-      ORDER BY (yclients_client_id = $2) DESC NULLS LAST
-      LIMIT 1`,
-    [salon.id, data.client && data.client.id, phone]
-  );
-  if (client && client.is_blacklisted) {
-    log.info(`record=${data.id}: клиент в ЧС — не зачисляем`); return;
-  }
-
-  const visitAt = parseVisitAt(data.date);
+  const contact = await enrollmentContact(db, salon.id, data);
+  if (!contact) return;
+  const { client, phone } = contact;
+  const visitAt = journalVisitAt(data);
   const servicesJson = JSON.stringify((Array.isArray(data.services) ? data.services : [])
     .map(s => ({ id: s && s.id, title: s && s.title })).filter(s => s.title));
 
@@ -163,8 +163,8 @@ async function handleRecordEvent(salon, payload) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
        ON CONFLICT (program_id, yclients_record_id) DO NOTHING
        RETURNING id`,
-      [salon.id, p.id, client ? client.id : null, phone, data.id,
-       visitAt, (data.staff && data.staff.id) || null, (data.staff && data.staff.name) || null,
+      [salon.id, p.id, client ? client.id : null, phone, recordId,
+       visitAt, ctx.staffId, data.staff?.name || null,
        servicesJson]
     );
 
@@ -180,8 +180,8 @@ async function handleRecordEvent(salon, payload) {
       // следующей же доставке.
       const existing = await db.oneOrNone(
         `SELECT id, status FROM care_enrollments
-          WHERE program_id = $1 AND yclients_record_id = $2`,
-        [p.id, data.id]
+          WHERE salon_id = $1 AND program_id = $2 AND yclients_record_id = $3`,
+        [salon.id, p.id, recordId]
       );
       if (!existing) continue; // не должно случиться (UNIQUE только что сработал), но не падаем
       if (existing.status !== 'active') {
@@ -215,8 +215,8 @@ async function handleRecordEvent(salon, payload) {
         await db.query(
           `UPDATE care_touch_sends
               SET status = 'cancelled', decision_reason = 'enrollment superseded'
-            WHERE enrollment_id = ANY($1::bigint[]) AND status = 'scheduled'`,
-          [old.map(o => o.id)]
+            WHERE enrollment_id = ANY($1::bigint[]) AND status = 'scheduled' AND salon_id = $2`,
+          [old.map(o => o.id), salon.id]
         );
         log.info(`программа #${p.id}: superseded=[${old.map(o => o.id)}]`);
       }
@@ -246,4 +246,6 @@ module.exports = {
   isVisitCompleted,
   classifyRecordEvent,
   handleRecordEvent,
+  enrollmentContact,
+  localClientId,
 };

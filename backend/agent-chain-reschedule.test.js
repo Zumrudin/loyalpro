@@ -10,12 +10,15 @@ const chain = [
 ];
 const bookings = chain.map((l, i) => ({ record_id: 501 + i, service_yc_ids: [l.service_yc_id],
   datetime: '2026-10-01T15:00:00+03:00', staff_yc_id: l.staff_yc_id }));
-const ctx = () => ({ dialogKey: 'chain-test', clientPhone: 'test-owner', nowMs: NOW,
+const ctx = () => ({ dialogKey: 'chain-test', clientPhone: '70000000000', nowMs: NOW,
   liveBookings: bookings.map(b => ({ ...b })), patientLastText: 'Да',
   previousAssistantText: 'Перенести существующие записи на 2 октября: 15:00 у Анны, затем 15:30 у Марии?',
 });
-const deps = () => ({ createBooking: jest.fn(), modifyServices: jest.fn(),
-  rescheduleBooking: jest.fn(async (_salon, input) => ({ rescheduled: true, record_id: input.record_id, datetime: input.datetime })),
+const deps = () => ({
+  prepareCreate: jest.fn(async (_salon, input) => ({ draft: { serviceYcId: input.service_yc_id } })),
+  saveCreates: jest.fn(async (_salon, drafts) => ({ results: drafts.map((_draft, i) => ({ record_id: -900 - i, created: true })) })),
+  prepareMove: jest.fn(async (_salon, draft) => ({ session: { recordId: draft.recordId }, draft })),
+  saveMoves: jest.fn(async (_salon, moves) => ({ records: moves.map(({session}) => ({ record_id: session.recordId })) })),
 });
 beforeEach(() => {
   offers._reset();
@@ -27,19 +30,18 @@ test('confirmed transfer preserves both original IDs and never creates records',
   const result = await tool.run(1, { option_id: 'o1' }, ctx(), d);
   expect(result).toMatchObject({ booked_all: true, rescheduled: true });
   expect(result.records.map(r => r.record_id)).toEqual([501, 502]);
-  expect(d.rescheduleBooking.mock.calls.map(c => c[1])).toEqual(chain.map((l, i) => ({
-    record_id: 501 + i, datetime: l.datetime, staff_yc_id: l.staff_yc_id, seance_length: l.seance_length,
+  expect(d.prepareMove.mock.calls.map(c => c[1])).toEqual(chain.map((l, i) => expect.objectContaining({
+    recordId: 501 + i, datetime: l.datetime, staffYcId: l.staff_yc_id, expectedServiceYcIds: [l.service_yc_id],
+    expectedDatetime: bookings[i].datetime,
   })));
-  for (const call of d.rescheduleBooking.mock.calls) {
-    expect(call[0]).toBe(1);
-    expect(call[2].slotEvidence.has(call[1].datetime, { staffYcId: call[1].staff_yc_id })).toBe(true);
-    expect(call[2].slotEvidence.has(call[1].datetime, {
-      staffYcId: call[1].staff_yc_id, serviceYcIds: call[2].expectedServiceYcIds,
-    })).toBe(true);
-    expect(call[2].clientPhone).toBe('test-owner');
+  for (const [salonId, draft] of d.prepareMove.mock.calls) {
+    expect(salonId).toBe(1);
+    expect(draft.slotEvidence.has(draft.datetime, { staffYcId: draft.staffYcId, serviceYcIds: draft.expectedServiceYcIds })).toBe(true);
+    expect(draft.clientPhone).toBe('70000000000');
   }
-  expect(d.createBooking).not.toHaveBeenCalled();
-  expect(d.modifyServices).not.toHaveBeenCalled();
+  expect(d.saveMoves).toHaveBeenCalledTimes(1);
+  expect(d.prepareCreate).not.toHaveBeenCalled();
+  expect(d.saveCreates).not.toHaveBeenCalled();
   expect(confirmation.confirmationReply(result)).toMatch(/^Записи перенесены:/);
 });
 
@@ -48,8 +50,8 @@ test('a generic booking proposal requires explicit transfer confirmation before 
   const c = { ...ctx(), previousAssistantText: '2 октября: 15:00 у Анны, затем 15:30 у Марии. Записать?' };
   const result = await tool.run(1, { option_id: 'o1' }, c, d);
   expect(result).toMatchObject({ needs_confirmation: true, reschedule_confirmation: true, matching_option_ids: ['o1'] });
-  expect(d.createBooking).not.toHaveBeenCalled();
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
+  expect(d.prepareCreate).not.toHaveBeenCalled();
+  expect(d.prepareMove).not.toHaveBeenCalled();
 });
 
 test.each(['missing', 'unavailable', 'ambiguous', 'combined', 'partial', 'unknown-services', 'other-tenant'])
@@ -64,35 +66,34 @@ test.each(['missing', 'unavailable', 'ambiguous', 'combined', 'partial', 'unknow
   const d = deps();
   const result = await tool.run(kind === 'other-tenant' ? 2 : 1, { option_id: 'o1' }, c, d);
   expect(result.error).toBeTruthy();
-  expect(d.createBooking).not.toHaveBeenCalled();
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
+  expect(d.prepareCreate).not.toHaveBeenCalled();
+  expect(d.prepareMove).not.toHaveBeenCalled();
 });
 
 test('new booking with no existing visits still uses create, not transfer', async () => {
   const d = deps();
-  d.createBooking.mockResolvedValue({ created: true, record_id: 900 });
   const c = { ...ctx(), liveBookings: [], previousAssistantText: '2 октября: 15:00 у Анны, затем 15:30 у Марии. Записать?' };
   const result = await tool.run(1, { option_id: 'o1' }, c, d);
   expect(result.booked_all).toBe(true);
-  expect(d.createBooking).toHaveBeenCalledTimes(2);
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
+  expect(d.prepareCreate).toHaveBeenCalledTimes(2);
+  expect(d.prepareMove).not.toHaveBeenCalled();
 });
 
 test('transfer failure on the first link does not move the second or create a replacement', async () => {
   const d = deps();
-  d.rescheduleBooking.mockResolvedValue({ error: 'Отказ CRM' });
+  d.prepareMove.mockResolvedValue({ error: 'Отказ журнала' });
   const result = await tool.run(1, { option_id: 'o1' }, ctx(), d);
   expect(result).toMatchObject({ booked_all: false, partial: false, rescheduled: false, records: [] });
-  expect(d.rescheduleBooking).toHaveBeenCalledTimes(1);
-  expect(d.createBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove).toHaveBeenCalledTimes(1);
+  expect(d.prepareCreate).not.toHaveBeenCalled();
 });
 
 test('declining the offered transfer prevents all writes', async () => {
   const d = deps();
   const result = await tool.run(1, { option_id: 'o1' }, { ...ctx(), patientLastText: 'Нет, в другое время' }, d);
   expect(result.needs_confirmation).toBe(true);
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
-  expect(d.createBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove).not.toHaveBeenCalled();
+  expect(d.prepareCreate).not.toHaveBeenCalled();
 });
 
 test('a proposal explicitly excluding transfer cannot authorize it', async () => {
@@ -100,41 +101,39 @@ test('a proposal explicitly excluding transfer cannot authorize it', async () =>
   const c = { ...ctx(), previousAssistantText: 'Не будем переносить существующие записи. 2 октября: 15:00 у Анны, затем 15:30 у Марии. Записать?' };
   const result = await tool.run(1, { option_id: 'o1' }, c, d);
   expect(result.needs_confirmation).toBe(true);
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
-  expect(d.createBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove).not.toHaveBeenCalled();
+  expect(d.prepareCreate).not.toHaveBeenCalled();
 });
 
 test('expired chain cannot move existing visits', async () => {
   const d = deps();
   const result = await tool.run(1, { option_id: 'o1' }, { ...ctx(), nowMs: NOW + 31 * 60_000 }, d);
   expect(result.option_expired).toBe(true);
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove).not.toHaveBeenCalled();
 });
 
-test('partial failure is truthful and retry stays bound to original records', async () => {
+test('a batch conflict leaves both originals in place and the retry stays bound to them', async () => {
   const d = deps();
-  d.rescheduleBooking.mockResolvedValueOnce({ rescheduled: true, record_id: 501, datetime: chain[0].datetime })
-    .mockResolvedValueOnce({ error: 'Слот недоступен' });
+  d.saveMoves.mockResolvedValueOnce({ error: 'Слот недоступен' });
   const first = await tool.run(1, { option_id: 'o1' }, ctx(), d);
-  expect(first).toMatchObject({ booked_all: false, partial: true, rescheduled: true });
-  expect(first.records.map(r => r.record_id)).toEqual([501]);
-  expect(confirmation.confirmationReply(first)).toMatch(/^Удалось перенести только часть записей:/);
+  expect(first).toMatchObject({ booked_all: false, partial: false, rescheduled: false, records: [] });
   const second = await tool.run(1, { option_id: 'o1' }, ctx(), d);
   expect(second.booked_all).toBe(true);
-  expect(d.rescheduleBooking.mock.calls.map(c => c[1].record_id)).toEqual([501, 502, 501, 502]);
-  expect(d.createBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove.mock.calls.map(c => c[1].recordId)).toEqual([501, 502, 501, 502]);
+  expect(d.saveMoves).toHaveBeenCalledTimes(2);
+  expect(d.prepareCreate).not.toHaveBeenCalled();
 });
 
 test('a disappeared source cannot be silently replaced by a different record on retry', async () => {
   const d = deps();
   await tool.run(1, { option_id: 'o1' }, ctx(), d);
-  d.rescheduleBooking.mockClear();
+  d.prepareMove.mockClear();
   const c = ctx();
   c.liveBookings[0].record_id = 999;
   const result = await tool.run(1, { option_id: 'o1' }, c, d);
   expect(result.error).toBeTruthy();
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
-  expect(d.createBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove).not.toHaveBeenCalled();
+  expect(d.prepareCreate).not.toHaveBeenCalled();
 });
 
 
@@ -144,15 +143,15 @@ test('semantic chain transfer accepts natural consent and old/new dates, preserv
     previousAssistantText: 'Перенести записи с 1 октября на 2 октября: 15:00 у Анны, затем 15:30 у Марии?' };
   const result = await tool.run(1, { option_id: 'o1', patient_confirmed: true }, c, d);
   expect(result).toMatchObject({ booked_all: true, rescheduled: true });
-  expect(d.rescheduleBooking.mock.calls.map(call => call[1].record_id)).toEqual([501, 502]);
-  expect(d.createBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove.mock.calls.map(call => call[1].recordId)).toEqual([501, 502]);
+  expect(d.prepareCreate).not.toHaveBeenCalled();
 });
 test('semantic flag does not turn consent to creation into consent to a transfer', async () => {
   const d = deps();
   const result = await tool.run(1, { option_id: 'o1', patient_confirmed: true },
     { ...ctx(), previousAssistantText: '2 октября: 15:00 у Анны, затем 15:30 у Марии. Записать?' }, d);
   expect(result.reschedule_confirmation).toBe(true);
-  expect(d.rescheduleBooking).not.toHaveBeenCalled();
+  expect(d.prepareMove).not.toHaveBeenCalled();
 });
 
 // Регрессия 2026-10-02: услуга варианта уже записана → вопрос пациенту, а не тупик
@@ -166,8 +165,8 @@ describe('услуга варианта уже записана у пациен�
     const result = await tool.run(1, { option_id: 'o1' }, askCtx(), d);
     expect(result).toMatchObject({ needs_confirmation: true, existing_overlap: true, matching_option_ids: ['o1'] });
     expect(result.existing_records.map(r => r.record_id)).toEqual([501]);
-    expect(d.createBooking).not.toHaveBeenCalled();
-    expect(d.rescheduleBooking).not.toHaveBeenCalled();
+    expect(d.prepareCreate).not.toHaveBeenCalled();
+    expect(d.prepareMove).not.toHaveBeenCalled();
   });
 
   test('одна запись с обеими услугами тоже уточняется, а не блокируется', async () => {
@@ -178,14 +177,13 @@ describe('услуга варианта уже записана у пациен�
 
   test('явное «дополнительно, прежнюю оставьте» после вопроса создаёт новый визит', async () => {
     const d = deps();
-    d.createBooking.mockResolvedValue({ created: true, record_id: 900 });
-    const result = await tool.run(1, { option_id: 'o1', patient_confirmed: true }, askCtx({
+      const result = await tool.run(1, { option_id: 'o1', patient_confirmed: true }, askCtx({
       patientLastText: 'Дополнительный визит, прежнюю запись оставьте',
       previousAssistantText: 'Перенести её на новое время или оформить дополнительный визит, сохранив прежнюю запись? 2 октября: 15:00 у Анны, затем 15:30 у Марии.',
     }), d);
     expect(result.booked_all).toBe(true);
-    expect(d.createBooking).toHaveBeenCalledTimes(2);
-    expect(d.rescheduleBooking).not.toHaveBeenCalled();
-    expect(d.createBooking.mock.calls[0][1].patient_confirmed).toBe(true);
+    expect(d.prepareCreate).toHaveBeenCalledTimes(2);
+    expect(d.prepareMove).not.toHaveBeenCalled();
+    expect(d.prepareCreate.mock.calls[0][1].patient_confirmed).toBe(true);
   });
 });

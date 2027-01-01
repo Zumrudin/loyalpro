@@ -786,7 +786,7 @@ async function ntOpenSettings() {
   ntRenderCascade();
   document.getElementById('ntsPreferLast').checked = s.prefer_last_channel !== false;
   set('ntsMode', s.mode);
-  set('ntsSource', s.event_source || 'yclients');
+  set('ntsSource', 'loyalpro');
   set('ntsPilotPhones', ntPilotPhonesText(s.pilot_phones));
   set('ntsQuietFrom', s.quiet_from);
   set('ntsQuietTo', s.quiet_to);
