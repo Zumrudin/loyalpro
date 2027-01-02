@@ -38,6 +38,9 @@ const viewSheet = prescriptionAccess();
 const editSheet = prescriptionAccess(true);
 const forEmployee = (req, data) => req.appointmentAccess.viewPhone ? data : redactPhones(data);
 
+// PostgreSQL DATE represents a calendar day. A JS Date would serialize
+// Moscow midnight as the previous UTC day when the editor reads it.
+const courseDates = "to_char(p.start_date,'YYYY-MM-DD') AS start_date, to_char(p.end_date,'YYYY-MM-DD') AS end_date";
 const journalRole = requireRole('owner', 'admin', 'admin_cashier', 'specialist');
 
 async function visitScope(req) {
@@ -290,7 +293,7 @@ router.get('/', auth, allowPrescriptionList, viewSheet, async (req, res) => {
     const offset = (parseInt(page) - 1) * parseInt(limit);
     const rows = await db.any(
       `SELECT p.id, p.created_at, p.updated_at, p.notes,
-              p.start_date, p.end_date, r.id AS record_id, -p.journal_create_id AS journal_record_id,
+              ${courseDates}, r.id AS record_id, -p.journal_create_id AS journal_record_id,
               c.id as client_id, c.name as client_name, c.phone as client_phone,
               u.name as specialist_name, u.position as specialist_position,
               (
@@ -485,7 +488,7 @@ require('./home-care-template-settings').registerSettings(router, '/template-set
 router.get('/:id', auth, viewSheet, async (req, res) => {
   try {
     const p = await db.oneOrNone(
-      `SELECT p.*, c.name as client_name, c.phone as client_phone, u.name as specialist_name, u.position as specialist_position, s.name as salon_name
+      `SELECT p.*, ${courseDates}, c.name as client_name, c.phone as client_phone, u.name as specialist_name, u.position as specialist_position, s.name as salon_name
        FROM home_care_prescriptions p LEFT JOIN clients c ON c.id=p.client_id AND c.salon_id=p.salon_id
        LEFT JOIN users u ON u.id=p.specialist_id AND u.salon_id=p.salon_id LEFT JOIN salons s ON s.id=p.salon_id
        WHERE p.id=$1 AND p.salon_id=$2`, [req.params.id, req.user.salonId]

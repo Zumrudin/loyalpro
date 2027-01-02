@@ -300,7 +300,7 @@ const socket = process.env.HOME_CARE_AUDIT_PG_SOCKET;
     await pg.query('BEGIN');
     await pg.query(`CREATE SCHEMA local_sheet;
       SET LOCAL search_path=local_sheet;
-      CREATE TABLE salons(id int PRIMARY KEY);
+      CREATE TABLE salons(id int PRIMARY KEY,name text);
       CREATE TABLE users(id int PRIMARY KEY, salon_id int, name text, position text);
       CREATE TABLE clients(id serial PRIMARY KEY, salon_id int, name text, phone text, birthday date,
         yclients_card_id bigint, yclients_card_number text, bonus_balance int DEFAULT 0, updated_at timestamptz);
@@ -310,7 +310,7 @@ const socket = process.env.HOME_CARE_AUDIT_PG_SOCKET;
       CREATE TABLE home_care_prescriptions(id serial PRIMARY KEY,salon_id int,client_id int,specialist_id int,
         face_procedures text,body_procedures text,hair_procedures text,vitamins text,notes text,record_id int,
         start_date date,end_date date,created_at timestamptz DEFAULT now(),updated_at timestamptz);
-      CREATE TABLE home_care_items(id serial,prescription_id int,time_of_day text,days_of_week int[]);
+      CREATE TABLE home_care_items(id serial,prescription_id int,time_of_day text,days_of_week int[],sort_order int);
       CREATE TABLE home_care_completions(item_id int,client_id int,completion_date date);
       CREATE TABLE mobile_fcm_tokens(client_id int,token text);
       INSERT INTO salons VALUES(3),(5);
@@ -332,6 +332,16 @@ const socket = process.env.HOME_CARE_AUDIT_PG_SOCKET;
       INSERT INTO yclients_goods_catalog VALUES (3,'A','Local','Old',false,true),(5,'B',NULL,NULL,false,true),(3,'C',NULL,NULL,false,false)`);
     expect((await call('GET','/service-tree')).body).toMatchObject([{items:['A']}]);
     expect((await call('GET','/product-tree')).body).toEqual([{cat:'Local',items:['A']}]);
+  });
+  test('calendar dates survive a journal edit without UTC conversion',async () => {
+    const dates = {start_date:'2027-01-02',end_date:'2027-01-12'};
+    const created = await call('POST','/',{body:{client_id:11,journal_record_id:-7,...dates}});
+    const url = '/'+created.body.id;
+    const sheet = await call('GET',url);
+    expect(sheet.body).toMatchObject(dates);
+    expect((await call('PUT',url,{body:{client_id:11,start_date:sheet.body.start_date,end_date:sheet.body.end_date}})).status).toBe(200);
+    const list = await call('GET','/',{query:{client_id:'11',current_journal_record_id:'-7'}});
+    expect(list.body.rows[0]).toMatchObject(dates);
   });
   test('open, save, sort before pagination, edit, recheck after change', async () => {
     const query = {record_id:'-7'};
