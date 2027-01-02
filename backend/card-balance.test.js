@@ -8,14 +8,6 @@ const cb = require('./services/card-balance');
 const SALON = { id: 1, yclients_company_id: 100, yclients_card_type_id: 7 };
 const PHONE = '79200255591';
 
-const deps = (over = {}) => ({
-  findClientId: jest.fn(async () => 555),
-  searchClientId: jest.fn(async () => null),
-  getCards: jest.fn(async () => [{ id: 900, balance: 3024.6, type: { id: 7 } }]),
-  log: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
-  ...over,
-});
-
 describe('pickSalonCard', () => {
   test('карта строго типа салона, тай-брейк по балансу', () => {
     const cards = [
@@ -33,44 +25,19 @@ describe('pickSalonCard', () => {
 });
 
 describe('readCardBalance', () => {
-  test('карта есть → ok с целым балансом', async () => {
-    const d = deps();
-    await expect(cb.readCardBalance(SALON, PHONE, d)).resolves.toEqual({ status: 'ok', balance: 3024, cardId: 900 });
-    expect(d.searchClientId).not.toHaveBeenCalled();
+  test('local account needs no external company, card or type', async () => {
+    const read = jest.fn(async () => ({bonus_balance:45}));
+    expect(await cb.readCardBalance({id:1}, PHONE, read)).toEqual({status:'ok', balance:45, cardId:null});
+    expect(read).toHaveBeenCalledWith(1,expect.any(String));
   });
-  test('тип карты салона не задан → unavailable без единого вызова', async () => {
-    const d = deps();
-    await expect(cb.readCardBalance({ ...SALON, yclients_card_type_id: null }, PHONE, d))
-      .resolves.toEqual({ status: 'unavailable', reason: 'no_card_type' });
-    expect(d.findClientId).not.toHaveBeenCalled();
-  });
-  test('короткий/пустой номер → unavailable', async () => {
-    await expect(cb.readCardBalance(SALON, '1234', deps())).resolves.toEqual({ status: 'unavailable', reason: 'no_phone' });
-  });
-  test('в БД нет → живой поиск нашёл → карты читаются по найденному id', async () => {
-    const d = deps({ findClientId: jest.fn(async () => null), searchClientId: jest.fn(async () => 777) });
-    await expect(cb.readCardBalance(SALON, PHONE, d)).resolves.toMatchObject({ status: 'ok', balance: 3024 });
-    expect(d.getCards).toHaveBeenCalledWith(SALON, 777);
-  });
-  test('живой поиск не нашёл клиента → no_client', async () => {
-    const d = deps({ findClientId: jest.fn(async () => null) });
-    await expect(cb.readCardBalance(SALON, PHONE, d)).resolves.toEqual({ status: 'no_client' });
-    expect(d.getCards).not.toHaveBeenCalled();
-  });
-  test('живой поиск упал → unavailable', async () => {
-    const d = deps({ findClientId: jest.fn(async () => null), searchClientId: jest.fn(async () => { throw new Error('429'); }) });
-    await expect(cb.readCardBalance(SALON, PHONE, d)).resolves.toEqual({ status: 'unavailable', reason: 'search_failed' });
-  });
-  test('клиент есть, карт типа салона нет → no_card', async () => {
-    const d = deps({ getCards: jest.fn(async () => [{ id: 1, balance: 500, type: { id: 8 } }]) });
-    await expect(cb.readCardBalance(SALON, PHONE, d)).resolves.toEqual({ status: 'no_card' });
-  });
-  test('чтение карт БРОСИЛО → unavailable, а не no_card', async () => {
-    const d = deps({ getCards: jest.fn(async () => { throw new Error('timeout'); }) });
-    await expect(cb.readCardBalance(SALON, PHONE, d)).resolves.toEqual({ status: 'unavailable', reason: 'cards_failed' });
-  });
-  test('поиск в БД упал → unavailable', async () => {
-    const d = deps({ findClientId: jest.fn(async () => { throw new Error('db down'); }) });
-    await expect(cb.readCardBalance(SALON, PHONE, d)).resolves.toEqual({ status: 'unavailable', reason: 'db_failed' });
+  test.each([[null,'no_client'],[{bonus_balance:0},'no_card'],[{bonus_balance:0,local_card_at:new Date()},'ok']])
+    ('distinguishes accounts %#',async (row,status) => {
+      expect(await cb.readCardBalance(SALON,PHONE,async () => row)).toMatchObject({status});
+    });
+  test('missing phone and storage failures do not imply no card',async () => {
+    const read = jest.fn(async () => { throw Error(); });
+    expect(await cb.readCardBalance(SALON,'',read)).toMatchObject({status:'unavailable'});
+    expect(read).not.toHaveBeenCalled();
+    expect(await cb.readCardBalance(SALON,PHONE,read)).toMatchObject({status:'unavailable'});
   });
 });

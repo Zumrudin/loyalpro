@@ -91,11 +91,11 @@ test('unknown company cannot be used as an unauthenticated processing path', asy
   expectNoSideEffects();
 });
 
-test('valid secret receives fast ACK and only then reaches processing', async () => {
+test('valid secret receives fast ACK without processing', async () => {
   const response = await post('104', secret);
   expect(response.status).toBe(200);
   expect(response.body).toEqual({ ok: true });
-  expect(mockOne).toHaveBeenCalledTimes(1);
+  expectNoSideEffects();
   expect(mockGetSettings).not.toHaveBeenCalled();
   const output = JSON.stringify(Object.values(log).flatMap(fn => fn.mock.calls));
   expect(output).not.toContain(secret);

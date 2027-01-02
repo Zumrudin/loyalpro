@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-<script src="js/core/static-events.js?v=journal-local-20270101"></script>
+<script src="js/core/static-events.js?v=20270101-local"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=2026-11-13">
@@ -21,12 +21,12 @@
      страница «История напоминаний» (её reminders.js приехал по свежему ?v=)
      падала у людей с «escJs is not defined». -->
 <script src="js/core/ui-events.js"></script>
-<script src="js/core/dynamic-events.js?v=journal-local-20270101"></script>
+<script src="js/core/dynamic-events.js?v=20270101-local"></script>
 <script src="js/core/utils.js?v=pass-view-20261228"></script>
 <script src="js/core/api.js?v=20261127-finance-sync"></script>
 <script src="js/core/theme.js?v=audit-c7ffdc7"></script>
 <script src="js/core/auth.js?v=20261221-finance-release"></script>
-<script src="js/core/nav.js?v=journal-local-20270101"></script>
+<script src="js/core/nav.js?v=20270101-local"></script>
 <script src="js/core/sidebar.js?v=2026-11-16-sidebar"></script>
 <script src="js/core/sidebar-calendar.js?v=journal-rights-20261228"></script>
 <link rel="stylesheet" href="css/visit-history.css?v=20270101">
@@ -63,7 +63,7 @@
   <div class="lb">
     <div class="ll">
       <div class="li"><svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg></div>
-      <div><div class="ln">LoyalPro</div><div class="ls">Программа лояльности для YClients</div></div>
+      <div><div class="ln">LoyalPro</div><div class="ls">Программа лояльности</div></div>
     </div>
 
     <div class="lt">
@@ -758,17 +758,11 @@
           <div class="stg-group-lbl">🔗 Интеграция</div>
           <div class="stg-item" data-sec="agent-model" data-static-onclick="s88"><span class="stg-ic">🤖</span>Модель Милы</div>
           <div class="stg-item" data-sec="messengers" data-static-onclick="s89"><span class="stg-ic">💬</span>Мессенджеры</div>
-          <div class="stg-item" data-sec="yclients" data-static-onclick="s90"><span class="stg-ic">🔌</span>Подключение YClients</div>
-          <div class="stg-item" data-sec="loyalty-card" data-static-onclick="s91"><span class="stg-ic">💳</span>Карта лояльности</div>
-          <div class="stg-item" data-sec="webhook" data-static-onclick="s92"><span class="stg-ic">🔔</span>Webhook URL</div>
-          <div class="stg-item" data-sec="cookies" data-static-onclick="s93"><span class="stg-ic">🍪</span>Куки браузера</div>
         </div>
         <div class="stg-sep"></div>
         <div class="stg-group">
           <div class="stg-group-lbl">📊 Импорт данных</div>
           <div class="stg-item" data-sec="import-csv" data-static-onclick="s94"><span class="stg-ic">📋</span>CSV транзакций</div>
-          <div class="stg-item" data-sec="import-bulk" data-static-onclick="s95"><span class="stg-ic">📥</span>История карт</div>
-          <div class="stg-item" data-sec="sync-logs" data-static-onclick="s96"><span class="stg-ic">📜</span>Логи синхронизации</div>
         </div>
         <div class="stg-sep"></div>
         <div class="stg-group">
@@ -935,7 +929,7 @@
               <div class="div" style="margin:10px 0"></div>
               <div class="srow"><div><div class="srow-l">Срок действия бонусов (дней)</div><div class="srow-h">0 = бессрочно</div></div><input type="number" id="ls-exp" value="0" style="width:80px"></div>
               <div class="div"></div>
-              <div style="font-size:12.5px;color:var(--t2);line-height:1.7;margin-top:10px">При оплате визита — webhook от YClients → начисление бонусов. При отмене — автоматическое аннулирование.</div>
+              <div style="font-size:12.5px;color:var(--t2);line-height:1.7;margin-top:10px">Для расчёта бонусов используются данные LoyalPro.</div>
               <div style="margin-top:14px"><button class="btn btn-pri" data-static-onclick="s112">Сохранить правила</button></div>
             </div>
           </div>
@@ -1020,80 +1014,6 @@
           </div>
         </div>
 
-        <!-- ── Подключение YClients ── -->
-        <div class="stg-section" id="stg-yclients">
-          <div class="stg-hdr"><span>🔌</span>Подключение YClients</div>
-          <div class="card" style="max-width:560px">
-            <div class="fg"><label class="fl">ID компании <span class="fh">из URL кабинета YClients</span></label><input type="text" id="st-yid" placeholder="123456"></div>
-            <div class="fg"><label class="fl">Partner Token</label><input type="password" id="st-pt" placeholder="Partner Token из раздела API"></div>
-            <div class="fg"><label class="fl">Логин YClients</label><input type="text" id="st-login" placeholder="email или телефон"></div>
-            <div class="fg"><label class="fl">Пароль YClients</label><input type="password" id="st-pass"></div>
-            <div class="fg"><label class="fl">Chain ID <span class="fh">salon_group_id из карты лояльности</span></label><input type="text" id="st-chain-id" placeholder="652414"></div>
-            <div style="display:flex;gap:8px">
-              <button class="btn btn-pri" data-static-onclick="s117">Подключить YClients</button>
-              <button class="btn btn-sec" data-static-onclick="s114">Сохранить</button>
-            </div>
-            <div id="ycSt" style="margin-top:10px;font-size:12px"></div>
-          </div>
-        </div>
-
-        <!-- ── Карта лояльности ── -->
-        <div class="stg-section" id="stg-loyalty-card">
-          <div class="stg-hdr"><span>💳</span>Карта лояльности YClients</div>
-          <div class="card" style="max-width:560px">
-            <div style="font-size:12.5px;color:var(--t2);margin-bottom:14px;line-height:1.7">
-              Выберите тип карты лояльности из YClients. Все начисления кэшбэка будут идти на карты этого типа.
-              Webhook <strong>finances_operation</strong> отслеживает оплаты и автоматически начисляет кэшбэк.
-            </div>
-            <div class="fg">
-              <label class="fl">Тип карты лояльности</label>
-              <select id="st-card-type" data-static-onchange="s118">
-                <option value="">— Не выбрана (сначала загрузите типы) —</option>
-              </select>
-            </div>
-            <div id="cardTypeInfo" style="font-size:12px;color:var(--t3);margin-bottom:10px;display:none"></div>
-            <div style="display:flex;gap:8px">
-              <button class="btn btn-pri" data-static-onclick="s114">Сохранить выбор</button>
-              <button class="btn btn-sec" data-static-onclick="s119">Загрузить типы карт</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- ── Webhook URL ── -->
-        <div class="stg-section" id="stg-webhook">
-          <div class="stg-hdr"><span>🔔</span>Webhook URL</div>
-          <div class="card" style="max-width:560px">
-            <div style="font-size:12.5px;color:var(--t2);margin-bottom:12px;line-height:1.7">
-              Вставьте этот URL в <strong>YClients → Настройки → Интеграции → Webhook</strong>.<br>
-              Включите события: <strong>record</strong>, <strong>client</strong>, <strong>finances_operation</strong>.
-            </div>
-            <div style="display:flex;gap:6px">
-              <input type="text" id="whUrl" readonly>
-              <button class="btn btn-sec" data-static-onclick="s120">Копировать</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- ── Куки браузера ── -->
-        <div class="stg-section" id="stg-cookies">
-          <div class="stg-hdr"><span>🍪</span>Куки браузера YClients</div>
-          <div class="card" style="max-width:560px">
-            <div style="font-size:12.5px;color:var(--t2);margin-bottom:12px;line-height:1.7">
-              Используются для разового импорта истории карт. <strong>Как получить:</strong> войдите на
-              <a href="https://yclients.com" target="_blank" style="color:var(--a)">yclients.com</a> в браузере → F12 → Network → любой запрос → Request Headers → скопируйте строку <code style="background:var(--bg);padding:1px 4px;border-radius:3px">Cookie:</code> целиком.
-            </div>
-            <div class="fg">
-              <label class="fl">Cookie строка из браузера</label>
-              <textarea id="st-web-cookie" rows="4" placeholder="XSRF-TOKEN=...; laravel_session=...; remember_web_...=..." style="resize:vertical;font-size:11px;font-family:monospace"></textarea>
-            </div>
-            <div style="display:flex;gap:8px;align-items:center">
-              <button class="btn btn-pri" data-static-onclick="s121">Сохранить куки</button>
-              <span style="font-size:11.5px;color:var(--t3)">Куки действуют ~30 дней</span>
-            </div>
-            <div id="cookieSt" style="margin-top:8px;font-size:12px"></div>
-          </div>
-        </div>
-
         <!-- ── Импорт CSV ── -->
         <div class="stg-section" id="stg-import-csv">
           <div class="stg-hdr"><span>📋</span>Импорт CSV транзакций</div>
@@ -1112,45 +1032,6 @@
               <button class="btn btn-pri" id="xlsImportBtn" data-static-onclick="s122">📊 Импортировать CSV</button>
               <span id="xlsImportProgress" style="font-size:12px;color:var(--t3)"></span>
             </div>
-          </div>
-        </div>
-
-        <!-- ── История карт ── -->
-        <div class="stg-section" id="stg-import-bulk">
-          <div class="stg-hdr"><span>📥</span>Разовый импорт истории карт</div>
-          <div class="card" style="max-width:600px;border:2px solid var(--a)">
-            <div style="font-size:12.5px;color:var(--t2);margin-bottom:14px;line-height:1.7">
-              Запустите <strong>один раз</strong> при внедрении — загрузит полную историю транзакций по картам YClients для всех клиентов. Дальнейшие операции фиксируются автоматически через webhook.
-            </div>
-            <div id="bulkImportStatus" style="margin-bottom:12px;display:none">
-              <div style="background:var(--bg);border-radius:8px;padding:12px;font-size:13px">
-                <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-                  <span class="spinner" id="bulkSpinner"></span>
-                  <strong id="bulkStatusText">Подготовка...</strong>
-                </div>
-                <div class="pb" style="margin-bottom:6px"><div class="pf" id="bulkProgress" style="width:0%;transition:width .3s"></div></div>
-                <div style="font-size:12px;color:var(--t3)">
-                  Клиентов: <span id="bulkDone">0</span> / <span id="bulkTotal">0</span> ·
-                  Транзакций: <span id="bulkImported">0</span> ·
-                  Ошибок: <span id="bulkErrors">0</span>
-                </div>
-                <div style="font-size:11.5px;color:var(--t3);margin-top:4px">Текущий: <span id="bulkCurrent">—</span></div>
-              </div>
-            </div>
-            <div id="bulkImportResult" style="display:none;margin-bottom:12px;font-size:13px;padding:10px 12px;border-radius:8px"></div>
-            <div style="display:flex;align-items:center;gap:10px">
-              <button class="btn btn-pri" id="bulkImportBtn" data-static-onclick="s123">📥 Запустить импорт истории</button>
-              <span style="font-size:11px;color:var(--t3)">Займёт несколько минут</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- ── Логи синхронизации ── -->
-        <div class="stg-section" id="stg-sync-logs">
-          <div class="stg-hdr"><span>📜</span>Логи синхронизации</div>
-          <div class="card">
-            <div class="ct">История синхронизаций <button class="btn btn-sec btn-sm" data-static-onclick="s124">Обновить</button></div>
-            <div id="syncLogs"><div class="empty">Загрузка...</div></div>
           </div>
         </div>
 
@@ -1467,7 +1348,7 @@
       <div id="bcTab-rules" style="display:none">
         <div class="bc-head">
           <div>
-            <div class="bc-head-title">🔁 Уведомления клиентам по записям YClients</div>
+            <div class="bc-head-title">🔁 Уведомления клиентам по записям LoyalPro</div>
             <div class="bc-head-sub" id="ntModeLine">Режим: —</div>
           </div>
           <div class="care-acts">
@@ -2222,7 +2103,7 @@
               <input id="remBfDays" type="number" min="1" max="730" value="30" data-static-oninput="s241"></div>
             <button class="btn btn-sec btn-sm" data-static-onclick="s242">👁 Показать выборку</button>
           </div>
-          <div style="font-size:12px;color:var(--t3);margin:6px 0 0">До 730 дней (2 года). Год и больше считается до минуты — выборка тянется из YClients.</div>
+          <div style="font-size:12px;color:var(--t3);margin:6px 0 0">До 730 дней (2 года). Год и больше считается до минуты.</div>
           <div id="remBfResult" class="empty">Задайте период и нажмите «Показать выборку»</div>
           <div class="bc-actions">
             <button class="btn btn-sec" data-static-onclick="s240">Отмена</button>
@@ -2786,7 +2667,6 @@
   <div class="hc-picker-box">
     <div class="hc-picker-hdr">
       <div id="hcPickerTitle" style="font-weight:700;font-size:14px;flex:1">Выберите</div>
-      <button id="hcPickerSyncBtn" data-static-onclick="s327" title="Синхронизировать категории из YClients" style="background:none;border:1px solid var(--hc-border);border-radius:6px;font-size:12px;cursor:pointer;color:var(--hc-brown2);padding:2px 8px;margin-right:6px;display:none">↻ Категории</button>
       <button data-static-onclick="s328" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--t2);line-height:1">✕</button>
     </div>
     <div style="padding:10px 18px;border-bottom:1px solid var(--bd)">
@@ -2876,9 +2756,9 @@
 <div class="notif" id="notif"></div>
 <div id="lbar" class="lbar"></div>
 
-<script src="js/core/index-inline.js?v=journal-local-20270101"></script>
+<script src="js/core/index-inline.js?v=20270101-local"></script>
 <script src="js/pages/staff.js?v=journal-local-20270101"></script>
-<script src="js/pages/home-care.js?v=20261223-client-panel"></script>
+<script src="js/pages/home-care.js?v=20270101-local"></script>
 <script src="js/pages/segments.js"></script>
 <script src="js/pages/certificate-batches.js?v=gift-sale-20261228"></script>
 <script src="js/pages/certificates.js?v=sale-cart-20261230"></script>
@@ -2891,7 +2771,7 @@
 <script src="js/pages/journal-staff-menu.js?v=journal-local-20270101"></script>
 <script src="js/pages/work-schedule.js?v=journal-local-20270101"></script>
 <script src="js/pages/journal-card.js?v=journal-local-20270101"></script>
-<script src="js/pages/journal-prescriptions.js?v=20261223-client-panel"></script>
+<script src="js/pages/journal-prescriptions.js?v=20270101-local"></script>
 <script src="vendor/libphonenumber-1.13.19.js"></script>
 <script src="js/pages/journal-forms.js?v=journal-local-20270101"></script>
 <script src="js/pages/journal-payment.js?v=journal-local-20270101"></script>
@@ -2901,7 +2781,7 @@
 <script src="js/pages/journal-loyalty.js?v=gift-sale-20261228"></script>
 <script src="js/pages/journal-chat.js?v=2026-11-17-private-attachments"></script>
 <script src="js/pages/records.js?v=2026-11-08p"></script>
-<script src="js/pages/settings.js?v=sale-edit-20261231"></script>
+<script src="js/pages/settings.js?v=20270101-local"></script>
 <script src="js/pages/portfolio.js"></script>
 <script src="js/pages/chat-dialog-sort.js?v=2026-07-31a"></script>
 <script src="js/pages/chat-wait-status.js?v=2026-08-12c"></script>
@@ -2916,7 +2796,7 @@
 <script src="js/pages/staff-permissions.js?v=schedule-rights-20270101"></script>
 <script src="js/pages/users.js?v=20261223-personal-grants"></script>
 <script src="js/pages/client-comments.js?v=full-20270101"></script>
-<script src="js/pages/clients.js?v=full-20270101"></script>
+<script src="js/pages/clients.js?v=20270101-local"></script>
 <script src="js/pages/workday.js?v=journal-rights-20261228"></script>
 <script src="js/pages/dashboard.js?v=journal-local-20270101"></script>
 <script src="js/pages/dashboard-messengers.js?v=2026-10-04-verdicts1"></script>
@@ -2980,7 +2860,7 @@
 <script src="js/pages/stock-labels.js?v=20270101-catalog3"></script>
 <div id="stockPrintArea" aria-hidden="true"></div>
 <script src="js/pages/economics-table.js?v=local-consumption-20261226"></script>
-<script src="js/pages/economics.js?v=local-consumption-20261226"></script>
+<script src="js/pages/economics.js?v=20270101-local"></script>
 <script src="js/pages/finance.js?v=summary-20270101"></script>
 <script src="js/pages/finance-directory.js"></script>
 <script src="js/pages/finance-reports.js?v=pass-income-20261228"></script>

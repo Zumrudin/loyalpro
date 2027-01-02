@@ -12,10 +12,10 @@ function canonPhone(v) {
   return /^\d{10,15}$/.test(d) ? d : null;
 }
 const countOf = v => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
-const CLIENT_COLS = `id, name, phone, yclients_client_id, bonus_balance, yclients_card_balance, loyalty_level, total_spent,
+const local = require('../local-balance');
+const CLIENT_COLS = `id, name, phone, yclients_client_id, ${local.columns}, yclients_card_balance, loyalty_level, total_spent,
   to_char(birthday, 'YYYY-MM-DD') AS birthday, NULLIF(btrim(yclients_data->>'comment'), '') AS note,
-  NULLIF(btrim(yclients_data->'custom_fields'->>'nomer-dogovra'), '') AS contract_no,
-  EXISTS (SELECT 1 FROM finance_operations o WHERE o.salon_id=clients.salon_id AND o.client_id=clients.id AND o.kind='bonus_opening') AS ledger_open`;
+  NULLIF(btrim(yclients_data->'custom_fields'->>'nomer-dogovra'), '') AS contract_no`;
 const CLIENT_ORDER = `ORDER BY ($2::bigint IS NOT NULL AND yclients_client_id=$2) DESC, (yclients_card_balance IS NOT NULL) DESC,
   (yclients_client_id IS NOT NULL) DESC, id LIMIT 1`;
 // Exact phone forms ($3 = text[]) hit idx_clients_salon_phone; the suffix match is the fallback only.
@@ -52,6 +52,7 @@ async function resolveClient(salonId, query = {}) {
   if (!client && phone) client = await db.oneOrNone(CLIENT_SUFFIX_SQL, [salonId, ycClientId, phone]);
   const yc = ycClientId || (client?.yclients_client_id != null ? Number(client.yclients_client_id) : null);
   const ph = phone || canonPhone(client?.phone);
+  if (client) client = {...client, bonus_balance:local.balance(client)};
   return { salon, client, yc, ph };
 }
 // Date of the last visit the client actually came to (rows are newest first).
@@ -80,8 +81,7 @@ async function summary(salonId, query = {}, { localPasses = false, scope } = {})
     } catch { abonements = null; }
   }
   const ledger = bonusLedger.isPrimary() && !!client?.ledger_open;
-  const bonusBalance = !client ? null : ledger ? Number(client.bonus_balance) || 0
-    : client.yclients_card_balance != null ? Number(client.yclients_card_balance) : Number(client.bonus_balance) || 0;
+  const bonusBalance = client?.bonus_balance ?? null;
   return {
     profile: client ? {id:client.id, name:client.name, phone:client.phone} : null,
     clientId: client?.id ?? null,

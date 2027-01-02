@@ -26,7 +26,7 @@ beforeEach(() => { jest.clearAllMocks(); config.BONUS_LEDGER_PRIMARY = false; se
 
 test('summary by phone: card, counts from the mirror, last visits, abonements', async () => {
   const out = await cs.summary(3, { phone: '8 920 025-55-91' });
-  expect(out).toEqual({ profile:{id:CLIENT.id, name:CLIENT.name, phone:CLIENT.phone}, clientId: 10, name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 650.5, loyaltyLevel: 'Золото', totalSpent: 42000,
+  expect(out).toEqual({ profile:{id:CLIENT.id, name:CLIENT.name, phone:CLIENT.phone}, clientId: 10, name: 'Анна', phone: '79200255591', visits: { success: 7, fail: 2 }, bonusBalance: 700, loyaltyLevel: 'Золото', totalSpent: 42000,
     birthday: null, note: null, contractNo: null, lastVisitDate: '2026-11-01',
     lastVisits: [{ date: '2026-11-01', staffName: 'Юлия', services: ['Чистка'], attendance: 1 }],
     abonements: [], bonusesSource: 'card' });
@@ -58,9 +58,9 @@ test('unknown client still answers; bad input is 400', async () => {
 });
 
 const sqls = () => [...db.oneOrNone.mock.calls, ...db.any.mock.calls].map(c => c[0]);
-test('ledger flag on but no opening balance → card reading', async () => {
+test('ledger flag on but no opening balance → local balance', async () => {
   config.BONUS_LEDGER_PRIMARY = true; setup({ client: { ...CLIENT, ledger_open: false } });
-  expect(await cs.summary(3, { ycClientId: '555' })).toMatchObject({ bonusBalance: 650.5, bonusesSource: 'card' });
+  expect(await cs.summary(3, { ycClientId: '555' })).toMatchObject({ bonusBalance: 700, bonusesSource: 'card' });
 });
 test('duplicate cards: the card with a reading wins in ORDER BY; exact phone forms passed', async () => {
   await cs.summary(3, { phone: '9200255591' });

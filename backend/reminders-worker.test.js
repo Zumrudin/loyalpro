@@ -502,18 +502,13 @@ describe('темп отправки (пауза между сообщениям�
 });
 
 describe('два обязательных дополнения', () => {
-  // (1) Карта лояльности выбирается ПО ТИПУ, настроенному в салоне
-  // (yclients_card_type_id) — как во всём остальном проекте
-  // (services/loyalty.js, routes/clients.js). Если defaultDeps.applyBonus не
-  // выбирает эту колонку из salons, applyBonus (services/reminders/bonus.js)
-  // детерминированно вернёт no_bonus и бонусы не начислятся НИКОГДА.
-  // SELECT общий у боевого applyBonus и у сухого applyBonusDry (тестовая
-  // отправка) — источник истины тут функция.toString() загрузчика, как и для
-  // LEASE_SQL/ORPHAN_SQL ниже.
-  test('SELECT салона для бонусов содержит yclients_card_type_id', () => {
-    expect(worker.loadBonusSalon.toString()).toMatch(/yclients_card_type_id/);
-    expect(worker.defaultDeps.applyBonus.toString()).toMatch(/loadBonusSalon/);
-    expect(worker.defaultDeps.applyBonusDry.toString()).toMatch(/loadBonusSalon/);
+  test('dry and regular reminders share the local balance reader', async () => {
+    const local = jest.spyOn(require('./services/local-loyalty'),'reminder').mockResolvedValue({});
+    try {
+      await worker.defaultDeps.applyBonus(1,42,[]);
+      await worker.defaultDeps.applyBonusDry(1,42,[]);
+      expect(local.mock.calls).toEqual([[1,42,[]],[1,42,[],true]]);
+    } finally { local.mockRestore(); }
   });
 
   // (2) hasFutureMatchingBooking глушит исключения по каждой записи и не
@@ -532,7 +527,7 @@ describe('отправка и бонусы', () => {
   test('happy path: текст по ступени, бонусы записаны, флаг повешен', async () => {
     const { updates, deps } = makeDeps();
     await worker.processOne(ROW, deps);
-    expect(deps.applyBonus).toHaveBeenCalledWith(1, 777, ROW.bonus_tiers, ROW.rule_title);
+    expect(deps.applyBonus).toHaveBeenCalledWith(1, ROW.client_id, ROW.bonus_tiers, ROW.rule_title);
     expect(deps.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       phone: '79200255591',
       text: 'Мария, начислили 300 бонусов!',

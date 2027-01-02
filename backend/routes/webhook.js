@@ -3,10 +3,6 @@ const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const config = require('../config');
 const { db } = require('../db');
-const { processFinancesOperation } = require('../services/loyalty');
-const work = require('../services/webhook-work');
-const { refreshClient } = require('../services/webhook-recovery');
-const economics = require('../services/economics');
 const { createLogger } = require('../logger');
 const logger = createLogger('Webhook');
 const { safeErrorCode } = require('../utils/safe-error');
@@ -61,68 +57,10 @@ router.use('/webhook.v2/:companyId', webhookIpLimiter, webhookCompanyLimiter);
 
 // The order of these closures is also the durable work plan. No external
 // service is called while constructing it before the acknowledgement.
-function plan(salon, payload, observedAt) {
-  const resource = payload.resource || payload.resource_type;
-  const data = payload.data;
-  if (resource === 'client' && data?.id && payload.status !== 'delete') {
-    return [['client', job => refreshClient(salon, job, data.id)]];
-  }
-  if (resource === 'finances_operation') {
-    let skipLiveLoyalty = false;
-    return [
-      ['finance', async () => {
-        const external = require('../services/finance-external');
-        const result = payload.status === 'delete'
-          ? await external.cancel(salon, data?.id, { source: 'webhook', observedAt, sourceUpdatedAt: data?.last_change_date })
-          : await external.ingestTransaction(salon, data, { source: 'webhook', observedAt });
-        skipLiveLoyalty = result?.action === 'stale' || result?.reason === 'money_became_non_money';
-        if (result?.action === 'ambiguous') throw Object.assign(Error(), { code: 'ambiguous_match' });
-        if (result?.action === 'skipped' && /^invalid_/.test(result.reason || '')) {
-          throw Object.assign(Error(), { code: result.reason });
-        }
-      }],
-      ['loyalty', () => !skipLiveLoyalty && processFinancesOperation(payload, salon, { skipRevenueMirror: true })],
-    ];
-  }
-  if (typeof resource === 'string' && resource.startsWith('goods_operations_')) {
-    return [['goods', () => economics.handleGoodsEvent(salon, payload)]];
-  }
-  if (resource === 'good') return [['catalog', () => require('../services/stock').handleGoodEvent(salon, payload)]];
-  return [];
-}
-
-async function processLive(job, steps) {
-  const failures = [], review = [];
-  const remaining = steps.map(([name]) => name);
-  for (const [name, run] of steps) {
-    try {
-      const outcome = await run(job);
-      if (name === 'client') return; // client and completion committed together
-      if (outcome?.handled === false || outcome?.reviewRequired) {
-        throw Object.assign(Error(), { code: outcome.reviewRequired ? 'review_required' : name + '_unhandled' });
-      }
-    } catch (error) {
-      const code = safeErrorCode(error);
-      failures.push(name + ':' + code);
-      logger.error(name + ':' + code);
-      if (name === 'client' && code !== 'client_superseded') {
-        return work.finish(job, 'failed', ['client'], [], code, Date.now() - job.started);
-      }
-      review.push(name);
-    }
-    remaining.shift();
-    if (remaining.length) await work.checkpoint(job, remaining, review);
-  }
-  await work.finish(job, review.length ? 'review' : 'done', [], review, failures.join(';') || null, Date.now() - job.started);
-}
-
 router.post('/webhook.v2/:companyId', async (req, res) => {
-  const t0 = Date.now();
-  const observedAt = new Date(t0).toISOString();
-  let acknowledged = false;
   try {
     const salon = await db.oneOrNone(
-      'SELECT * FROM salons WHERE yclients_company_id=$1 AND is_active=TRUE',
+      'SELECT yclients_webhook_secret FROM salons WHERE yclients_company_id=$1 AND is_active=TRUE',
       [req.params.companyId]
     );
     if (!salon) {
@@ -140,23 +78,12 @@ router.post('/webhook.v2/:companyId', async (req, res) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return res.status(400).json({ error: 'invalid payload' });
     }
-    // Authenticate and rate-limit legacy deliveries, but never store a
-    // record payload or trigger any effects for an external appointment.
-    if ((payload.resource || payload.resource_type) === 'record') {
-      securityStatus.record('yclients', 'accepted');
-      return res.json({ ok: true });
-    }
-    const steps = plan(salon, payload, observedAt);
-    const job = await work.receive(salon, payload, steps.map(([name]) => name));
-    job.started = t0;
+    // Acknowledge authenticated legacy deliveries without queuing any work.
     securityStatus.record('yclients', 'accepted');
-    res.json({ ok: true });
-    acknowledged = true;
-    await processLive(job, steps);
+    return res.json({ ok: true });
   } catch (e) {
-    // A failed checkpoint leaves the lease and last durable progress intact.
     logger.error(`ERROR: ${safeErrorCode(e)}`);
-    if (!acknowledged && !res.headersSent) return res.status(503).json({ error: 'webhook temporarily unavailable' });
+    if (!res.headersSent) return res.status(503).json({ error: 'webhook temporarily unavailable' });
   }
 });
 

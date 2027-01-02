@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+## Автономный режим LoyalPro от 01.01.2027
+
+В этой версии обмен с YClients отключён в приложении. Упоминания синхронизации ниже относятся к прежней архитектуре. Не запускать импорт, отправку и повтор старых заданий. Исторические ключи сохраняются. Локальный визит в journal_outbox со статусом queued и localVisit не ожидает отправки. Условия выпуска и нерешённые вопросы описаны в [плане отключения](docs/superpowers/plans/2027-01-01-yclients-retirement.md).
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project Overview

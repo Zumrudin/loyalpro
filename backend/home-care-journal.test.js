@@ -6,7 +6,7 @@ const appointment = require('./services/appointment-access');
 
 
 jest.mock('./db', () => ({
-  db: { any: jest.fn(), one: jest.fn(), oneOrNone: jest.fn() },
+  db: { query: jest.fn(), any: jest.fn(), one: jest.fn(), oneOrNone: jest.fn() },
   withTransaction: jest.fn(),
 }));
 jest.mock('./middleware/auth', () => ({
@@ -17,7 +17,7 @@ jest.mock('axios', () => ({ post: jest.fn() }));
 jest.mock('puppeteer', () => ({ launch: jest.fn() }));
 jest.mock('./services/yclients', () => ({}));
 jest.mock('./services/home-care', () => ({}));
-jest.mock('./services/yclients-goods-catalog', () => ({}));
+jest.mock('./services/yclients-goods-catalog', () => ({isBlacklisted:()=>false}));
 jest.mock('./services/messaging/transport', () => ({}));
 jest.mock('./services/outgoing-authorship', () => ({}));
 jest.mock('./services/chat-persist', () => ({}));
@@ -114,16 +114,16 @@ test.each([[{ client: { id: 92 } }, 409], [{ deleted: true }, 404]])('rejects a 
 });
 
 test('list filters both rows and count by exact local client and sorts linked visits before pagination', async () => {
-  db.oneOrNone.mockResolvedValue({ id: 16 });
+  db.oneOrNone.mockResolvedValue({...visit,yclients_record_id:75});
   const rows = [{ id: 7, record_id: 16 }, { id: 8, record_id: null }];
-  db.any.mockResolvedValue(rows);
+  db.any.mockResolvedValueOnce([]).mockResolvedValue(rows);
   db.one.mockResolvedValue({ count: '24' });
 
   const result = await call('GET', '/', { query: { client_id: '11', current_record_id: '16', page: '2', limit: '2', salon_id: 99 } });
   expect(result.body).toEqual({ rows, total: 24 });
   expect(result.headers['Cache-Control']).toBe('no-store');
-  expect(db.oneOrNone).toHaveBeenCalledWith(expect.stringContaining('salon_id=$1 AND id=$2 AND client_id=$3'), [3, 16, 11]);
-  const [listSql, listParams] = db.any.mock.calls[0];
+  expect(db.oneOrNone).toHaveBeenCalledWith(expect.stringContaining('r.salon_id=$1 AND r.id=$2'), [3, 16]);
+  const [listSql, listParams] = db.any.mock.calls[1];
   expect(listParams).toEqual([3, '', 11, 16, 2, 2]);
   expect(listSql).toMatch(/WHERE p\.salon_id=\$1[\s\S]+c\.id=\$3[\s\S]+ORDER BY CASE WHEN r\.id=\$4 THEN 0 ELSE 1 END, p\.created_at DESC, p\.id DESC LIMIT \$5 OFFSET \$6/);
   expect(listSql).toContain('r.id AS record_id');
@@ -165,9 +165,10 @@ test.each([
   ['mismatched client', {}, 12, 16, 404],
 ])('linked visit on edit: %s', async (_label, fields, clientId, recordId, status) => {
   const query = jest.fn(async (sql, params) => {
-    if (sql.startsWith('SELECT id, record_id FROM home_care_prescriptions')) return { rows: [{ id: 9, record_id: 16 }] };
+    if (sql.startsWith('SELECT id, record_id, journal_create_id, client_id FROM home_care_prescriptions')) return { rows: [{ id: 9, record_id: 16 }] };
     if (sql.startsWith('SELECT id FROM clients')) return { rows: [{ id: clientId }] };
-    if (sql.startsWith('SELECT id FROM records')) return { rows: params[2] === 11 ? [{ id: 16 }] : [] };
+    if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{locked:true}]};
+    if (sql.includes('FROM records r')) return {rows:[{...visit,yclients_record_id:75}]};
     return { rows: [] };
   });
   withTransaction.mockImplementation(cb => cb({ query }));
@@ -176,7 +177,7 @@ test.each([
   expect(result.status).toBe(status);
   expect(query).toHaveBeenCalledWith(expect.stringContaining('WHERE id=$1 AND salon_id=$2 FOR UPDATE'), [9, 3]);
   if (recordId) {
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM records WHERE id=$1 AND salon_id=$2'), [16, 3, clientId]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('r.salon_id=$1 AND r.id=$2'), [3,16]);
   } else {
     expect(query.mock.calls.some(([sql]) => sql.includes('FROM records'))).toBe(false);
   }
@@ -259,11 +260,128 @@ test('an employee may read a prescription without receiving the client phone', a
 test.each(['specialist', 'admin_cashier'])('%s can open the appointment sheet with the view grant', async role => {
   const user = { ...owner, role };
   appointment.getAppointmentAccess.mockResolvedValue({ viewPrescription: true, editPrescription: false, viewPhone: false });
-  db.oneOrNone.mockResolvedValue(visit);
+  db.oneOrNone.mockImplementation(async sql => sql.includes('journal_policy')
+    ? {journal_policy:require('./services/journal-access').defaults('admin')} : visit);
   const context = await call('GET', '/journal-context', { user, query: { record_id: '75' } });
   expect(context.status).toBe(200);
   expect(context.body.record_id).toBe(visit.record_id);
   expect((await call('GET', '/', { user, query: { client_id: '11', current_record_id: '16' } })).status).toBe(200);
   expect((await call('PUT', '/9', { user, body: {} })).status).toBe(403);
   expect(withTransaction).not.toHaveBeenCalled();
+});
+
+const localVisit = {id: '7', status: 'queued', overlay: {kind: 'create', localVisit: true, client: {localId: 11}}};
+
+test('a saved local visit opens immediately without external IDs', async () => {
+  db.oneOrNone.mockResolvedValueOnce(localVisit).mockResolvedValueOnce({id: 11, name: 'Тест'});
+  const result = await call('GET', '/journal-context', {query: {record_id: '-7'}});
+  expect(result.status).toBe(200);
+  expect(result.body).toEqual({journal_record_id: -7, client_id: 11, client_name: 'Тест'});
+  expect(db.oneOrNone).toHaveBeenLastCalledWith(expect.stringContaining('salon_id=$1'), [3,11]);
+});
+
+test.each([[{deleted:true},404],[{client:{}},409],[{client:{localId:12}},409]])('local list rechecks current patient and deletion %p',async (patch,status)=>{
+  db.oneOrNone.mockResolvedValueOnce(localVisit).mockResolvedValueOnce({id:12});
+  db.any.mockResolvedValueOnce([{id:8,create_outbox_id:7,status:'queued',overlay:{kind:'patch',patch}}]);
+  expect((await call('GET','/',{query:{client_id:'11',current_journal_record_id:'-7'}})).status).toBe(status);
+  expect(db.one).not.toHaveBeenCalled();
+});
+
+const socket = process.env.HOME_CARE_AUDIT_PG_SOCKET;
+(socket ? describe : describe.skip)('local visit with isolated migrated PostgreSQL', () => {
+  let pg;
+  beforeAll(async () => {
+    if (!socket.startsWith('/tmp/loyalpro-auth-tenant-pg.')) throw Error('Isolated socket required');
+    pg = new (require('pg').Client)({host:socket,port:55439,user:'postgres',database:'postgres'});
+    await pg.connect();
+  });
+  afterAll(async () => { if (pg) await pg.end(); });
+  beforeEach(async () => {
+    await pg.query('BEGIN');
+    await pg.query(`CREATE SCHEMA local_sheet;
+      SET LOCAL search_path=local_sheet;
+      CREATE TABLE salons(id int PRIMARY KEY);
+      CREATE TABLE users(id int PRIMARY KEY, salon_id int, name text, position text);
+      CREATE TABLE clients(id serial PRIMARY KEY, salon_id int, name text, phone text, birthday date,
+        yclients_card_id bigint, yclients_card_number text, bonus_balance int DEFAULT 0, updated_at timestamptz);
+      CREATE TABLE records(id int PRIMARY KEY,salon_id int);
+      CREATE TABLE journal_outbox(id bigint PRIMARY KEY, salon_id int, overlay jsonb, status text,
+        yclients_record_id bigint,create_outbox_id bigint);
+      CREATE TABLE home_care_prescriptions(id serial PRIMARY KEY,salon_id int,client_id int,specialist_id int,
+        face_procedures text,body_procedures text,hair_procedures text,vitamins text,notes text,record_id int,
+        start_date date,end_date date,created_at timestamptz DEFAULT now(),updated_at timestamptz);
+      CREATE TABLE home_care_items(id serial,prescription_id int,time_of_day text,days_of_week int[]);
+      CREATE TABLE home_care_completions(item_id int,client_id int,completion_date date);
+      CREATE TABLE mobile_fcm_tokens(client_id int,token text);
+      INSERT INTO salons VALUES(3),(5);
+      INSERT INTO clients(id,salon_id,name) VALUES(11,3,'Тест'),(12,3,'Другой');
+      INSERT INTO journal_outbox VALUES(7,3,'{"kind":"create","localVisit":true,"client":{"localId":11}}','queued',NULL,NULL)`);
+    await pg.query(require('./migrations').HOME_CARE_JOURNAL_DDL);
+    const read = async (...args) => (await pg.query(...args)).rows;
+    db.oneOrNone.mockImplementation(async (...args) => (await read(...args))[0]);
+    db.one.mockImplementation(db.oneOrNone);
+    db.any.mockImplementation(read);
+    withTransaction.mockImplementation(cb => cb(pg));
+  });
+  afterEach(async () => { await pg.query('ROLLBACK'); });
+  test('local catalogs exclude other salons and inactive positions', async () => {
+    await pg.query(`CREATE TABLE service_categories(id int,salon_id int,title text,archived boolean);
+      CREATE TABLE service_catalog(id int,salon_id int,category_id int,title text,active boolean,price_min int,price_max int);
+      INSERT INTO service_catalog VALUES (1,3,NULL,'A',true,10,10),(2,5,NULL,'B',true,20,20),(3,3,NULL,'C',false,10,10);
+      CREATE TABLE yclients_goods_catalog(salon_id int,title text,local_category text,category_title text,is_archived boolean,stock_active boolean);
+      INSERT INTO yclients_goods_catalog VALUES (3,'A','Local','Old',false,true),(5,'B',NULL,NULL,false,true),(3,'C',NULL,NULL,false,false)`);
+    expect((await call('GET','/service-tree')).body).toMatchObject([{items:['A']}]);
+    expect((await call('GET','/product-tree')).body).toEqual([{cat:'Local',items:['A']}]);
+  });
+  test('open, save, sort before pagination, edit, recheck after change', async () => {
+    const query = {record_id:'-7'};
+    expect((await call('GET','/journal-context',{user:{...owner,salonId:5},query})).status).toBe(404);
+    const context = await call('GET','/journal-context',{query});
+    expect(context.body.journal_record_id).toBe(-7);
+    const created = await call('POST','/',{body:context.body});
+    expect(created.status).toBe(200);
+    expect((await call('POST','/',{body:{client_id:11}})).status).toBe(200);
+    const list = await call('GET','/',{query:{client_id:'11',current_journal_record_id:'-7',limit:'1'}});
+    expect(list.body).toMatchObject({total:2,rows:[{id:created.body.id,journal_record_id:'-7'}]});
+    const url = '/'+created.body.id;
+    expect((await call('PUT',url,{body:{client_id:11}})).status).toBe(200);
+    await pg.query(`INSERT INTO journal_outbox VALUES(8,3,'{"kind":"patch","patch":{"client":{"localId":12}}}','queued',NULL,7)`);
+    expect((await call('PUT',url,{body:{client_id:11}})).status).toBe(409);
+    expect((await call('POST','/',{body:context.body})).status).toBe(409);
+    expect((await call('GET','/journal-context',{query})).body.client_id).toBe(12);
+    expect(require('axios').post).not.toHaveBeenCalled();
+  });
+});
+
+test('a historical appointment with only a verified local client does not require CRM identifiers', async () => {
+  db.oneOrNone.mockResolvedValue({...visit, client_yclients_id:null, record_yclients_client_id:null});
+  const result = await call('GET','/journal-context',{query:{record_id:'75'}});
+  expect(result.body).toMatchObject({client_id:11,record_id:16});
+});
+
+test('rejects mixed ID namespaces before starting a transaction', async () => {
+  const result = await call('POST','/',{body:{client_id:11,record_id:16,journal_record_id:-7}});
+  expect(result.status).toBe(400);
+  expect(withTransaction).not.toHaveBeenCalled();
+});
+
+test('sheet access does not bypass a closed journal or restricted history',async () => {
+  appointment.getAppointmentAccess.mockResolvedValue({viewPrescription:true});
+  for (const policy of [null,{...require('./services/journal-access').defaults('admin'),historyDays:1}]) {
+    db.oneOrNone.mockImplementation(async sql => sql.includes('journal_policy') ? {journal_policy:policy} :
+      sql.includes('FROM journal_outbox') ? {...localVisit,overlay:{...localVisit.overlay,date:'2001-01-01',time:'10:00'}} : {id:11});
+    expect((await call('GET','/journal-context',{user:specialist,query:{record_id:'-7'}})).status).toBe(403);
+  }
+});
+
+test('moving an appointment outside the allowed staff list revokes its context',async () => {
+  appointment.getAppointmentAccess.mockResolvedValue({viewPrescription:true});
+  const journal_policy = {...require('./services/journal-access').defaults('admin'),staffIds:[2]};
+  db.query.mockResolvedValue({rows:[{payload:[{id:2},{id:3}]}]});
+  db.oneOrNone.mockImplementation(async sql => sql.includes('journal_policy') ? {journal_policy} :
+    sql.includes('FROM journal_outbox') ? {...localVisit,overlay:{...localVisit.overlay,staffId:2}} : {id:11});
+  const open = () => call('GET','/journal-context',{user:specialist,query:{record_id:'-7'}});
+  expect((await open()).status).toBe(200);
+  db.any.mockResolvedValue([{id:8,create_outbox_id:7,status:'queued',overlay:{kind:'patch',patch:{staff_id:3}}}]);
+  expect((await open()).status).toBe(403);
 });

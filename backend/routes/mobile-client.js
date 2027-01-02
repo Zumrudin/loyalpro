@@ -1,3 +1,4 @@
+const localBalance = require('../services/local-balance');
 const router = require('express').Router();
 const { db } = require('../db');
 const { adherenceDays } = require('../services/home-care-adherence');
@@ -16,7 +17,7 @@ router.get('/profile', mobileAuth, async (req, res) => {
     const client = await db.one(
       `SELECT
         id, name, phone, email, birthday, gender,
-        bonus_balance, yclients_card_balance, loyalty_level,
+        ${localBalance.columns}, loyalty_level,
         visits_count, total_spent, created_at,
         yclients_client_id
        FROM clients WHERE id=$1 AND salon_id=$2`,
@@ -37,7 +38,7 @@ router.get('/profile', mobileAuth, async (req, res) => {
     res.json({
       success: true,
       profile: {
-        ...client,
+        ...localBalance.present(client),
         clinicName: clinic?.name,
         clinicPhone: clinic?.template_contact_phone,
         clinicEmail: clinic?.template_contact_web,
@@ -99,7 +100,7 @@ router.post('/bookings/:bookingId/reschedule', mobileAuth, async (req, res) => {
 router.get('/bonuses', mobileAuth, async (req, res) => {
   try {
     const client = await db.one(
-      'SELECT bonus_balance, loyalty_level, total_spent, salon_id FROM clients WHERE id=$1 AND salon_id=$2',
+      `SELECT ${localBalance.columns}, loyalty_level, total_spent, salon_id FROM clients WHERE id=$1 AND salon_id=$2`,
       [req.client.clientId, req.client.salonId]
     );
 
@@ -142,7 +143,7 @@ router.get('/bonuses', mobileAuth, async (req, res) => {
 
     res.json({
       success: true,
-      balance: client.bonus_balance || 0,
+      balance: localBalance.balance(client),
       level: client.loyalty_level || 'Новичок',
       totalSpent,
       levels,

@@ -133,7 +133,7 @@ describe('localPaymentOptions', () => {
   test('negative id uses the queued create package', async () => {
     db.oneOrNone.mockImplementation(async (sql) => {
       if (/^SELECT \* FROM journal_outbox/.test(sql)) return { id: 7, salon_id: 3, yclients_record_id: null, status: 'queued', overlay: { kind: 'create', services: [{ id: 1, title: 'Чистка', cost: 20000 }], client: { name: 'Анна', phone: '+7 (920) 000-11-22' }, attendance: 0 }, steps: [{ kind: 'create', state: 'pending', params: {} }, { kind: 'pay', state: 'pending', params: { method: 'account', methodId: 10, amount: 5000 } }] };
-      if (/FROM clients/.test(sql)) return { yclients_card_id: '77', yclients_card_balance: '1000' };
+      if (/FROM clients/.test(sql)) return { yclients_card_id: '77', bonus_balance: 1000 };
       return null;
     });
     db.any.mockResolvedValue([]);
@@ -164,7 +164,7 @@ describe('localPaymentOptions', () => {
   test('positive id: mirror + ledger + open outbox steps + card', async () => {
     db.oneOrNone.mockImplementation(async sql => {
       if (/FROM records/.test(sql)) return { raw_payload: { ...rec(), client: { id: 55, name: 'Анна' } } };
-      if (/FROM clients/.test(sql)) return { yclients_card_id: 77, yclients_card_balance: 5000 };
+      if (/FROM clients/.test(sql)) return { yclients_card_id: 77, bonus_balance: 5000 };
       return null;
     });
     db.any.mockImplementation(async sql => {
@@ -305,4 +305,17 @@ test('a local payment settles a visit and its local reversal reopens the amount'
   expect(settled.paid[0].id).toBe(-12);
   const removal = {...entry, id:13, kind:'payment_reversal', local_params:{...entry.local_params,transactionId:-12}};
   expect(localOptions({...ctx, external:[entry,removal]}).due).toBe(100);
+});
+
+test('local visit resolves the selected profile and accounts for already posted local bonuses', async () => {
+  db.oneOrNone.mockImplementation(async (sql,args) => {
+    if (/^SELECT \* FROM journal_outbox/.test(sql)) return {id:7,status:'queued',overlay:{kind:'create',localVisit:true,
+      client:{localId:11},services:[{id:1,cost:5000}]}};
+    if (/FROM clients/.test(sql) && args[1] === 11) return {id:11,local_card_at:new Date(),bonus_balance:300,local_bonus_delta:-40};
+    return null;
+  });
+  db.any.mockResolvedValue([]);
+  reference.getReference.mockResolvedValue(ACCOUNTS);
+  reference.getBonusPercent.mockResolvedValue(10);
+  expect(method(await localPaymentOptions(3,-7),'loyalty_card')).toMatchObject({limit:260});
 });

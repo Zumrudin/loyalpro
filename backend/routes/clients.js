@@ -1,3 +1,4 @@
+const localBalance = require('../services/local-balance');
 const router = require('express').Router();
 const { pool, db } = require('../db');
 const { auth, requireRole } = require('../middleware/auth');
@@ -7,8 +8,6 @@ const { JournalError } = require('../services/journal/model');
 const paperFolders = require('../services/paper-folders');
 const finOps = require('../services/finance-ops');
 const { buildClientsQuery } = require('../clients-query');
-const { ycGet, ycGetCardTransactions, ycWebSessions } = require('../services/yclients');
-const { getLoyaltySettings, runSync, sleep, linkClientCard } = require('../services/loyalty');
 
 
 // ── Clients ──────────────────────────────────────────────────
@@ -22,12 +21,12 @@ router.get('/', auth, async (req, res) => {
 
     const total = (await db.one(`SELECT COUNT(*) FROM clients c WHERE ${whereSql}`, params)).count;
     const clients = await db.any(
-      `SELECT * FROM clients c WHERE ${whereSql}
+      `SELECT c.*, ${localBalance.movements.replaceAll('clients.','c.')} FROM clients c WHERE ${whereSql}
        ORDER BY ${orderCol} ${orderDir} NULLS LAST
        LIMIT $${nextIdx} OFFSET $${nextIdx + 1}`,
       [...params, limit, offset]
     );
-    for (const client of clients) delete client.local_profile;
+    for (const client of clients) delete localBalance.present(client).local_profile;
     res.json({ clients, total: parseInt(total), page });
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
 });
@@ -63,7 +62,7 @@ router.get('/:id/visit-history', auth, requireRole('owner', 'admin'), async (req
 router.get('/:id', auth, async (req, res) => {
   try {
     const client = await db.oneOrNone(
-      'SELECT * FROM clients WHERE id=$1 AND salon_id=$2',
+      `SELECT *, ${localBalance.movements} FROM clients WHERE id=$1 AND salon_id=$2`,
       [req.params.id, req.user.salonId]
     );
     if (!client) return res.status(404).json({ error: 'Клиент не найден' });
@@ -82,7 +81,7 @@ router.get('/:id', auth, async (req, res) => {
       'SELECT * FROM records WHERE client_id=$1 AND salon_id=$2 ORDER BY visit_date DESC LIMIT 20',
       [req.params.id, req.user.salonId]
     );
-    delete client.local_profile;
+    delete localBalance.present(client).local_profile;
     client.paper_folder = await paperFolders.get(req.user.salonId, client.id);
     res.json({ client, history, records, profilePermissions: await profile.permissions(req.user) });
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
@@ -124,16 +123,25 @@ router.post('/:id/bonus', auth, async (req, res) => {
       [req.params.id, req.user.salonId]
     )).rows[0];
     if (!client) { await pg.query('ROLLBACK'); return res.status(404).json({ error: 'Клиент не найден' }); }
-    const newBal = client.bonus_balance + amount;
+    const snapshot = (await pg.query(
+      `SELECT ${localBalance.columns} FROM clients WHERE id=$1 AND salon_id=$2`,
+      [client.id,req.user.salonId])).rows[0];
+    const available = localBalance.balance(snapshot);
+    if (available == null) {
+      await pg.query('ROLLBACK');
+      return res.status(409).json({error:'Баланс бонусов требует сверки'});
+    }
+    const baseAfter = client.bonus_balance + amount;
+    const newBal = available + amount;
     if (amount < 0 && newBal < 0) {
       await pg.query('ROLLBACK');
       return res.status(409).json({ error: 'Недостаточно бонусов для списания' });
     }
-    if (newBal > 2147483647) {
+    if (Math.max(baseAfter,newBal) > 2147483647) {
       await pg.query('ROLLBACK');
       return res.status(400).json({ error: 'Превышен допустимый баланс бонусов' });
     }
-    await pg.query('UPDATE clients SET bonus_balance=$1,updated_at=NOW() WHERE id=$2 AND salon_id=$3', [newBal, client.id, req.user.salonId]);
+    await pg.query('UPDATE clients SET bonus_balance=$1,updated_at=NOW() WHERE id=$2 AND salon_id=$3', [baseAfter, client.id, req.user.salonId]);
     const lctRes = await pg.query(
       `INSERT INTO loyalty_card_transactions
          (salon_id,client_id,yclients_card_id,type,amount,balance_after,title,txn_date,created_at)
@@ -155,7 +163,7 @@ router.post('/:id/bonus', auth, async (req, res) => {
     if (!mirror) await pg.query('ROLLBACK TO SAVEPOINT bonus_mirror');
     const current = (await pg.query('SELECT bonus_balance FROM clients WHERE id=$1 AND salon_id=$2',
       [client.id, req.user.salonId])).rows[0];
-    if (current?.bonus_balance !== newBal) {
+    if (current?.bonus_balance !== baseAfter) {
       await pg.query('ROLLBACK');
       return res.status(409).json({ error: 'Баланс бонусов требует сверки. Изменения не сохранены' });
     }
@@ -170,7 +178,7 @@ router.post('/:id/bonus', auth, async (req, res) => {
 router.get('/:id/card-transactions', auth, async (req, res) => {
   try {
     const client = await db.oneOrNone(
-      'SELECT * FROM clients WHERE id=$1 AND salon_id=$2',
+      `SELECT *, ${localBalance.movements} FROM clients WHERE id=$1 AND salon_id=$2`,
       [req.params.id, req.user.salonId]
     );
     if (!client) return res.status(404).json({ error: 'Клиент не найден' });
@@ -188,7 +196,7 @@ router.get('/:id/card-transactions', auth, async (req, res) => {
     );
     res.json({
       local: lct, bonus, transactions: lct,
-      card: { id: client.yclients_card_id, number: client.yclients_card_number, balance: client.yclients_card_balance || client.bonus_balance },
+      card: { id: client.yclients_card_id, number: client.yclients_card_number, balance: localBalance.balance(client) },
       summary: {
         totalTransactions: lct.length + bonus.length,
         totalAccrued:  [...lct,...bonus].filter(t=>parseFloat(t.amount)>0).reduce((s,t)=>s+parseFloat(t.amount),0),
@@ -198,26 +206,6 @@ router.get('/:id/card-transactions', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
 });
 
-router.post('/:id/sync-card', auth, async (req, res) => {
-  try {
-    const client = await db.oneOrNone('SELECT * FROM clients WHERE id=$1 AND salon_id=$2', [req.params.id, req.user.salonId]);
-    if (!client) return res.status(404).json({ error: 'Клиент не найден' });
-    if (!client.yclients_client_id) return res.status(400).json({ error: 'Нет yclients_client_id' });
-    const salon = await db.one('SELECT * FROM salons WHERE id=$1 AND is_active=TRUE', [req.user.salonId]);
-    if (!salon.yclients_card_type_id) return res.status(400).json({ error: 'Карта лояльности не выбрана в Настройках' });
-
-    // Одно правило привязки на кнопку и на событийную привязку в начислении
-    // (services/loyalty.js linkClientCard). Кнопка нарочно перепривязывает и уже
-    // связанного клиента — это её смысл («пересинхронизировать баланс»).
-    const lsData = await getLoyaltySettings(salon.id);
-    const updated = await linkClientCard(salon, { ...client, yclients_card_id: null }, lsData);
-    if (!updated) return res.json({ ok: false, message: `Карта типа ${salon.yclients_card_type_id} не найдена` });
-
-    const cardBalance = parseFloat(updated.yclients_card_balance || 0);
-    const txnsCount = await db.one('SELECT COUNT(*) FROM loyalty_card_transactions WHERE client_id=$1 AND salon_id=$2', [client.id, req.user.salonId]);
-    res.json({ ok: true, cardId: updated.yclients_card_id, cardNumber: updated.yclients_card_number, balance: cardBalance, paidAmount: parseFloat(updated.total_spent || 0), visitsCount: parseInt(updated.visits_count || 0), level: updated.loyalty_level, transactionsInDb: parseInt(txnsCount.count), message: `Карта синхронизирована. Баланс: ${cardBalance.toLocaleString('ru')} ₽` });
-  } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
-});
-
+router.post('/:id/sync-card', auth, (_req,res) => res.sendStatus(410));
 
 module.exports = router;

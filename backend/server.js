@@ -4,11 +4,7 @@
 const config  = require('./config');
 const { pool, db } = require('./db');
 const { runMigrations } = require('./migrations');
-const { closeStaleSyncRuns } = require('./services/yclients-reconcile');
 const finOps = require('./services/finance-ops');
-const { syncGoodsCategories } = require('./services/home-care');
-const { syncGoodsCatalog }    = require('./services/yclients-goods-catalog');
-const { syncGoodsSales } = require('./services/staff');
 const { refreshSegments }   = require('./services/segments');
 const { processS3Orphans }  = require('./services/patient-portfolio');
 const { startBroadcastWorker } = require('./services/broadcast');
@@ -42,8 +38,6 @@ const s3ImgOrigin = (() => {
 })();
 const imgSrc = ["'self'", "data:", "blob:"];
 if (s3ImgOrigin) imgSrc.push(s3ImgOrigin);
-// Аватары мастеров на дашборде специалиста отдаются напрямую с CDN YClients.
-imgSrc.push('https://assets.yclients.com');
 
 app.use((req, res, next) => {
   res.setHeader('Content-Security-Policy-Report-Only', REPORT_ONLY_CSP);
@@ -147,62 +141,25 @@ cron.schedule('0 10 * * *', async () => {
   cronLogger.info('Birthday bonuses...');
   try {
     const salons = await db.many(
-      `SELECT s.*,ls.birthday_bonus,ls.birthday_days_before
+      `SELECT s.id,ls.birthday_bonus,ls.birthday_days_before
        FROM salons s JOIN loyalty_settings ls ON ls.salon_id=s.id
        WHERE s.is_active=TRUE AND ls.birthday_enabled=TRUE`
     );
     for (const salon of salons) {
-      const target = new Date();
-      target.setDate(target.getDate() + (salon.birthday_days_before || 3));
       const clients = await db.many(
-        `SELECT * FROM clients WHERE salon_id=$1
-         AND EXTRACT(MONTH FROM birthday)=$2 AND EXTRACT(DAY FROM birthday)=$3`,
-        [salon.id, target.getMonth() + 1, target.getDate()]
+        `SELECT id FROM clients WHERE salon_id=$1
+           AND to_char(birthday,'MM-DD')=to_char((now() AT TIME ZONE 'Europe/Moscow')::date + $2::int,'MM-DD')`,
+        [salon.id, salon.birthday_days_before ?? 3]
       );
       for (const c of clients) {
-        const already = await db.one(
-          `SELECT id FROM bonus_transactions WHERE client_id=$1 AND type='birthday'
-           AND EXTRACT(YEAR FROM created_at)=EXTRACT(YEAR FROM NOW())`,
-          [c.id]
-        );
-        if (already) continue;
-        const bonus = salon.birthday_bonus || 500;
-        await db.query('UPDATE clients SET bonus_balance=bonus_balance+$1 WHERE id=$2', [bonus, c.id]);
-        const lctRes = await db.query(
-          `INSERT INTO loyalty_card_transactions
-             (salon_id,client_id,yclients_card_id,type,amount,balance_after,title,txn_date,created_at)
-           VALUES ($1,$2,(SELECT yclients_card_id FROM clients WHERE id=$3),'accrual',$4,$5,'🎂 Подарок на день рождения',NOW(),NOW()) RETURNING *`,
-          [salon.id, c.id, c.id, bonus, c.bonus_balance + bonus]
-        );
-        if (lctRes && lctRes.rows && lctRes.rows[0]) await finOps.safely('bonus-birthday', () => finOps.recordLoyaltyTxn(lctRes.rows[0], { origin: 'loyalpro', kind: 'bonus_accrual' }));
-        cronLogger.info(`Birthday: ${c.name} +${bonus}`);
+        try {
+          await require('./db').withTransaction(tx =>
+            require('./services/local-loyalty').birthday(tx,salon.id,c.id,salon.birthday_bonus || 500));
+        } catch (e) { cronLogger.error(`Birthday posting: ${safeErrorCode(e)}`); }
       }
     }
   } catch (e) { cronLogger.error(`Birthday cron: ${safeErrorCode(e)}`); }
 }, { timezone: 'Europe/Moscow' });
-
-// Категории товаров запускаются отдельно от продаж.
-cron.schedule('10 */3 * * *', async () => {
-  try {
-    const salons = await db.many(
-      `SELECT * FROM salons WHERE is_active=TRUE AND yclients_company_id IS NOT NULL AND yclients_user_token IS NOT NULL`
-    );
-    for (const salon of salons) {
-      syncGoodsCategories(salon).catch(e => cronLogger.error(`GoodsCatSync salon=${salon.id}: ${safeErrorCode(e)}`));
-    }
-  } catch (e) { cronLogger.error(`GoodsCatSync cron: ${safeErrorCode(e)}`); }
-});
-
-// Экономика процедур: ночной проход YClients (каталог, техкарты, транзакции,
-// привязки) — 5:05 мск, после чистки 4:40; ≈33 запроса.
-if (config.ECONOMICS_SYNC) {
-  cron.schedule('5 5 * * *', async () => {
-    try { await require('./services/economics').runNightlyAll(); }
-    catch (e) { cronLogger.error(`economics nightly: ${safeErrorCode(e)}`); }
-  }, { timezone: 'Europe/Moscow' });
-} else {
-  cronLogger.warn('ECONOMICS_SYNC=false — ночной синк экономики выключен');
-}
 
 // Вердикты ИИ по перепискам (services/dialog-verdicts, спека 2026-10-04): дважды
 // в день, ОБА раза вне окна Милы 22:00–09:30 — анализ делит с ней мост dev
@@ -229,34 +186,6 @@ const runDialogVerdictsCron = async () => {
 };
 cron.schedule('45 9 * * *', runDialogVerdictsCron, { timezone: 'Europe/Moscow' });
 cron.schedule('30 21 * * *', runDialogVerdictsCron, { timezone: 'Europe/Moscow' });
-
-// Каталог товаров синхронизируется в СВОЮ минуту, а не вместе с остальными.
-// На минуте 0 по одному салону разом стартовали runSync + syncGoodsCategories
-// +  syncGoodsSales, и общая квота YClients выедалась до того,
-// как каталог доходил до конца списка категорий: хвост категорий падал с
-// «Превышен лимит запросов» в КАЖДОМ прогоне (инцидент 2026-08-02).
-// (runSync из крона убран 25.09.2026, syncGoodsCategories — на `10 */3`.)
-cron.schedule('25 */3 * * *', async () => {
-  try {
-    const salons = await db.many(
-      `SELECT * FROM salons WHERE is_active=TRUE AND yclients_company_id IS NOT NULL AND yclients_user_token IS NOT NULL`
-    );
-    for (const salon of salons) {
-      syncGoodsCatalog(salon).catch(e => cronLogger.error(`GoodsCatalogSync salon=${salon.id}: ${safeErrorCode(e)}`));
-    }
-  } catch (e) { cronLogger.error(`GoodsCatalogSync cron: ${safeErrorCode(e)}`); }
-}, { timezone: 'Europe/Moscow' });
-
-cron.schedule('0 * * * *', async () => {
-  try {
-    const salons = await db.many(
-      `SELECT * FROM salons WHERE is_active=TRUE AND yclients_company_id IS NOT NULL AND yclients_user_token IS NOT NULL`
-    );
-    for (const salon of salons) {
-      syncGoodsSales(salon.id).catch(e => cronLogger.error(`GoodsSalesSync salon=${salon.id}: ${safeErrorCode(e)}`));
-    }
-  } catch (e) { cronLogger.error(`GoodsSalesSync cron: ${safeErrorCode(e)}`); }
-});
 
 cron.schedule('30 * * * *', async () => {
   try {
@@ -286,20 +215,7 @@ cron.schedule('17 3 * * *', async () => {
   } catch (e) { cronLogger.error(`s3 orphans cron: ${safeErrorCode(e)}`); }
 }, { timezone: 'Europe/Moscow' });
 
-// Полный денежный снимок за 7 дней: доходы, расходы и точные товарные ссылки.
-// Отмена подтверждается delete-вебхуком или отдельной выгрузкой deleted=1.
-cron.schedule('40 4 * * *', async () => {
-  try {
-    const { reconcileRecentAllSalons } = require('./services/finance-reconcile');
-    const r = await reconcileRecentAllSalons(7);
-    cronLogger.info(`finance external reconcile: ${JSON.stringify(r)}`);
-  } catch (e) { cronLogger.error(`finance external reconcile cron: ${safeErrorCode(e)}`); }
-}, { timezone: 'Europe/Moscow' });
-
-// Журнал финансовых операций (finance_operations): ночной догон за 7 дней — пакеты журнала,
-// кассовые операции YClients и бонусные проводки. После полного денежного снимка (04:40).
-// Канонические внешние операции защищены от старого импорта. Повторный
-// проход ничего не дублирует.
+// Сверка локальных финансовых операций.
 cron.schedule('50 4 * * *', async () => {
   try {
     const r = await finOps.reconcile({ days: 7 });
@@ -381,18 +297,12 @@ pool.connect()
       await require('./services/dialog-verdicts/store').closeStaleRuns(salon.id)
         .catch(() => logger.warn('dialog_verdict_runs: stale run cleanup failed'));
     }
-    await closeStaleSyncRuns().then(n => { if (n) logger.warn(`sync_logs: закрыто зависших running=${n}`); })
-      .catch(e => logger.warn(`sync_logs: не удалось закрыть зависшие running: ${safeErrorCode(e)}`));
     app.listen(PORT, config.BIND_HOST, () => {
       logger.info(`Server running on port ${PORT}`);
-      logger.info('Webhook: POST /yclients/webhook.v2/:companyId');
       logger.info('Register: POST /api/auth/register');
       startBroadcastWorker();
       require('./services/broadcast-messengers/worker').start();
       startNotificationWorker();
-      if (process.env.YCLIENTS_WEBHOOK_RECOVERY !== 'false') {
-        cron.schedule('* * * * *', require('./services/webhook-recovery').tick, { timezone: 'Europe/Moscow' });
-      }
       if (config.MESSENGER_HEALTH.enabled) {
         cron.schedule('* * * * *', async () => {
           try { await require('./services/messenger-health').tick(); }

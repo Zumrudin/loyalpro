@@ -102,17 +102,10 @@ test('credential authentication returns no token and cannot be invoked by admin'
   expect(mockYcAuth).not.toHaveBeenCalled();
 
   mockCurrentUser.role = 'owner';
-  mockYcAuth.mockResolvedValue({ user_token: 'synthetic-secret-marker' });
-  mockQuery.mockResolvedValue({ rows: [{ yclients_company_id: 'synthetic-company' }] });
-  const response = await request('/yclients-auth', 'POST', {
-    partnerToken: 'synthetic-input', login: 'synthetic-login', password: 'synthetic-password',
-    yclients_company_id: 'synthetic-company',
-  });
-  expect(response.status).toBe(200);
-  expect(response.body).toEqual({ ok: true, configured: true, companyId: 'synthetic-company' });
-  expect(JSON.stringify(response.body)).not.toContain('synthetic-secret-marker');
-  expect(JSON.stringify(mockLog)).not.toContain('synthetic-secret-marker');
-  expect(mockQuery.mock.calls[0][1][6]).toBe(11);
+  const response = await request('/yclients-auth','POST',{});
+  expect(response.status).toBe(410);
+  expect(mockYcAuth).not.toHaveBeenCalled();
+  expect(mockQuery).not.toHaveBeenCalled();
 });
 
 test('webhook secret rotation is owner-only and status never returns the value', async () => {

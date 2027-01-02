@@ -49,18 +49,21 @@ test('foreign client is rejected without writes or push', async () => {
   expect(mockPost).not.toHaveBeenCalled();
 });
 
-test('foreign/mismatched record is rejected; query permits a legacy null record client', async () => {
+test('foreign record is rejected under the journal lock without writes', async () => {
   const client = transaction(async sql => {
     if (sql === 'BEGIN' || sql === 'COMMIT') return { rows: [] };
     if (sql.startsWith('SELECT id FROM clients')) return { rows: [{ id: 42 }] };
-    if (sql.startsWith('SELECT id FROM records')) return { rows: [] };
+    if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{locked:true}]};
+    if (sql.includes('FROM records r')) return { rows: [] };
+    if (sql === 'ROLLBACK') return {rows:[]};
     throw new Error(`unexpected SQL: ${sql}`);
   });
   const res = response();
-  await handler('/', 'POST')({ body: { client_id: 42, record_id: 902, items: [] }, user: { salonId: 101, userId: 7 } }, res);
+  await handler('/', 'POST')({ body: { client_id: 42, record_id: 902, items: [] }, user: { role:'owner', salonId: 101, userId: 7 } }, res);
   expect(res.statusCode).toBe(404);
   expect(client.query).toHaveBeenCalledWith(
-    'SELECT id FROM records WHERE id=$1 AND salon_id=$2 AND ($3::int IS NULL OR client_id IS NULL OR client_id=$3)', [902, 101, 42]);
+    expect.stringContaining('WHERE r.salon_id=$1 AND r.id=$2'), [101,902]);
+  expect(client.query.mock.calls.some(([sql])=>sql.includes('INSERT INTO'))).toBe(false);
   expect(mockPost).not.toHaveBeenCalled();
 });
 
@@ -87,18 +90,20 @@ test('successful POST commits prescription/items before salon-scoped push lookup
   expect(client.release).toHaveBeenCalledTimes(1);
 });
 
-test('legacy record with null client can be accepted by the guarded record query', async () => {
+test('legacy record with null client cannot be assigned to an arbitrary patient', async () => {
   const client = transaction(async sql => {
     if (sql === 'BEGIN' || sql === 'COMMIT') return { rows: [] };
     if (sql.startsWith('SELECT id FROM clients')) return { rows: [{ id: 42 }] };
-    if (sql.startsWith('SELECT id FROM records')) return { rows: [{ id: 902 }] };
+    if (sql.includes('pg_try_advisory_xact_lock')) return {rows:[{locked:true}]};
+    if (sql.includes('FROM records r')) return { rows: [{record_id:902,client_id:null}] };
+    if (sql.includes('FROM journal_outbox') || sql==='ROLLBACK') return {rows:[]};
     if (sql.trim().startsWith('INSERT INTO home_care_prescriptions')) return { rows: [{ id: 501 }] };
     throw new Error(`unexpected SQL: ${sql}`);
   });
   const res = response();
-  await handler('/', 'POST')({ body: { client_id: 42, record_id: 902, items: [] }, user: { salonId: 101, userId: 7 } }, res);
-  expect(res.body).toEqual({ id: 501 });
-  expect(client.query).toHaveBeenCalledWith('COMMIT');
+  await handler('/', 'POST')({ body: { client_id: 42, record_id: 902, items: [] }, user: { role:'owner', salonId: 101, userId: 7 } }, res);
+  expect(res.statusCode).toBe(404);
+  expect(client.query).toHaveBeenCalledWith('ROLLBACK');
 });
 
 test('failed item insert rolls back/releases and never starts push', async () => {
@@ -122,7 +127,7 @@ test('failed item insert rolls back/releases and never starts push', async () =>
 test('successful PUT validates and writes in one committed transaction', async () => {
   const client = transaction(async sql => {
     if (sql === 'BEGIN' || sql === 'COMMIT') return { rows: [] };
-    if (sql.startsWith('SELECT id, record_id FROM home_care_prescriptions')) return { rows: [{ id: 501, record_id: null }] };
+    if (sql.startsWith('SELECT id, record_id, journal_create_id, client_id FROM home_care_prescriptions')) return { rows: [{ id: 501, record_id: null }] };
     if (sql.startsWith('SELECT id FROM clients')) return { rows: [{ id: 42 }] };
     return { rows: [] };
   });

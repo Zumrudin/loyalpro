@@ -3,7 +3,6 @@
 // ============================================================
 const { db } = require('../db');
 const { totals } = require('./journal/staff-schedule');
-const { ycGet } = require('./yclients');
 const { createLogger } = require('../logger');
 const logger = createLogger('Staff');
 

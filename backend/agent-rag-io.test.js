@@ -127,14 +127,12 @@ describe('buildKnowledgeContext', () => {
         return [{ id: 10, article_id: 1, content: 'Ботокс: разглаживает морщины', embedding: [1, 0, 0], embed_norm: 1 }];
       }
       if (/search_vector/i.test(sql)) return [];
-      if (/kb_article_links/i.test(sql)) return [{ article_id: 1, entity_yc_id: 555 }];
+      if (/FROM service_catalog/.test(sql)) return [{ id: 555, title: 'Ботулинотерапия', price_min: 5000, price_max: 8000, duration: 30 }];
+    if (/kb_article_links/i.test(sql)) return [{ article_id: 1, entity_yc_id: 555 }];
       return [];
     });
     db.oneOrNone.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    yc.ycGet.mockResolvedValue([
-      { id: 555, title: 'Ботулинотерапия', price_min: 5000, price_max: 8000, duration: 30 },
-      { id: 999, title: 'Массаж', price_min: 2000, price_max: 2000, duration: 60 },
-    ]);
+    expect(yc.ycGet).not.toHaveBeenCalled();
     const ctx = await rag.buildKnowledgeContext(1, 'ботокс');
     expect(ctx.context).toContain('разглаживает морщины');
     expect(ctx.context).toContain('Ботулинотерапия');
@@ -143,7 +141,7 @@ describe('buildKnowledgeContext', () => {
     expect(ctx.sources).toContain(1);   // article_id
   });
 
-  test('для связанной услуги удаляет статическую цену статьи и оставляет живую цену YClients', async () => {
+  test('для связанной услуги удаляет статическую цену статьи и оставляет цену локального каталога', async () => {
     kb.embedText.mockResolvedValue([1, 0, 0]);
     db.any.mockImplementation(async (sql) => {
       if (/FROM kb_chunks[\s\S]*embedding/i.test(sql) && !/search_vector/i.test(sql)) {
@@ -156,13 +154,12 @@ describe('buildKnowledgeContext', () => {
         }];
       }
       if (/search_vector/i.test(sql)) return [];
-      if (/kb_article_links/i.test(sql)) return [{ article_id: 1, entity_yc_id: 555 }];
+      if (/FROM service_catalog/.test(sql)) return [{ id: 555, title: 'Ботулинотерапия', price_min: 6500, price_max: 6500, duration: 30 }];
+    if (/kb_article_links/i.test(sql)) return [{ article_id: 1, entity_yc_id: 555 }];
       return [];
     });
     db.oneOrNone.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-    yc.ycGet.mockResolvedValue([
-      { id: 555, title: 'Ботулинотерапия', price_min: 6500, price_max: 6500, duration: 30 },
-    ]);
+    expect(yc.ycGet).not.toHaveBeenCalled();
 
     const ctx = await rag.buildKnowledgeContext(1, 'ботокс');
 
@@ -210,11 +207,12 @@ test('границы фрагментов сохраняют порядок по
     if (/FROM kb_chunks[\s\S]*embedding/i.test(sql) && !/search_vector/i.test(sql)) {
       return content.map((text, i) => ({ id: i + 10, article_id: 1, content: text, embedding: [1, 0, 0], embed_norm: 1 }));
     }
+    if (/FROM service_catalog/.test(sql)) return [{ id: 555, title: 'Чистка', price_min: 6500 }];
     if (/kb_article_links/i.test(sql)) return [{ entity_yc_id: 555 }];
     return [];
   });
   db.oneOrNone.mockResolvedValue({ id: 1, yclients_company_id: 100 });
-  yc.ycGet.mockResolvedValue([{ id: 555, title: 'Чистка', price_min: 6500 }]);
+  expect(yc.ycGet).not.toHaveBeenCalled();
   const result = await rag.buildKnowledgeContext(1, 'чистка');
   expect(result.fragments.map(f => result.context.slice(f.start, f.end))).toEqual(content.map(s => s.trim()));
   expect(result.fragments.map(f => f.article_id)).toEqual([1, 1]);

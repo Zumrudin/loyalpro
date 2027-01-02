@@ -23,6 +23,10 @@ async function handle(event, previous, { store, crm, sync, balance }) {
   if (text === '/help') return out(response('Регистрация: /start. Баланс и кешбэк: /balance. Отменить ввод анкеты: /cancel. По вопросам карты обратитесь к администратору клиники.'));
   if (text === '/balance' || text === '💳 Бонусный баланс') {
     if (state.step !== 'ready') return out(response('Сначала завершите регистрацию: /start.', contactButton()));
+    if (crm.balance) {
+      const reply = await crm.balance(state);
+      return reply ? out(reply) : askPhone();
+    }
     // A CRM merge or reassigned phone must not disclose another person's balance.
     const owner = await crm.client(state.clientId);
     if (normalizePhone(owner?.phone) !== state.phone) return askPhone();
@@ -34,8 +38,20 @@ async function handle(event, previous, { store, crm, sync, balance }) {
     const formatted = Number(amount).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
     return out(response(`💳 Ваш баланс: ${formatted} бонусов\n🏷 Уровень кешбэка: ${pct}%`));
   }
+  const localRegistration = async (phone, name, date) => {
+    const r = await crm.register(phone, name, date);
+    if (!r) {
+      state = {step:'name', phone};
+      return out(response('Введите ваше имя:', []));
+    }
+    if (r.stage === 'review') return out(response(REVIEW));
+    state = {step:'ready', local:true, phone, clientId:r.clientId};
+    return out(response(r.welcome ? 'Вы зарегистрированы. Начислены 500 приветственных бонусов.'
+      : 'Ваша бонусная карта действует.'));
+  };
   if (!state.step || state.step === 'phone') {
     if (!event.phone) return askPhone();
+    if (crm.register) return localRegistration(event.phone);
     const c = await crm.search(event.phone);
     const typeId = await crm.cardType();
     // Existing loyalty clients (including Telegram) do not fill the form again.
@@ -69,6 +85,7 @@ async function handle(event, previous, { store, crm, sync, balance }) {
   if (state.step === 'birthday') {
     const date = birthday(text);
     if (!date) return out(response('Укажите существующую дату рождения в формате ДД.ММ.ГГГГ.', []));
+    if (crm.register) return localRegistration(state.phone, state.name, date);
     const r = await register({ store, crm, phone: state.phone, name: state.name, birthday: date });
     if (r.stage === 'review') return out(response(REVIEW));
     const card = cardFor(await crm.cards(r.clientId), r.typeId);

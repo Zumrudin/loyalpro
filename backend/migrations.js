@@ -15,6 +15,7 @@ async function runMigrations(client) {
     ON patient_card_comments(salon_id, client_id, created_at, id)`);
   await client.query(PAPER_FOLDERS_DDL);
   await client.query(MAX_LOYALTY_DDL);
+  await client.query(LOCAL_CARD_DDL);
   // Journal writes fail closed until this additive table is available.
   await client.query(JOURNAL_DDL);
   // Expand only once; no data rewrite, existing actions remain valid.
@@ -680,6 +681,7 @@ async function runMigrations(client) {
   // nullable record/course/specialist links retain their original SET NULL FKs.
   await client.query(CASE_TENANT_INTEGRITY_DDL);
   await client.query(HOME_CARE_TENANT_INTEGRITY_DDL);
+  await client.query(HOME_CARE_JOURNAL_DDL);
 
   await client.query(`
     CREATE TABLE IF NOT EXISTS s3_orphans (
@@ -4727,3 +4729,25 @@ DO $$ BEGIN
   END IF;
 END $$;`;
 module.exports.STOCK_LOCAL_CATEGORIES_DDL = STOCK_LOCAL_CATEGORIES_DDL;
+
+const HOME_CARE_JOURNAL_DDL = `
+ALTER TABLE home_care_prescriptions ADD COLUMN IF NOT EXISTS journal_create_id BIGINT;
+CREATE UNIQUE INDEX IF NOT EXISTS journal_outbox_salon_id_id ON journal_outbox(salon_id,id);
+CREATE INDEX IF NOT EXISTS hcp_journal_create ON home_care_prescriptions(salon_id,journal_create_id)
+  WHERE journal_create_id IS NOT NULL;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='home_care_prescriptions'::regclass
+                 AND conname='hcp_journal_create_fk') THEN
+    ALTER TABLE home_care_prescriptions ADD CONSTRAINT hcp_journal_create_fk
+      FOREIGN KEY(salon_id,journal_create_id) REFERENCES journal_outbox(salon_id,id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='home_care_prescriptions'::regclass
+                 AND conname='hcp_one_visit') THEN
+    ALTER TABLE home_care_prescriptions ADD CONSTRAINT hcp_one_visit
+      CHECK (journal_create_id IS NULL OR record_id IS NULL);
+  END IF;
+END $$;`;
+module.exports.HOME_CARE_JOURNAL_DDL = HOME_CARE_JOURNAL_DDL;
+
+const LOCAL_CARD_DDL = 'ALTER TABLE clients ADD COLUMN IF NOT EXISTS local_card_at TIMESTAMPTZ';
+module.exports.LOCAL_CARD_DDL = LOCAL_CARD_DDL;

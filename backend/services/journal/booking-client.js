@@ -47,4 +47,4 @@ async function forDispatch(salon, draft, allowQueuedMatch = false) {
   return { name: draft.clientName, phone: draft.clientPhone, ...(client ? { localId: Number(client.id) } : {}) };
 }
 
-module.exports = {lookup, verify, forDispatch};
+module.exports = {lookup, matches, verify, forDispatch};

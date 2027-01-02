@@ -29,7 +29,7 @@ const { plusOneDay } = require('../care/schedule');
 const { hasFutureMatchingBooking } = require('./eligibility');
 const { renderReminderText, pickTierText } = require('./template');
 const { pickTier } = require('./tiers');
-const bonusSvc = require('./bonus');
+const loyalty = require('../local-loyalty');
 const { buildReminderPrompt } = require('./reminder-prompt');
 const { parseCareDecision } = require('../care/decision');
 const { createLogger } = require('../../logger');
@@ -73,15 +73,6 @@ const RESULT_PACED = Object.freeze({ pacePaused: true });
 // в history.js рядом с самой константой OPERATOR_MARK (правка по ревью
 // 2026-08-12: раньше было три побайтово одинаковых копии).
 const { stripOperatorMark } = history;
-
-// yclients_card_type_id ОБЯЗАТЕЛЕН (см. комментарий у applyBonus ниже) —
-// один SELECT на боевой и на сухой путь, чтобы поля не разъехались.
-async function loadBonusSalon(salonId) {
-  return realDb.one(
-    `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token,
-            yclients_card_type_id
-       FROM salons WHERE id=$1`, [salonId]);
-}
 
 const defaultDeps = {
   db: realDb,
@@ -135,27 +126,11 @@ const defaultDeps = {
   lastPlannedSendAt: (salonId) => sendPacing.lastPlannedSendAt(realDb, salonId),
   loadClientRecords: careContext.loadClientRecords,
   getCatMap: careContext.loadCategoryMap,
-  // yclients_card_type_id ОБЯЗАТЕЛЕН в этом SELECT: bonus.applyBonus выбирает
-  // карту СТРОГО по типу, настроенному в салоне (как services/loyalty.js и
-  // routes/clients.js), а не «у кого больше баланс». Без этого поля
-  // applyBonus детерминированно возвращает no_bonus — начисления не будет
-  // НИКОГДА, молча.
-  applyBonus: async (salonId, ycClientId, tiers, ruleTitle) => {
-    const salon = await loadBonusSalon(salonId);
-    return bonusSvc.applyBonus(salon, ycClientId, tiers, ruleTitle);
-  },
-  // Сухой прогон бонусов для ТЕСТОВОЙ отправки: баланс карты читается
-  // по-настоящему и ступень выбирается по нему (иначе тест не показал бы, что
-  // именно начислилось бы и каким текстом), но сама транзакция подменена
-  // пустышкой. Начисление необратимо, поэтому боевой путь включается только
-  // явным согласием администратора (opts.accrue).
-  applyBonusDry: async (salonId, ycClientId, tiers, ruleTitle) => {
-    const salon = await loadBonusSalon(salonId);
-    const r = await bonusSvc.applyBonus(salon, ycClientId, tiers, ruleTitle,
-      { accrue: async () => {} });
-    // txnOk=true означало бы «транзакция прошла» — её не было вовсе.
-    return { ...r, txnOk: null, note: 'ТЕСТ: бонусы РЕАЛЬНО НЕ начислялись (сухой прогон)' };
-  },
+  applyBonus: (salonId, clientId, tiers) => loyalty.reminder(salonId, clientId, tiers),
+  applyBonusDry: async (salonId, clientId, tiers) => ({
+    ...await loyalty.reminder(salonId, clientId, tiers, true),
+    txnOk: null, note: 'ТЕСТ: бонусы РЕАЛЬНО НЕ начислялись (сухой прогон)',
+  }),
   loadNameDictionary: (salonId) => salonNames.load(salonId).catch(() => null),
   loadTranscript: (salonId, key, opts) => history.loadTranscript(salonId, key, opts),
   createMessage: (req, opts) => getProvider().createMessage(req, opts),
@@ -469,7 +444,7 @@ async function processOne(row, deps = defaultDeps) {
       // ли начисление. Про сумму бонусов клиенту сообщать НЕЛЬЗЯ (могло не
       // случиться), уходит базовый текст без бонусной части; факт требует
       // ручной проверки карты клиента человеком — отсюда WARN.
-      d.log.warn(`row #${row.id}: bonus_tier='pending' — прошлая попытка начисления оборвалась между YClients и записью результата; карту клиента нужно проверить вручную, сообщение уйдёт без бонусной части`);
+      d.log.warn(`row #${row.id}: bonus_tier='pending' — прошлая попытка начисления оборвалась до записи результата; карту клиента нужно проверить вручную, сообщение уйдёт без бонусной части`);
       bonus = { balanceBefore: null, tier: 'no_bonus', accrued: 0, txnOk: null,
                 note: 'бонус не подтверждён (pending) — сообщение без бонусной части, требуется ручная проверка карты клиента' };
     } else if (row.bonus_accrued != null || row.bonus_tier != null) {
@@ -477,19 +452,19 @@ async function processOne(row, deps = defaultDeps) {
                 accrued: row.bonus_accrued || 0, txnOk: row.bonus_txn_ok };
     } else if (row.bonus_enabled) {
       const claim = await db.query(
-        `UPDATE reminder_queue SET bonus_tier='pending' WHERE id=$1 AND bonus_tier IS NULL`,
-        [row.id]);
+        `UPDATE reminder_queue SET bonus_tier='pending' WHERE id=$1 AND salon_id=$2 AND bonus_tier IS NULL`,
+        [row.id,sid]);
       if (!claim || !claim.rowCount) {
         // Заявку перехватили (параллельный процесс/повторная аренда той же
         // строки) — не начисляем в этом заходе, риск задвоения того не стоит.
         d.log.info(`row #${row.id}: заявку на бонус перехватили — не начисляем в этом заходе`);
         bonus = { balanceBefore: null, tier: 'no_bonus', accrued: 0, txnOk: null };
       } else {
-        bonus = await d.applyBonus(sid, row.yclients_client_id, row.bonus_tiers, row.rule_title);
+        bonus = await d.applyBonus(sid, row.client_id, row.bonus_tiers, row.rule_title);
         await db.query(
           `UPDATE reminder_queue SET balance_before=$2, bonus_tier=$3, bonus_accrued=$4, bonus_txn_ok=$5
-            WHERE id=$1`,
-          [row.id, bonus.balanceBefore, bonus.tier, bonus.accrued, bonus.txnOk]);
+            WHERE id=$1 AND salon_id=$6`,
+          [row.id, bonus.balanceBefore, bonus.tier, bonus.accrued, bonus.txnOk,sid]);
       }
     } else {
       bonus = { balanceBefore: null, tier: 'no_bonus', accrued: 0, txnOk: null };
@@ -831,7 +806,7 @@ function startRemindersWorker() {
 
 module.exports = {
   processOne, processTick, startRemindersWorker, defaultDeps,
-  processTestRow, buildTestDeps, loadBonusSalon,
+  processTestRow, buildTestDeps,
   LEASE_SQL, LEASE_ONE_SQL, ORPHAN_SQL, MAX_OPERATOR_DEFERS,
   // Экспорт ради инварианта в тестах: таймаут строго меньше backoff аренды.
   LLM_TIMEOUT_MS, RETRY_BACKOFF_S,

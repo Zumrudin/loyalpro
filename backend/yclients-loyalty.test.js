@@ -11,9 +11,7 @@ test('client passes have no YClients REST adapter', () => {
   expect(yc.ycGetClientAbonements).toBeUndefined();
 });
 
-test('ошибка YClients разворачивается в message (ycError)', async () => {
-  axios.get.mockRejectedValue({ response: { status: 400,
-    data: { meta: { message: 'Не указан номер телефона' } } } });
-  await expect(yc.ycGet({}, '/loyalty/certificates/'))
-    .rejects.toThrow('Не указан номер телефона');
+test('legacy loyalty requests stop before HTTP', async () => {
+  await expect(yc.ycGet({}, '/loyalty/certificates/')).rejects.toMatchObject({status:410});
+  expect(axios.get).not.toHaveBeenCalled();
 });

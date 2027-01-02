@@ -7,7 +7,7 @@ jest.mock('./services/service-catalog-policy', () => ({
 
 jest.mock('./services/agent-rag', () => ({ buildKnowledgeContext: jest.fn() }));
 jest.mock('./services/service-catalog', () => ({ list: jest.fn() }));
-jest.mock('./db', () => ({ db: { any: jest.fn(), one: jest.fn(), oneOrNone: jest.fn() } }));
+jest.mock('./db', () => ({ db: { query: jest.fn(), any: jest.fn(), one: jest.fn(), oneOrNone: jest.fn() } }));
 jest.mock('./services/yclients', () => ({
   ycGet: jest.fn(), ycGetServiceCatalog: jest.fn(), ycGetServiceMeta: jest.fn(),
   ycGetClientCards: jest.fn(), ycGetClientAbonements: jest.fn(),
@@ -867,17 +867,10 @@ describe('get_bonus_balance', () => {
     expect(Object.keys(bonusBalance.schema.input_schema.properties)).toHaveLength(0);
   });
 
-  test('счастливый путь: карта samosale с балансом', async () => {
-    db.oneOrNone.mockResolvedValue({ yclients_client_id: '134014107' });
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: '668791',
-      yclients_partner_token: 'pt', yclients_user_token: 'ut' });
-    ycGetClientCards.mockResolvedValue([{ id: 112435557, balance: 22750,
-      number: '8844205', type: { title: 'samosale' } }]);
-    const out = await bonusBalance.run(1, {}, CTX);
-    expect(ycGetClientCards).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 1 }), 134014107);
-    expect(out.found).toBe(true);
-    expect(out.cards).toEqual([{ program: 'samosale', number: '8844205', balance: 22750 }]);
+  test('local balance needs no external IDs', async () => {
+    db.query.mockResolvedValueOnce({rows:[{bonus_balance:120}]});
+    expect((await bonusBalance.run(1,{},CTX)).cards).toEqual([{program:'LoyalPro',number:null,balance:120}]);
+    expect(ycGetClientCards).not.toHaveBeenCalled();
   });
 
   test('PII-гейт по построению: телефон ТОЛЬКО из ctx, аргументы игнорируются', async () => {
@@ -887,33 +880,12 @@ describe('get_bonus_balance', () => {
     expect(db.oneOrNone).not.toHaveBeenCalled();
   });
 
-  test('нет yclients_client_id в clients → fallback на identity', async () => {
-    db.oneOrNone.mockResolvedValue(null);
-    identity.resolveYclientsClientId.mockResolvedValue(555);
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: '668791' });
-    ycGetClientCards.mockResolvedValue([{ balance: 100, number: '1',
-      type: { title: 'samosale' } }]);
-    const out = await bonusBalance.run(1, {}, CTX);
-    expect(identity.resolveYclientsClientId).toHaveBeenCalledWith(1, '79200255591');
-    expect(out.found).toBe(true);
-  });
-
-  test('клиент не найден нигде → client_not_found', async () => {
-    db.oneOrNone.mockResolvedValue(null);
-    identity.resolveYclientsClientId.mockResolvedValue(null);
-    const out = await bonusBalance.run(1, {}, CTX);
-    expect(out.found).toBe(false);
-    expect(out.reason).toBe('client_not_found');
-  });
-
-  test('карт нет (или YClients упал → пустой массив) → no_card', async () => {
-    db.oneOrNone.mockResolvedValue({ yclients_client_id: '134014107' });
-    db.one.mockResolvedValue({ id: 1, yclients_company_id: '668791' });
-    ycGetClientCards.mockResolvedValue([]);
-    const out = await bonusBalance.run(1, {}, CTX);
-    expect(out.found).toBe(false);
-    expect(out.reason).toBe('no_card');
-  });
+  test.each([[[], 'client_not_found'],[[{bonus_balance:0}],'no_card'],[[{},{}],'unavailable']])
+    ('unverified local account %#',async (rows,reason) => {
+      db.query.mockResolvedValueOnce({rows});
+      expect(await bonusBalance.run(1,{},CTX)).toMatchObject({found:false,reason});
+      expect(ycGetClientCards).not.toHaveBeenCalled();
+    });
 });
 
 describe('get_client_abonements', () => {

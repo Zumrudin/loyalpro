@@ -121,12 +121,6 @@ UIEvents.register({
   event.stopPropagation();
   openCD(args[0]);
 },
-"clients-3": function (event, args) {
-  doSyncCard(args[0]);
-},
-"clients-4": function (event, args) {
-  doSyncCard(args[0]);
-},
 "clients-5": function (event, args) {
   quickB(args[0], 1);
 },
@@ -187,17 +181,11 @@ UIEvents.register({
 "economics-9": function (event, args) {
   if (this.value) ecoLinkCard(args[0], this.value);
 },
-"economics-10": function (event, args) {
-  ecoLookupCard(args[0], this);
-},
 "economics-11": function (event, args) {
   ecoUnlinkCard(args[0], args[1]);
 },
 "economics-12": function (event, args) {
   ecoDeleteManual(args[0]);
-},
-"economics-13": function (event, args) {
-  ecoSyncCards();
 },
 "economics-14": function (event, args) {
   ecoNewManual();
@@ -240,12 +228,6 @@ UIEvents.register({
 "economics.line-pay-type": function (event, args) {
   ecoLineField(args[0], 'payType', this.value);
   ecoRenderSchemeForm();
-},
-"economics.payroll-sync": function () {
-  ecoPayrollSync();
-},
-"economics-25": function (event, args) {
-  ecoPayrollCheck();
 },
 "economics-26": function (event, args) {
   ecoRemoveLine(args[0]);
@@ -294,9 +276,6 @@ UIEvents.register({
 },
 "economics-41": function (event, args) {
   ecoSaveSettings();
-},
-"economics-42": function (event, args) {
-  ecoRunSync();
 },
 "economics-43": function (event, args) {
   ecoEditFixed(args[0]);
@@ -790,9 +769,6 @@ UIEvents.register({
 },
 "segments-1": function (event, args) {
   if (!args[0]) segOpenDrawer(args[1]);
-},
-"segments-2": function (event, args) {
-  event.stopPropagation();
 },
 "segments-3": function (event, args) {
   segDrawerGo(args[0]);

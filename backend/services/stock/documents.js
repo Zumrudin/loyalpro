@@ -9,8 +9,6 @@ const finOps = require('../finance-ops');
 const appointmentGoods = require('./appointment-goods');
 const saleAbonements = require('./sale-abonements');
 const m = require('./model');
-const { ycGet } = require('../yclients');
-const { parseCatalogGood } = require('../economics/sync');
 
 const validId = v => (typeof v === 'number' || typeof v === 'string') && Number.isSafeInteger(Number(v)) && Number(v) > 0;
 const validation = errors => m.fail(errors[0], 400, 'validation', { errors });
@@ -249,29 +247,7 @@ async function inventoryPost(salonId, userId, id) {
   });
   return detail(salonId, id, true);
 }
-async function openingReset(salon, userId, body) {
-  const b = body || {}; const goodRowId = checkId(b.goodRowId); const storageId = checkId(b.storageId);
-  if (typeof b.note !== 'string' || !b.note.trim() || b.note.length > 1000) validation(['Укажите причину пересчёта (до 1000 символов).']);
-  const good = await store.goodById(salon.id, goodRowId);
-  if (!good) m.fail('Товар не найден.', 404, 'not_found');
-  if (good.yclients_good_id == null) m.fail('У локального товара нет показания YClients.', 409, 'local_good');
-  const storage = await activeStorage(salon.id, storageId);
-  if (storage.yclients_storage_id == null) m.fail('У склада нет показания YClients.', 409, 'local_storage');
-  const settings = await store.getSettings(salon.id);
-  if (!settings || !settings.enabled) m.fail('Входящий остаток ещё не снят (scripts/stock-opening.js).', 409, 'not_enabled');
-  let parsed;
-  try { parsed = parseCatalogGood(await ycGet(salon, `/goods/${salon.yclients_company_id}/${good.yclients_good_id}`)); }
-  catch (_) { m.fail('unavailable', 502, 'unavailable'); }
-  const stock = parsed && parsed.stock.find(s => Number(s.storage_id) === Number(storage.yclients_storage_id));
-  if (!parsed || Number(parsed.good_id) !== Number(good.yclients_good_id) || !(parsed.unit_equals > 0) || !stock || stock.amount == null) m.fail('unavailable', 502, 'unavailable');
-  const qtyBase = Math.round(stock.amount * parsed.unit_equals * 10000) / 10000;
-  return transaction(salon.id, async q => {
-    const { rows: [{ now }] } = await q('SELECT NOW() AS now');
-    await store.insertOpening(q, salon.id, { goodRowId, storageId, qtyBase, ycQtyBase: qtyBase, takenAt: now, note: b.note.trim(), createdBy: userId });
-    const d = await store.insertDocument(q, salon.id, { kind: 'opening', origin: 'loyalpro', status: 'posted', storageId, docDate: now, postedAt: now, comment: b.note.trim(), createdBy: userId });
-    const line = { documentId: d.id, goodRowId, storageId, qty: qtyBase, unitType: 2, qtyBase, source: 'opening', occurredAt: now, comment: b.note.trim() };
-    await store.insertMovement(q, salon.id, line);
-    return { ...d, lines: [line] };
-  });
+async function openingReset() {
+  m.fail('Используйте инвентаризацию в LoyalPro.', 410, 'yclients_retired');
 }
 module.exports = { transaction, create, update, cancelReceiptPayment, cancel, inventoryCreate, inventorySetLines, inventoryPost, openingReset, detail, categoryMatches };

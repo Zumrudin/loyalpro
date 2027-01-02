@@ -1,21 +1,21 @@
 'use strict';
 // Isolated production entrypoint: no main-app crons, background agents or
-// unrelated migrations. Can coexist with an older LoyalPro release.
+// unrelated migrations. Requires the local loyalty schema before accepting events.
 const express = require('express');
 const config = require('./config');
 const { pool } = require('./db');
-const { MAX_LOYALTY_DDL } = require('./migrations');
+const { MAX_LOYALTY_DDL, LOCAL_CARD_DDL } = require('./migrations');
 const { configured } = require('./services/max-loyalty/protocol');
 
 async function main() {
   if (!configured(config.MAX_LOYALTY_BOT)) throw new Error('MAX configuration incomplete');
   await pool.query(MAX_LOYALTY_DDL);
+  await pool.query(LOCAL_CARD_DDL);
   const salon = (await pool.query('SELECT id,is_active FROM salons WHERE id=$1', [config.MAX_LOYALTY_BOT.salonId])).rows[0];
   if (!salon || salon.is_active === false) throw new Error('MAX salon unavailable');
-  if (config.BONUS_LEDGER_PRIMARY) {
-    const r = await pool.query("SELECT to_regclass('finance_operations') IS NOT NULL AS ready");
-    if (!r.rows[0].ready) throw new Error('Primary bonus ledger schema missing');
-  }
+  // The local worker always reads confirmed movements and unresolved rewards.
+  await pool.query(`SELECT ${require('./services/local-balance').columns}
+    FROM clients WHERE salon_id=$1 LIMIT 0`, [salon.id]);
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');

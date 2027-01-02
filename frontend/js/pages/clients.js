@@ -10,16 +10,6 @@ function cId(value) {
   return Number.isSafeInteger(id) && id > 0 ? id : 0;
 }
 
-// ── Синхронизация карты (старая версия, вызывается из других мест) ──
-async function syncClientCard(clientId) {
-  try {
-    const r = await api('POST', `/api/clients/${clientId}/sync-card`);
-    if (r.ok) notify(`Карта синхронизирована. Баланс: ${r.balance} бонусов, транзакций: ${r.transactionsImported}`, 'ok');
-    else notify(r.message || 'Карта не найдена', 'err');
-  } catch(e) { notify(e.message, 'err'); }
-}
-
-// ── Таблица клиентов ───────────────────────────────────────────
 function cPage(d) { cPage_ = Math.max(1, cPage_ + d); loadClients(); }
 
 function cFilter() { cPage_ = 1; loadClients(); }
@@ -91,7 +81,7 @@ async function loadClients() {
         <td class="c-card-title"><div style="display:flex;align-items:center;gap:9px"><div class="av" style="background:${avc(c.name)};color:#fff;font-size:10px">${esc(avi(c.name))}</div><div style="font-weight:600">${esc(c.name)}</div></div></td>
         <td data-label="Телефон" style="color:var(--t2)">${esc(c.phone||'—')}</td>
         <td data-label="Уровень"><span class="badge ${LVL_B[c.loyalty_level]||'bgr'}">${LVL_L[c.loyalty_level]||'—'}</span></td>
-        <td data-label="Бонусы" style="font-weight:700;color:var(--a)">${Number(c.bonus_balance||0).toLocaleString('ru')}</td>
+        <td data-label="Бонусы" style="font-weight:700;color:var(--a)">${c.bonus_balance == null ? 'Требует сверки' : Number(c.bonus_balance).toLocaleString('ru')}</td>
         <td data-label="Потрачено">${parseFloat(c.total_spent||0).toLocaleString('ru')} ₽</td>
         <td data-label="Визитов">${Number(c.visits_count)||0}</td>
         <td data-label="Последний визит" style="color:var(--t3)">${c.last_visit_at?new Date(c.last_visit_at).toLocaleDateString('ru',{day:'numeric',month:'short',year:'numeric'}):'—'}</td>
@@ -148,23 +138,11 @@ function cdBonusHistory(history, local = []) {
 }
 
 function cdLoyaltyHtml(c, history) {
-  const cardBlock = c.yclients_card_id
-    ? `<div class="cd-loyalty-card">
-         <div>
-           <div style="font-size:12px;color:var(--t3)">Карта YClients</div>
-           <div style="font-size:13px;font-weight:600">№${esc(String(c.yclients_card_number||c.yclients_card_id))} · Баланс: <span style="color:var(--a)">${parseFloat(c.yclients_card_balance||0).toLocaleString('ru')} бонусов</span></div>
-         </div>
-         <button class="btn btn-sec btn-sm" id="syncCardBtn_${cId(c.id)}" ${UIEvents.attrs("click","clients-3",[UIEvents.value(cId(c.id))])}>
-           🔄 Синхронизировать карту
-         </button>
-       </div>`
-    : `<div class="cd-loyalty-card">
-         Карта лояльности YClients не привязана.
-         <button class="btn btn-sec btn-sm" id="syncCardBtn_${cId(c.id)}" ${UIEvents.attrs("click","clients-4",[UIEvents.value(cId(c.id))])}>Найти и привязать</button>
-       </div>`;
+  const cardBlock = c.yclients_card_number
+    ? `<div class="cd-loyalty-card">Карта №${esc(String(c.yclients_card_number))}</div>` : '';
 
   return `<div class="cd-summary">
-      <div class="sc"><div class="sl">Бонусы (наша БД)</div><div class="sv" style="font-size:20px;color:var(--a)">${Number(c.bonus_balance||0).toLocaleString('ru')}</div></div>
+      <div class="sc"><div class="sl">Бонусы</div><div class="sv" style="font-size:20px;color:var(--a)">${c.bonus_balance == null ? 'Требует сверки' : Number(c.bonus_balance).toLocaleString('ru')}</div></div>
       <div class="sc"><div class="sl">Потрачено</div><div class="sv" style="font-size:20px">${parseFloat(c.total_spent||0).toLocaleString('ru')} ₽</div></div>
       <div class="sc"><div class="sl">Визитов</div><div class="sv" style="font-size:20px">${Number(c.visits_count)||0}</div></div>
     </div>
@@ -234,7 +212,7 @@ async function openCD(id, { isCurrent, section = 'profile' } = {}) {
         <dt>Последний визит</dt><dd>${c.last_visit_at ? new Date(c.last_visit_at).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'}) : '—'}</dd>
         <dt>Потрачено</dt><dd>${Number(c.total_spent||0).toLocaleString('ru')} ₽</dd>
         <dt>Уровень лояльности</dt><dd>${LVL_L[c.loyalty_level] || '—'}</dd>
-        <dt>Бонусы</dt><dd>${Number(c.bonus_balance||0).toLocaleString('ru')}</dd>
+        <dt>Бонусы</dt><dd>${c.bonus_balance == null ? 'Требует сверки' : Number(c.bonus_balance).toLocaleString('ru')}</dd>
       </dl>`, 'list'],
       ['loyalty', 'Лояльность', cdLoyaltyHtml(c, history), 'loyalty'],
       ['comments', 'История комментариев', '<div id="cdCommentsFull"></div>', 'chat'],
@@ -312,24 +290,6 @@ async function openCD(id, { isCurrent, section = 'profile' } = {}) {
     body.innerHTML = '<p class="cd-loading" role="alert">Карточку загрузить не удалось.</p>';
     notify(e.message, 'err');
   }
-}
-
-async function doSyncCard(clientId) {
-  const btn = document.getElementById(`syncCardBtn_${clientId}`);
-  const label = btn?.innerHTML;
-  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Загрузка...'; }
-  try {
-    const r = await api('POST', `/api/clients/${clientId}/sync-card`);
-    if (r.ok) {
-      notify(`✓ Карта синхронизирована. Баланс: ${parseFloat(r.balance || 0).toLocaleString('ru')} бонусов. Транзакций загружено: ${r.transactionsImported}`, 'ok');
-      if (btn && document.getElementById(btn.id) === btn && document.getElementById('clientModal').classList.contains('open')) {
-        openCD(clientId, { section: 'loyalty' });
-      }
-    } else {
-      notify(r.message || 'Карта не найдена у клиента', 'err');
-    }
-  } catch(e) { notify('Ошибка синхронизации: ' + e.message, 'err'); }
-  finally { if (btn) { btn.disabled = false; btn.innerHTML = label; } }
 }
 
 async function loadCardTxns(clientId) {
@@ -422,7 +382,7 @@ async function searchBonusC(q) {
     // Use data-* + event delegation instead.
     el.innerHTML = d.clients.map(c => `
       <div data-bonus-pick="${cId(c.id)}" data-bonus-balance="${Number(c.bonus_balance) || 0}" style="padding:7px 10px;border:1px solid var(--bd);border-radius:7px;cursor:pointer;margin-bottom:4px;font-size:12.5px">
-        <strong>${esc(c.name)}</strong> · ${esc(c.phone || '—')} · <span style="color:var(--a)">${Number(c.bonus_balance) || 0} бонусов</span>
+        <strong>${esc(c.name)}</strong> · ${esc(c.phone || '—')} · <span style="color:var(--a)">${c.bonus_balance == null ? 'Требует сверки' : Number(c.bonus_balance) + ' бонусов'}</span>
       </div>`).join('');
     if (!el._bonusDelegated) {
       el.addEventListener('click', (e) => {

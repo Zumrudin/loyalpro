@@ -9,8 +9,6 @@ const { auth, requireRole } = require('../middleware/auth');
 const { db } = require('../db');
 const store = require('../services/economics/store');
 const report = require('../services/economics/report');
-const sync = require('../services/economics/sync');
-const abonements = require('../services/economics/abonements');
 const goodsPayroll = require('../services/economics/payroll-goods');
 const { FIXED_CATEGORIES } = require('../services/economics/fixed-categories');
 const { EQUIPMENT_SEED } = require('../services/economics/equipment-seed');
@@ -255,18 +253,7 @@ router.put('/goods/:goodId(\\d+)/price', async (req, res) => {
 });
 
 // ── техкарты (статические пути — до /:id) ──
-// Под общей занятостью салона (sync.runExclusive): ручной импорт, ручной /sync и
-// ночной проход взаимно исключаются — двойной клик или клик ночью дают 409.
-router.post('/tech-cards/sync', async (req, res) => {
-  const sid = req.user.salonId;
-  if (sync.isRunning(sid)) return res.status(409).json({ error: 'Синхронизация уже идёт' });
-  try {
-    const salon = await salonOr404(req, res); if (!salon) return;
-    const r = await sync.runExclusive(sid, () => sync.syncTechCards(salon));
-    report.invalidate(sid);
-    res.json(r);
-  } catch (e) { if (e.code === 'BUSY') return res.status(409).json({ error: e.message }); fail(res, 'tech-cards sync')(e); }
-});
+router.post('/tech-cards/sync', (_req,res) => res.status(410).json({error:'Обмен отключён.'}));
 async function localMaterialsExist(salonId, card) {
   const ids = [...new Set(card.items.filter(it => it.good_row_id).map(it => it.good_row_id))];
   if (!ids.length) return true;
@@ -323,15 +310,7 @@ router.delete('/services/:serviceId(-?\\d+)/tech-card', async (req, res) => {
     res.json({ ok: true, removed });
   } catch (e) { fail(res, 'service tech-card clear')(e); }
 });
-router.post('/services/:serviceId(\\d+)/tech-card/lookup', async (req, res) => {
-  const staffIds = (Array.isArray(req.body && req.body.staffYcIds) ? req.body.staffYcIds : []).map(optInt).filter(x => x && !Number.isNaN(x));
-  if (!staffIds.length) return res.status(400).json({ error: 'Нужен список staffYcIds' });
-  try {
-    const salon = await salonOr404(req, res); if (!salon) return;
-    const r = await sync.lookupTechCardForService(salon, idParam(req.params.serviceId), staffIds);
-    report.invalidate(req.user.salonId); res.json(r);
-  } catch (e) { fail(res, 'tech-card lookup')(e); }
-});
+router.post('/services/:serviceId(\\d+)/tech-card/lookup', (_req,res) => res.status(410).json({error:'Обмен отключён.'}));
 
 // ── справочники для правил оплаты и аппаратов ──
 router.get('/dictionaries', async (req, res) => {
@@ -420,51 +399,12 @@ router.put('/settings', async (req, res) => {
 });
 
 // ── ручной ночной проход ──
-router.post('/sync', async (req, res) => {
-  const sid = req.user.salonId;
-  if (sync.isRunning(sid)) return res.status(409).json({ error: 'Синхронизация уже идёт' });
-  try {
-    const salon = await salonOr404(req, res); if (!salon) return;
-    const r = await sync.runNightly(salon); report.invalidate(sid); res.json(r);
-  } catch (e) { if (e.code === 'BUSY') return res.status(409).json({ error: e.message }); fail(res, 'sync')(e); }
-});
+router.post('/sync', (_req,res) => res.status(410).json({error:'Обмен отключён.'}));
 
 // ── сверка оплаты врача с «Расчётом зарплат» YClients (ничего не пересчитывает) ──
-router.get('/payroll-check', async (req, res) => {
-  const m = parseMonth(req.query.month);
-  if (!m) return res.status(400).json({ error: 'month в формате YYYY-MM' });
-  try {
-    const salon = await salonOr404(req, res); if (!salon) return;
-    res.json(await report.payrollCheck(salon, m.slice(0, 7)));
-  } catch (e) { fail(res, 'payroll-check')(e); }
-});
+router.get('/payroll-check', (_req,res) => res.status(410).json({error:'Обмен отключён.'}));
 
-// Reads YClients; writes only the local payroll evidence mirror. The same lock
-// as nightly economics prevents overlapping batches from consuming the quota.
-router.post('/payroll-sync', async (req, res) => {
-  const rawMonth = req.body && req.body.month;
-  const month = typeof rawMonth === 'string' && !rawMonth.startsWith('0000-') ? parseMonth(rawMonth) : null;
-  if (!month) return res.status(400).json({ error: 'month в формате YYYY-MM' });
-  const before = req.body.refreshBefore;
-  if (before !== undefined && (typeof before !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(before)
-    || !Number.isFinite(Date.parse(before)) || Date.parse(before)>Date.now())) {
-    return res.status(400).json({ error: 'Некорректная дата начала обновления' });
-  }
-  const refreshBefore = before || new Date().toISOString();
-  try {
-    const salon = await salonOr404(req, res); if (!salon) return;
-    const key = month.slice(0,7);
-    const { daysInMonth } = require('../services/economics/allocation');
-    const result = await sync.runExclusive(salon.id, () => abonements.syncPeriod(salon,
-      `${key}-01`, `${key}-${String(daysInMonth(key)).padStart(2,'0')}`, { limit: 20, refreshBefore }));
-    report.invalidate(salon.id);
-    res.json({ ...result, refreshBefore });
-  } catch (e) {
-    if (e.code === 'BUSY') return res.status(409).json({ error: 'Синхронизация уже идёт' });
-    // No upstream payload or request URL (may contain private identifiers).
-    res.status(502).json({ error: 'Не удалось обновить данные абонементов. Повторите позже.' });
-  }
-});
+router.post('/payroll-sync', (_req,res) => res.status(410).json({error:'Обмен отключён.'}));
 
 // ── постоянные расходы и аппараты ──
 // Число: только number/string, пустая строка — не число (Number('') === 0 молча пропустил бы).

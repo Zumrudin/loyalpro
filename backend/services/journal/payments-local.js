@@ -10,12 +10,9 @@ const overlay = require('./overlay');
 const bonusLedger = require('../bonus-ledger');
 const certificateVisit = require('../certificate-visit');
 
-// Карта клиента: показание YClients и (при BONUS_LEDGER_PRIMARY и входящем остатке) наш баланс.
-const CARD_COLS = `yclients_card_id, yclients_card_balance, bonus_balance,
-  (SELECT COALESCE(SUM(f.amount),0) FROM finance_operations f JOIN journal_outbox o ON o.id=f.outbox_id AND o.salon_id=f.salon_id
-    WHERE f.salon_id=clients.salon_id AND f.client_id=clients.id AND f.method='bonus' AND f.status='confirmed'
-    AND o.overlay->>'localVisit'='true') AS local_bonus_delta,
-  EXISTS (SELECT 1 FROM finance_operations o WHERE o.salon_id=clients.salon_id AND o.client_id=clients.id AND o.kind='bonus_opening') AS ledger_open`;
+// Локальные оплаты входят в основной баланс только при открытом бонусном журнале.
+const local = require('../local-balance');
+const CARD_COLS = `id, local_card_at, yclients_card_id, ${local.columns}`;
 
 const kop = v => Math.round((Number(v) || 0) * 100);
 const rub = c => c / 100;
@@ -200,19 +197,21 @@ function synthesize(o) {
 
 async function cardBy(sql, args) {
   const row = await db.oneOrNone(sql, args);
-  if (!row || row.yclients_card_id == null) return null;
-  // ledger — наш баланс из журнала операций: в нём уже учтена ВСЯ очередь (в т.ч. этого визита).
-  const ledger = bonusLedger.isPrimary() && row.ledger_open ? Number(row.bonus_balance) || 0 : null;
-  return { id: row.yclients_card_id, balance: Number(row.yclients_card_balance || 0) + Number(row.local_bonus_delta || 0), ledger };
+  const balance = local.balance(row);
+  if (balance == null || (!row.yclients_card_id && !row.local_card_at && !balance)) return null;
+  const ledger = bonusLedger.isPrimary() && row.ledger_open ? balance : null;
+  return { id: row.yclients_card_id ?? row.id, balance, ledger };
 }
 
-async function cardByPhone(salonId, phone) {
+async function cardForClient(salonId, client) {
+  if (client?.localId) return cardBy(`SELECT ${CARD_COLS} FROM clients WHERE salon_id=$1 AND id=$2`, [salonId,Number(client.localId)]);
+  const phone = client?.phone;
   let digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 10) return null;
   digits = digits.slice(-10);
   return cardBy(`SELECT ${CARD_COLS} FROM clients
         WHERE salon_id=$1 AND right(regexp_replace(COALESCE(phone,''),'\\D','','g'),10)=$2 AND yclients_card_id IS NOT NULL
-        ORDER BY id LIMIT 1`, [salonId, digits]);
+        AND (SELECT count(*) FROM clients x WHERE x.salon_id=$1 AND right(regexp_replace(COALESCE(x.phone,''),'\\D','','g'),10)=$2)=1`, [salonId, digits]);
 }
 
 async function references(salonId) {
@@ -242,7 +241,7 @@ async function loadContext(salonId, recordId) {
       ledger = await db.any('SELECT * FROM journal_financial_transactions WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, row.yclients_record_id]);
     }
     external = await externalPayments(salonId, recordId);
-    card = await cardByPhone(salonId, record.client?.phone);
+    if (!row.overlay.localVisit || record.client?.localId) card = await cardForClient(salonId, record.client);
   } else {
     const row = await db.oneOrNone('SELECT raw_payload, client_id, yclients_client_id, status FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, recordId]);
     if (!row?.raw_payload) m.fail('Запись не найдена.', 404);
@@ -264,7 +263,8 @@ async function loadContext(salonId, recordId) {
     }
     ledger = l; external = ext; queued = queuedOf(open);
     const clientId = Number(record.client?.id);
-    if (clientId > 0) {
+    if (record.client?.localId) card = await cardForClient(salonId,record.client);
+    else if (clientId > 0) {
       card = await cardBy(`SELECT ${CARD_COLS} FROM clients WHERE salon_id=$1 AND yclients_client_id=$2 LIMIT 1`, [salonId, clientId]);
     }
   }
@@ -275,7 +275,7 @@ async function loadContext(salonId, recordId) {
 // Inputs of localOptions for a create overlay that is not stored yet.
 async function createContext(salonId, overlay) {
   const record = synthesize(overlay);
-  const card = await cardByPhone(salonId, record.client?.phone);
+  const card = await cardForClient(salonId, record.client);
   return { recordId: null, record, ledger: [], queued: [], card, ...(await references(salonId)) };
 }
 

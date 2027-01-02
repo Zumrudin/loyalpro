@@ -32,3 +32,9 @@ test('linked profiles use the current local identity without any upstream lookup
   expect(await forDispatch({id:2},{...draft,selectedClientId:8})).toEqual({localId:8,name:client.name,phone:draft.clientPhone});
   expect(ycGet).not.toHaveBeenCalled();
 });
+
+test('client changes can resolve a unique local profile in the current salon', async () => {
+  const {matches} = require('./services/journal/booking-client');
+  expect(await matches(2, draft.clientPhone)).toEqual([client]);
+  expect(db.any.mock.calls[0][1][0]).toBe(2);
+});

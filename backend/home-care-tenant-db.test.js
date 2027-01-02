@@ -117,3 +117,24 @@ integration('home-care tenant constraints on isolated PostgreSQL', () => {
     await expect(db.query(`UPDATE ${table} SET salon_id=2 WHERE id=11`)).rejects.toMatchObject({ code:'23503' });
   });
 });
+
+integration('local prescription migration', () => {
+  test('repeatable, preserves old sheets and rejects duplicate or cross-salon links', async () => {
+    if (!socket.startsWith('/tmp/loyalpro-auth-tenant-pg')) throw new Error('Isolated socket required');
+    const pg = new Client({ host: socket, port: 55439, user: 'postgres', database: 'postgres' });
+    await pg.connect();
+    try {
+      await pg.query(`CREATE TEMP TABLE journal_outbox(id bigint PRIMARY KEY, salon_id int);
+        CREATE TEMP TABLE home_care_prescriptions(salon_id int, record_id int);
+        INSERT INTO journal_outbox VALUES (7,1),(8,2);
+        INSERT INTO home_care_prescriptions VALUES (1,7)`);
+      const sql = require('./migrations').HOME_CARE_JOURNAL_DDL;
+      await pg.query(sql);
+      await pg.query(sql);
+      await pg.query('INSERT INTO home_care_prescriptions VALUES (1,NULL,7)');
+      await expect(pg.query('INSERT INTO home_care_prescriptions VALUES (1,NULL,8)')).rejects.toMatchObject({code:'23503'});
+      await expect(pg.query('INSERT INTO home_care_prescriptions VALUES (1,7,7)')).rejects.toMatchObject({code:'23514'});
+      expect((await pg.query('SELECT record_id FROM home_care_prescriptions WHERE salon_id=1 AND journal_create_id IS NULL')).rows).toEqual([{record_id:7}]);
+    } finally { await pg.end(); }
+  });
+});

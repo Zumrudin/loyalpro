@@ -8,8 +8,7 @@ const { redactPhones } = require('../services/journal/access');
 const finOps = require('../services/finance-ops');
 const bonusLedger = require('../services/bonus-ledger');
 const { buildClientsQuery } = require('../clients-query');
-const { ycGet, ycGetClientCards, ycGetCardTransactions, ycWebSessions } = require('../services/yclients');
-const { getLoyaltySettings, getLevel, sleep } = require('../services/loyalty');
+const { getLoyaltySettings } = require('../services/loyalty');
 const { computeStaffMetrics } = require('../services/staff');
 const { resolvePeriod: resolvePeriodShared } = require('../utils/period');
 const { loadMessengerStats, summarize: summarizeMessengerStats, periodDays, MAX_PERIOD_DAYS } = require('../services/messenger-stats');
@@ -572,113 +571,16 @@ router.get('/webhook-logs', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.get('/yclients/services', auth, async (req, res) => {
+router.get('/loyalty-services', auth, async (req, res) => {
   try {
-    const salon = await db.one('SELECT * FROM salons WHERE id=$1', [req.user.salonId]);
-    if (!salon.yclients_company_id) return res.status(400).json({ error: 'YClients не подключён' });
-    res.json(await ycGet(salon, `/services/${salon.yclients_company_id}`));
-  } catch (e) { res.status(400).json({ error: e.message }); }
+    const rows = await db.any(`SELECT COALESCE(yclients_id,-id) AS id,title FROM service_catalog
+      WHERE salon_id=$1 AND active ORDER BY title,id`, [req.user.salonId]);
+    res.json(rows);
+  } catch { res.status(500).json({error:'Не удалось загрузить услуги.'}); }
 });
 
-router.get('/yclients/card-types', auth, async (req, res) => {
-  try {
-    const salon = await db.one('SELECT * FROM salons WHERE id=$1', [req.user.salonId]);
-    if (!salon.yclients_company_id) return res.status(400).json({ error: 'YClients не подключён' });
-    const { ycGetCardTypes } = require('../services/yclients');
-    res.json(await ycGetCardTypes(salon));
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
-
-// ── Bulk Import ───────────────────────────────────────────────
-const bulkImportStatus = {};
-
-router.post('/bulk-import-card-history', auth, async (req, res) => {
-  const salonId = req.user.salonId;
-  if (bulkImportStatus[salonId]?.running)
-    return res.json({ ok: false, message: 'Импорт уже запущен', status: bulkImportStatus[salonId] });
-
-  let salon = await db.one('SELECT * FROM salons WHERE id=$1', [salonId]);
-  if (!salon.yclients_login) return res.status(400).json({ error: 'Логин YClients не сохранён.' });
-  if (!salon.yclients_card_type_id) return res.status(400).json({ error: 'Карта лояльности не выбрана в Настройках.' });
-
-  bulkImportStatus[salonId] = { running: true, started: new Date(), total: 0, done: 0, imported: 0, errors: 0, currentClient: '' };
-  res.json({ ok: true, message: 'Импорт запущен' });
-
-  (async () => {
-    try {
-      const clients = await db.many(
-        `SELECT id,name,phone,yclients_client_id,yclients_card_id FROM clients
-         WHERE salon_id=$1 AND yclients_card_id IS NOT NULL AND yclients_client_id IS NOT NULL ORDER BY id`,
-        [salonId]
-      );
-      bulkImportStatus[salonId].total = clients.length;
-
-      const { ycWebLogin } = require('../services/yclients');
-      try { await ycWebLogin(salon); } catch (e) {
-        bulkImportStatus[salonId].running = false;
-        bulkImportStatus[salonId].error = `Ошибка входа: ${e.message}`; return;
-      }
-
-      for (let i = 0; i < clients.length; i++) {
-        const c = clients[i];
-        bulkImportStatus[salonId].done = i;
-        bulkImportStatus[salonId].currentClient = c.name;
-
-        try {
-          if (i % 50 === 0) salon = await db.one('SELECT * FROM salons WHERE id=$1', [salonId]);
-          const txns = await ycGetCardTransactions(salon, c.yclients_client_id, c.phone, salon.yclients_chain_id);
-          for (const t of txns) {
-            try {
-              const txnAmt = parseFloat(t.amount || 0);
-              const txnDate = t.txn_date || null;
-              let isDup = false;
-              if (txnDate) {
-                // db.oneOrNone() — 0 rows means not a duplicate; db.one() would throw
-                const dup = await db.oneOrNone(`SELECT id FROM loyalty_card_transactions WHERE client_id=$1 AND amount=$2 AND txn_date::date=$3::date LIMIT 1`, [c.id, txnAmt, txnDate]);
-                isDup = !!dup;
-              }
-              if (!isDup) {
-                const lctRes = await db.query(
-                  `INSERT INTO loyalty_card_transactions (salon_id,client_id,yclients_card_id,type,amount,title,txn_date,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW()) RETURNING *`,
-                  [salonId, c.id, c.yclients_card_id, txnAmt >= 0 ? 'accrual' : 'redemption', txnAmt, t.title || (txnAmt >= 0 ? 'Начисление' : 'Списание'), txnDate]
-                );
-                if (lctRes && lctRes.rows && lctRes.rows[0]) await finOps.safely('bonus-bulk-import', () => finOps.recordLoyaltyTxn(lctRes.rows[0], { origin: 'yclients' }));
-                bulkImportStatus[salonId].imported++;
-              }
-            } catch {}
-          }
-          const cards = await ycGetClientCards(salon, c.yclients_client_id);
-          const card = cards.find(cd => String(cd.type?.id) === String(salon.yclients_card_type_id));
-          if (card) {
-            const paidAmount = parseFloat(card.paid_amount || card.sold_amount || 0);
-            const lsData = await getLoyaltySettings(salonId);
-            const level = lsData?.levels ? getLevel(paidAmount, lsData.levels) : null;
-            await db.query(
-              `UPDATE clients SET total_spent=GREATEST(total_spent,$1),visits_count=GREATEST(visits_count,$2),loyalty_level=COALESCE($3,loyalty_level),updated_at=NOW() WHERE id=$4`,
-              [paidAmount, parseInt(card.visits_count||0), level?.key||null, c.id]
-            );
-            await bonusLedger.setCardReading(c.id, parseFloat(card.balance||0));
-          }
-        } catch (e) {
-          bulkImportStatus[salonId].errors++;
-          if (e.message.includes('авторизац') || e.message.includes('login')) delete ycWebSessions[salonId];
-        }
-        await sleep(500);
-      }
-      bulkImportStatus[salonId].running = false;
-      bulkImportStatus[salonId].done = clients.length;
-      bulkImportStatus[salonId].finished = new Date();
-    } catch (e) {
-      bulkImportStatus[salonId].running = false;
-      bulkImportStatus[salonId].error = e.message;
-    }
-  })();
-});
-
-router.get('/bulk-import-card-history/status', auth, async (req, res) => {
-  const status = bulkImportStatus[req.user.salonId];
-  res.json(status || { running: false, notStarted: true });
-});
+router.get(['/yclients/services','/yclients/card-types','/bulk-import-card-history/status'], auth, (_req,res) => res.sendStatus(410));
+router.post('/bulk-import-card-history', auth, (_req,res) => res.sendStatus(410));
 
 router.get('/finances-log', auth, async (req, res) => {
   try {

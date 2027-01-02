@@ -6,7 +6,7 @@ const multer  = require('multer');
 const { db }  = require('../db');
 const { auth } = require('../middleware/auth');
 const finOps = require('../services/finance-ops');
-const { getStaffList, computeStaffMetrics, computeStaffSparklines, syncGoodsSales } = require('../services/staff');
+const { getStaffList, computeStaffMetrics, computeStaffSparklines } = require('../services/staff');
 const { imageFileFilter, validateImageBuffer, getExt } = require('../utils/upload-validator');
 const { createLogger } = require('../logger');
 const logger = createLogger('Staff');
@@ -218,10 +218,7 @@ router.put('/staff-goals', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.post('/goods-sales/sync', auth, async (req, res) => {
-  try { res.json({ ok: true, ...(await syncGoodsSales(req.user.salonId)) }); }
-  catch (e) { res.status(500).json({ error: e.message }); }
-});
+router.post('/goods-sales/sync', auth, (_req,res) => res.sendStatus(410));
 
 router.get('/goods-sales/stats', auth, async (req, res) => {
   try {

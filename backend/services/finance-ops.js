@@ -237,6 +237,23 @@ const digits10 = v => String(v || '').replace(/\D/g, '').slice(-10);
 async function resolveClient(row, opts) {
   const q = qOf(opts);
   const salonId = Number(row.salon_id);
+  if (row.overlay?.localVisit) {
+    let client = row.overlay.patch?.client ?? row.overlay.client;
+    if (!client && (row.create_outbox_id || row.yclients_record_id)) {
+      const current = (await q(`SELECT COALESCE(overlay->'patch'->'client',overlay->'client') AS client
+        FROM journal_outbox WHERE salon_id=$1 AND id<=$2 AND status IN ('queued','running','done')
+        AND ((id=$3 OR create_outbox_id=$3) OR yclients_record_id=$4)
+        AND (overlay->'patch' ? 'client' OR overlay ? 'client') ORDER BY id DESC LIMIT 1`,
+      [salonId,row.id,row.create_outbox_id,row.yclients_record_id])).rows[0];
+      client = current?.client;
+    }
+    if (client?.localId) {
+      const link = (await q('SELECT id AS client_id, yclients_client_id FROM clients WHERE salon_id=$1 AND id=$2',
+        [salonId,client.localId])).rows[0];
+      return link || {};
+    }
+    if (client) return {};
+  }
   if (row.yclients_record_id != null) {
     const r = (await q('SELECT client_id, yclients_client_id FROM records WHERE salon_id=$1 AND yclients_record_id=$2', [salonId, row.yclients_record_id])).rows[0];
     if (r) return { client_id: r.client_id ?? null, yclients_client_id: r.yclients_client_id ?? null };
@@ -326,6 +343,9 @@ async function recordJournalStep(row, step, opts) {
     client: await resolveClient(row, opts).catch(() => ({})),
     status: opts?.status,
   };
+  if (row.overlay?.localVisit && step.params?.method === 'loyalty_card' && !ctx.client.client_id) {
+    throw new Error('local_bonus_client_unresolved');
+  }
   const op = buildJournalOp(row, step, ctx);
   if (!op) return null;
   return upsertOp(op, opts);

@@ -31,17 +31,10 @@ test('inactive managed services cannot bypass a missing catalog or be offered', 
   expect(policy.overlay([{ yc_id: 7, staff: [{ yc_id: 55 }] }], managed)).toEqual([]);
   expect(policy.pair(managed, 99, 55)).toBeNull();
 });
-test('fresh upstream pair validation fails closed and skips uninitialized services', async () => {
-  const managed = await policy.load(1), salon = { id: 1, yclients_company_id: 100 };
-  ycGet.mockResolvedValue([{ id: 7 }]);
-  await policy.verifyExternal(salon, 55, [7], managed);
-  expect(ycGet).toHaveBeenCalledWith(salon, '/services/100', { staff_id: 55 });
-  ycGet.mockResolvedValue([]);
-  await expect(policy.verifyExternal(salon, 55, [7], managed)).rejects.toThrow(/не подтверждено/);
-  ycGet.mockRejectedValue(new Error('synthetic failure'));
-  await expect(policy.verifyExternal(salon, 55, [7], managed)).rejects.toThrow(/Не удалось/);
-  ycGet.mockClear();
-  await policy.verifyExternal(salon, 55, [99], managed);
+test('local pair validation enforces assignments without network',async () => {
+  const managed = await policy.load(1);
+  await policy.verifyExternal({id:1},55,[7],managed);
+  await expect(policy.verifyExternal({id:1},99,[7],managed)).rejects.toMatchObject({status:409});
   expect(ycGet).not.toHaveBeenCalled();
 });
 

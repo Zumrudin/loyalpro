@@ -1,15 +1,10 @@
 const router = require('express').Router();
-const crypto = require('crypto');
 const path   = require('path');
 const fs     = require('fs');
 const multer = require('multer');
 const { db } = require('../db');
 const { auth, requireRole } = require('../middleware/auth');
-const { ycAuth, ycWebSessions } = require('../services/yclients');
-const { getLoyaltySettings } = require('../services/loyalty');
 const { imageFileFilter, validateImageBuffer } = require('../utils/upload-validator');
-const { createLogger } = require('../logger');
-const logger = createLogger('Salon');
 
 const SALON_SETTINGS_FIELDS = Object.freeze([
   'id', 'name', 'city', 'timezone', 'logo_url',
@@ -61,22 +56,12 @@ router.put('/', auth, requireRole('owner', 'admin'), async (req, res) => {
     if (req.user.role !== 'owner' && OWNER_INTEGRATION_FIELDS.some(field => Object.hasOwn(req.body, field))) {
       return res.status(403).json({ error: 'Настройки интеграции изменяет только владелец' });
     }
-    const { name, city, timezone, yclients_company_id,
-            yclients_card_type_id, yclients_card_type_name, yclients_web_cookie } = req.body;
-    await db.query(
-      `UPDATE salons SET name=$1,city=$2,timezone=$3,yclients_company_id=$4,
-       yclients_card_type_id=$5,yclients_card_type_name=$6,
-       yclients_web_cookie=COALESCE($7,yclients_web_cookie),
-       updated_at=NOW() WHERE id=$8`,
-      [name, city, timezone, yclients_company_id,
-       yclients_card_type_id || null, yclients_card_type_name || null,
-       yclients_web_cookie || null, req.user.salonId]
-    );
-    if (yclients_web_cookie) delete ycWebSessions[req.user.salonId];
+    if (OWNER_INTEGRATION_FIELDS.some(field => Object.hasOwn(req.body, field))) return res.status(410).json({error:'Обмен отключён.'});
+    const { name, city, timezone } = req.body;
+    await db.query('UPDATE salons SET name=$1,city=$2,timezone=$3,updated_at=NOW() WHERE id=$4',
+      [name, city, timezone, req.user.salonId]);
     res.json({ ok: true });
   } catch (e) {
-    if (e.code === '23505' && e.constraint === 'salons_yclients_company_id_key')
-      return res.status(409).json({ error: 'Салон с таким ID филиала YClients уже зарегистрирован в системе. Обратитесь в поддержку.' });
     res.status(500).json({ error: 'Внутренняя ошибка сервера' });
   }
 });
@@ -143,7 +128,7 @@ router.delete('/logo', auth, requireRole('owner', 'admin'), async (req, res) => 
 });
 
 // ── Webhook shared-secret management ────────────────────────────
-// GET returns only configuration state. POST rotates the URL secret once;
+// GET returns only configuration state. Rotation is retired.
 // YClients does not provide body HMAC signatures.
 router.get('/webhook-secret', auth, requireRole('owner', 'admin'), async (req, res) => {
   try {
@@ -155,41 +140,8 @@ router.get('/webhook-secret', auth, requireRole('owner', 'admin'), async (req, r
   } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
 });
 
-router.post('/webhook-secret', auth, requireRole('owner'), async (req, res) => {
-  try {
-    const secret = crypto.randomBytes(32).toString('hex'); // 64 hex chars
-    await db.query(
-      'UPDATE salons SET yclients_webhook_secret=$1, updated_at=NOW() WHERE id=$2',
-      [secret, req.user.salonId]
-    );
-    logger.info(`webhook secret rotated salon=${req.user.salonId} by user=${req.user.userId}`);
-    // Returned once. After this admin acknowledges the value we don't expose it again.
-    res.json({ secret });
-  } catch (e) { res.status(500).json({ error: 'Внутренняя ошибка сервера' }); }
-});
+router.post('/webhook-secret', auth, requireRole('owner'), (_req,res) => res.status(410).json({error:'Обмен отключён.'}));
 
-router.post('/yclients-auth', auth, requireRole('owner'), async (req, res) => {
-  try {
-    const { partnerToken, login, password, chainId, yclients_company_id } = req.body;
-    const d = await ycAuth(partnerToken, login, password);
-    const result = await db.query(
-      `UPDATE salons SET
-         yclients_partner_token=$1, yclients_user_token=$2,
-         yclients_login=$3, yclients_password=$4,
-         yclients_company_id=COALESCE($5,yclients_company_id),
-         yclients_chain_id=$6, updated_at=NOW()
-       WHERE id=$7
-       RETURNING yclients_company_id`,
-      [partnerToken, d.user_token, login, password, yclients_company_id || null,
-       chainId || null, req.user.salonId]
-    );
-    if (!result.rows[0]) return res.status(404).json({ error: 'Салон не найден' });
-    delete ycWebSessions[req.user.salonId];
-    return res.json({ ok: true, configured: true, companyId: result.rows[0].yclients_company_id });
-  } catch (e) {
-    logger.error('YClients credential authentication failed');
-    return res.status(400).json({ error: 'Не удалось подтвердить учётные данные YClients' });
-  }
-});
+router.post('/yclients-auth', auth, requireRole('owner'), (_req,res) => res.status(410).json({error:'Обмен отключён.'}));
 
 module.exports = router;

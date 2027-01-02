@@ -6,9 +6,7 @@ const axios     = require('axios');
 const { db, withTransaction } = require('../db');
 const { adherenceDays } = require('../services/home-care-adherence');
 const { auth, requireRole } = require('../middleware/auth');
-const { ycGet } = require('../services/yclients');
-const { getTreeCache, setTreeCache } = require('../services/yclients');
-const { syncGoodsCategories }        = require('../services/home-care');
+const visitLink = require('../services/journal/prescription-visit');
 const { isBlacklisted }              = require('../services/yclients-goods-catalog');
 const { buildHomeCareHtml, BRAND_CONFIG } = require('../homecare-template');
 const config = require('../config');
@@ -18,7 +16,6 @@ const transport = require('../services/messaging/transport');
 const authorship = require('../services/outgoing-authorship');
 const { persistWhatsappOutgoing } = require('../services/chat-persist');
 const hcSend = require('../services/home-care-send');
-const { applyOverlay } = require('../services/journal/overlay');
 
 const { getAppointmentAccess } = require('../services/appointment-access');
 const { redactPhones } = require('../services/journal/access');
@@ -42,6 +39,12 @@ const editSheet = prescriptionAccess(true);
 const forEmployee = (req, data) => req.appointmentAccess.viewPhone ? data : redactPhones(data);
 
 const journalRole = requireRole('owner', 'admin', 'admin_cashier', 'specialist');
+
+async function visitScope(req) {
+  const policy = await require('../services/journal-access').getJournalAccess(req.user);
+  if (!policy.showPhones) req.appointmentAccess = {...req.appointmentAccess, viewPhone:false};
+  return require('../services/journal/scope').resolve(req.user.salonId,policy);
+}
 
 async function sendPrescriptionPush(salonId, clientId, prescriptionId) {
   try {
@@ -142,10 +145,10 @@ router.get('/products', auth, async (req, res) => {
     const cap = parseInt(limit) || 10;
     // Pull 3× cap to compensate for client-side blacklist filter
     const rows = await db.any(
-      `SELECT title, yclients_good_id AS id, category_title
+      `SELECT title, COALESCE(yclients_good_id,-id) AS id, COALESCE(local_category,category_title) AS category_title
          FROM yclients_goods_catalog
         WHERE salon_id = $1
-          AND NOT is_archived
+          AND NOT is_archived AND stock_active
           AND title IS NOT NULL AND trim(title) != ''
           AND ($2 = '' OR title ILIKE '%' || $2 || '%')
         ORDER BY lower(trim(title)), title
@@ -160,96 +163,56 @@ router.get('/products', auth, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+async function localServices(salonId, search) {
+  return db.any(`SELECT s.id, s.title, s.price_min, s.price_max, COALESCE(c.title,'Без категории') AS category
+    FROM service_catalog s LEFT JOIN service_categories c
+      ON c.salon_id=s.salon_id AND c.id=s.category_id AND NOT c.archived
+    WHERE s.salon_id=$1 AND s.active AND s.title ILIKE '%'||$2||'%'
+    ORDER BY category,s.title,s.id`, [salonId, search]);
+}
+
 router.get('/services', auth, async (req, res) => {
   try {
-    const { search = '', limit = 10 } = req.query;
-    res.json(await db.any(
-      `SELECT DISTINCT ON (lower(trim(svc->>'title'))) svc->>'title' AS title, (svc->>'id')::text AS id
-       FROM records r, jsonb_array_elements(COALESCE(r.services,'[]'::jsonb)) svc
-       WHERE r.salon_id=$1 AND svc->>'title' IS NOT NULL AND trim(svc->>'title')!=''
-         AND ($2='' OR svc->>'title' ILIKE '%'||$2||'%')
-       ORDER BY lower(trim(svc->>'title')), svc->>'title' LIMIT $3`,
-      [req.user.salonId, search, parseInt(limit)]
-    ));
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    const rows = await localServices(req.user.salonId, req.query.search || '');
+    res.json(rows.slice(0, parseInt(req.query.limit) || 10).map(({id,title}) => ({id,title})));
+  } catch { res.status(500).json({error: 'Не удалось загрузить услуги.'}); }
 });
 
 router.get('/service-tree', auth, async (req, res) => {
   try {
-    const { search = '' } = req.query;
-    const salonId = req.user.salonId;
-    if (!search) {
-      const cached = getTreeCache(salonId);
-      if (cached?.services) return res.json(cached.services);
+    const rows = await localServices(req.user.salonId, req.query.search || '');
+    const groups = new Map();
+    for (const row of rows) {
+      const cat = row.category;
+      if (!groups.has(cat)) groups.set(cat, {cat, items: [], prices: Object.create(null)});
+      const group = groups.get(cat);
+      group.items.push(row.title);
+      const price = hcSend.servicePrice(row);
+      if (price != null) group.prices[row.title] = price;
     }
-    const salon = await db.one('SELECT * FROM salons WHERE id=$1', [salonId]);
-    let grouped = {};
-    const prices = {};
-    if (salon.yclients_company_id && salon.yclients_user_token) {
-      const cats = await ycGet(salon, `/service_categories/${salon.yclients_company_id}`);
-      const catMap = {};
-      for (const c of (cats || [])) catMap[c.id] = c.title;
-      const services = await ycGet(salon, `/services/${salon.yclients_company_id}`);
-      // Цены — из management-каталога (там ВСЕ услуги, booking-каталог отдаёт
-      // только онлайн-записываемые); не ответил — берём цены booking-каталога.
-      const mgmt = await ycGet(salon, `/company/${salon.yclients_company_id}/services/`, {}).catch(() => null);
-      const priceByTitle = hcSend.priceIndex(Array.isArray(mgmt) ? mgmt : [], services || []);
-      for (const s of (services || [])) {
-        if (!s.title) continue;
-        if (search && !s.title.toLowerCase().includes(search.toLowerCase())) continue;
-        const cat = catMap[s.category_id] || 'Без категории';
-        if (!grouped[cat]) grouped[cat] = [];
-        grouped[cat].push(s.title);
-        const pr = priceByTitle.get(hcSend.titleKey(s.title));
-        if (pr != null) { if (!prices[cat]) prices[cat] = {}; prices[cat][s.title] = pr; }
-      }
-    } else {
-      const { rows } = await db.query(
-        `SELECT DISTINCT ON (lower(trim(svc->>'title'))) svc->>'title' AS title
-         FROM records r, jsonb_array_elements(COALESCE(r.services,'[]'::jsonb)) svc
-         WHERE r.salon_id=$1 AND svc->>'title' IS NOT NULL AND trim(svc->>'title')!=''
-           AND ($2='' OR svc->>'title' ILIKE '%'||$2||'%')
-         ORDER BY lower(trim(svc->>'title'))`,
-        [salonId, search]
-      );
-      grouped['Услуги'] = rows.map(r => r.title);
-    }
-    const result = Object.entries(grouped).sort(([a],[b])=>a.localeCompare(b,'ru')).map(([cat,items])=>({cat,items,prices:prices[cat]||{}}));
-    if (!search) setTreeCache(salonId, 'services', result);
-    res.json(result);
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    res.json([...groups.values()]);
+  } catch { res.status(500).json({error: 'Не удалось загрузить услуги.'}); }
 });
 
-router.post('/sync-goods-categories', auth, async (req, res) => {
-  try {
-    const salon = await db.one('SELECT * FROM salons WHERE id=$1', [req.user.salonId]);
-    if (!salon.yclients_company_id || !salon.yclients_user_token)
-      return res.status(400).json({ error: 'YClients не подключён' });
-    res.json(await syncGoodsCategories(salon));
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
+router.post('/sync-goods-categories', auth, (_req,res) => res.sendStatus(410));
 
 router.get('/product-tree', auth, async (req, res) => {
   try {
     const { search = '' } = req.query;
     const salonId = req.user.salonId;
-    if (!search) {
-      const cached = getTreeCache(salonId);
-      if (cached?.products) return res.json(cached.products);
-    }
     const rows = await db.any(
       `SELECT title,
-              COALESCE(NULLIF(trim(category_title), ''), 'Без категории') AS cat
+              COALESCE(NULLIF(trim(COALESCE(local_category,category_title)), ''), 'Без категории') AS cat
          FROM yclients_goods_catalog
         WHERE salon_id = $1
-          AND NOT is_archived
+          AND NOT is_archived AND stock_active
           AND title IS NOT NULL AND trim(title) != ''
           AND ($2 = '' OR lower(title) LIKE '%' || lower($2) || '%')
         ORDER BY lower(trim(title))
         LIMIT 1000`,
       [salonId, search]
     );
-    const grouped = {};
+    const grouped = Object.create(null);
     for (const r of rows) {
       if (isBlacklisted(r.cat)) continue;
       if (!grouped[r.cat]) grouped[r.cat] = [];
@@ -258,7 +221,6 @@ router.get('/product-tree', auth, async (req, res) => {
     const result = Object.entries(grouped)
       .sort(([a], [b]) => a.localeCompare(b, 'ru'))
       .map(([cat, items]) => ({ cat, items }));
-    if (!search) setTreeCache(salonId, 'products', result);
     res.json(result);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -280,58 +242,29 @@ router.get('/journal-context', auth, journalRole, viewSheet, async (req, res) =>
       return res.status(400).json({ error: 'Некорректный идентификатор записи.' });
     }
     const { salonId } = req.user;
+    const scope = await visitScope(req);
     const queuedId = id < 0 ? -id : null;
     let journalId = id;
-    const pending = 'Запись ещё не синхронизирована. Повторите после отправки в YClients.';
     if (queuedId) {
-      const row = await db.oneOrNone(
-        `SELECT yclients_record_id FROM journal_outbox
-          WHERE salon_id=$1 AND id=$2 AND overlay->>'kind'='create'
-            AND (status<>'cancelled' OR yclients_record_id IS NOT NULL)`, [salonId, queuedId]);
-      if (!row) return res.status(404).json({ error: 'Запись не найдена.' });
-      if (row.yclients_record_id == null) return res.status(409).json({ error: pending });
-      journalId = row.yclients_record_id;
+      const context = await visitLink.localVisit(db, salonId, queuedId, undefined, true, scope);
+      if (!context.mapped) return res.json(forEmployee(req, context));
+      journalId = context.mapped;
     }
 
-    const record = await db.oneOrNone(
-      `SELECT r.id AS record_id, c.id AS client_id, c.name AS client_name,
-              c.yclients_client_id AS client_yclients_id,
-              CASE WHEN r.raw_payload IS NULL THEN r.yclients_client_id::text
-                   ELSE r.raw_payload#>>'{client,id}' END AS record_yclients_client_id,
-              r.raw_payload->>'last_change_date' AS last_change_date
-         FROM records r LEFT JOIN clients c ON c.id=r.client_id AND c.salon_id=r.salon_id
-        WHERE r.salon_id=$1 AND r.yclients_record_id=$2 AND r.status IS DISTINCT FROM 'deleted'`, [salonId, journalId]);
-    if (!record) return queuedId
-      ? res.status(409).json({ error: pending })
-      : res.status(404).json({ error: 'Запись не найдена в ЛоялПро.' });
-    if (!record.client_id || !Number(record.record_yclients_client_id)) {
-      return res.status(404).json({ error: 'У записи нет синхронизированного клиента.' });
-    }
-
-    // The mirror can retain an old local client_id while a client change is in flight.
-    // Use the same overlay as the journal card and check its identity before opening prescriptions.
-    const base = { id: journalId, client: { id: record.record_yclients_client_id }, last_change_date: record.last_change_date };
-    const changes = await db.any(
-      `SELECT id, status, yclients_record_id, overlay, created_at, updated_at FROM journal_outbox
-        WHERE salon_id=$1 AND yclients_record_id=$2 AND overlay->>'kind'='patch'
-          AND (overlay->'patch' ? 'client' OR overlay->'patch'->>'deleted'='true')
-          AND (status IN ('queued','running','failed') OR (status='done' AND updated_at>NOW()-interval '5 minutes'))`,
-      [salonId, journalId]);
-    const [current] = applyOverlay([base], changes);
-    if (current.deleted) return res.status(404).json({ error: 'Запись не найдена.' });
-    if (String(current.client?.id) !== String(record.client_yclients_id)
-        || String(base.client.id) !== String(record.client_yclients_id)) {
-      return res.status(409).json({ error: 'Клиент записи ещё не синхронизирован. Обновите карточку после синхронизации.' });
-    }
-    const { client_id, client_name, record_id } = record;
-    res.json(forEmployee(req, { client_id, client_name, record_id }));
-  } catch {
-    res.status(500).json({ error: 'Не удалось загрузить данные записи.' });
+    const context = await visitLink.historical(db, salonId, journalId, {mapped: !!queuedId, scope});
+    res.json(forEmployee(req, context));
+  } catch (e) {
+    return visitError(res, e);
   }
 });
 
+function visitError(res, e) {
+  if (e.code === 'journal_forbidden') return res.status(403).json({error:'Нет доступа к визиту.'});
+  return res.status(e.prescriptionStatus || 500).json({error: e.prescriptionStatus ? e.message : 'Не удалось обработать лист назначения.'});
+}
+
 function allowPrescriptionList(req, res, next) {
-  if (req.query.current_record_id !== undefined) return journalRole(req, res, next);
+  if (req.query.current_record_id !== undefined || req.query.current_journal_record_id !== undefined) return journalRole(req, res, next);
   next();
 }
 
@@ -340,24 +273,24 @@ router.get('/', auth, allowPrescriptionList, viewSheet, async (req, res) => {
     const { search = '', page = 1, limit = 20 } = req.query;
     const clientId = parseOptionalId(req.query.client_id);
     const recordId = parseOptionalId(req.query.current_record_id);
+    const createId = visitLink.createId(req.query.current_journal_record_id);
+    if (req.query.current_journal_record_id !== undefined && (!createId || !clientId || recordId)) {
+      return res.status(400).json({error: 'Проверьте ссылку на визит.'});
+    }
     if ((req.query.client_id !== undefined && !clientId)
         || (req.query.current_record_id !== undefined && (!recordId || !clientId))) {
       return res.status(400).json({ error: 'Некорректный идентификатор клиента или записи.' });
     }
     const { salonId } = req.user;
-    if (recordId) {
-      res.set('Cache-Control', 'no-store');
-      const record = await db.oneOrNone(
-        `SELECT id FROM records WHERE salon_id=$1 AND id=$2 AND client_id=$3 AND status IS DISTINCT FROM 'deleted'`,
-        [salonId, recordId, clientId]);
-      if (!record) return res.status(404).json({ error: 'Запись клиента не найдена.' });
-    }
+    const scope = createId || recordId ? await visitScope(req) : null;
+    if (createId) await visitLink.localVisit(db, salonId, createId, clientId, false, scope);
+    if (recordId) await visitLink.historical(db, salonId, recordId, {expectedClient:clientId, scope});
     const where = `p.salon_id=$1 AND ($2='' OR c.name ILIKE '%'||$2||'%' ${req.appointmentAccess.viewPhone ? "OR c.phone ILIKE '%'||$2||'%'" : ''})
                    AND ($3::int IS NULL OR c.id=$3)`;
     const offset = (parseInt(page) - 1) * parseInt(limit);
     const rows = await db.any(
       `SELECT p.id, p.created_at, p.updated_at, p.notes,
-              p.start_date, p.end_date, r.id AS record_id,
+              p.start_date, p.end_date, r.id AS record_id, -p.journal_create_id AS journal_record_id,
               c.id as client_id, c.name as client_name, c.phone as client_phone,
               u.name as specialist_name, u.position as specialist_position,
               (
@@ -398,8 +331,8 @@ router.get('/', auth, allowPrescriptionList, viewSheet, async (req, res) => {
        LEFT JOIN records r ON r.id=p.record_id AND r.salon_id=p.salon_id
        LEFT JOIN users u ON u.id=p.specialist_id AND u.salon_id=p.salon_id
        WHERE ${where}
-       ORDER BY CASE WHEN r.id=$4 THEN 0 ELSE 1 END, p.created_at DESC, p.id DESC LIMIT $5 OFFSET $6`,
-      [salonId, search, clientId, recordId, parseInt(limit), offset]
+       ORDER BY CASE WHEN ${createId ? "p.journal_create_id" : "r.id"}=$4 THEN 0 ELSE 1 END, p.created_at DESC, p.id DESC LIMIT $5 OFFSET $6`,
+      [salonId, search, clientId, createId || recordId, parseInt(limit), offset]
     );
     const total = await db.one(
       `SELECT COUNT(*) FROM home_care_prescriptions p LEFT JOIN clients c ON c.id=p.client_id AND c.salon_id=p.salon_id
@@ -407,7 +340,7 @@ router.get('/', auth, allowPrescriptionList, viewSheet, async (req, res) => {
       [salonId, search, clientId]
     );
     res.json({ rows: forEmployee(req, rows), total: parseInt(total.count) });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { return visitError(res, e); }
 });
 
 router.get('/:id/preview', auth, viewSheet, async (req, res) => {
@@ -563,12 +496,13 @@ router.get('/:id', auth, viewSheet, async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-router.post('/', auth, editSheet, async (req, res) => {
+router.post('/', auth, journalRole, editSheet, async (req, res) => {
   try {
     const { client_id, face_procedures, body_procedures, hair_procedures, vitamins, notes, items = [], record_id, start_date, end_date } = req.body;
     const clientId = parseOptionalId(client_id);
     const recordId = parseOptionalId(record_id);
-    if (clientId === undefined || recordId === undefined || !Array.isArray(items)) {
+    const createId = visitLink.createId(req.body.journal_record_id);
+    if (createId === undefined || (createId && (!clientId || recordId)) || clientId === undefined || recordId === undefined || !Array.isArray(items)) {
       return res.status(400).json({ error: 'Invalid client_id, record_id or items' });
     }
     const startDateValue = start_date || new Date().toISOString().slice(0, 10);
@@ -583,28 +517,23 @@ router.post('/', auth, editSheet, async (req, res) => {
       if (cleaned.length === 0 || cleaned.length === 7) return null;
       return cleaned;
     }
+    const scope = recordId || createId ? await visitScope(req) : null;
     const p = await withTransaction(async client => {
       if (clientId) {
         const check = await client.query('SELECT id FROM clients WHERE id=$1 AND salon_id=$2', [clientId, req.user.salonId]);
         if (!check.rows[0]) return null;
       }
-      if (recordId) {
-        const check = await client.query(
-          'SELECT id FROM records WHERE id=$1 AND salon_id=$2 AND ($3::int IS NULL OR client_id IS NULL OR client_id=$3)',
-          [recordId, req.user.salonId, clientId]
-        );
-        if (!check.rows[0]) return null;
-      }
+      if (recordId || createId) await visitLink.checkWrite(client, req.user.salonId, {recordId, createId, scope}, clientId);
       const createdResult = await client.query(
         `INSERT INTO home_care_prescriptions
          (salon_id, client_id, specialist_id, face_procedures, body_procedures,
-          hair_procedures, vitamins, notes, record_id, start_date, end_date)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+          hair_procedures, vitamins, notes, record_id, start_date, end_date, journal_create_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
         [
         req.user.salonId, clientId, req.user.userId,
         face_procedures || null, body_procedures || null,
         hair_procedures || null, vitamins || null, notes || null,
-        recordId, startDateValue, endDateValue,
+        recordId, startDateValue, endDateValue, createId,
         ]
       );
       const created = createdResult.rows[0];
@@ -622,16 +551,17 @@ router.post('/', auth, editSheet, async (req, res) => {
     if (!p) return res.status(404).json({ error: 'Client or record not found' });
     if (clientId) sendPrescriptionPush(req.user.salonId, clientId, p.id);
     res.json({ id: p.id });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { return visitError(res, e); }
 });
 
-router.put('/:id', auth, editSheet, async (req, res) => {
+router.put('/:id', auth, journalRole, editSheet, async (req, res) => {
   try {
     const { client_id, face_procedures, body_procedures, hair_procedures, vitamins, notes, items = [], record_id, start_date, end_date } = req.body;
     const clientId = parseOptionalId(client_id);
     const requestedRecordId = parseOptionalId(record_id);
     const prescriptionId = parseOptionalId(req.params.id);
-    if (prescriptionId == null || clientId === undefined || requestedRecordId === undefined || !Array.isArray(items)) {
+    const requestedCreateId = visitLink.createId(req.body.journal_record_id);
+    if (requestedCreateId === undefined || (requestedCreateId && requestedRecordId) || prescriptionId == null || clientId === undefined || requestedRecordId === undefined || !Array.isArray(items)) {
       return res.status(400).json({ error: 'Invalid client_id, record_id or items' });
     }
     const startDateValue = start_date || new Date().toISOString().slice(0, 10);
@@ -646,31 +576,35 @@ router.put('/:id', auth, editSheet, async (req, res) => {
       if (cleaned.length === 0 || cleaned.length === 7) return null;
       return cleaned;
     }
+    // An omitted link can retain a saved visit. Resolve policy before taking
+    // the transaction connection and enforce it only for linked sheets.
+    const scope = await visitScope(req).catch(e => {
+      if (e.code === 'journal_forbidden') return {limited:true,check:()=>{throw e;}};
+      throw e;
+    });
     const updated = await withTransaction(async client => {
-      const existing = await client.query('SELECT id, record_id FROM home_care_prescriptions WHERE id=$1 AND salon_id=$2 FOR UPDATE', [prescriptionId, req.user.salonId]);
+      const existing = await client.query('SELECT id, record_id, journal_create_id, client_id FROM home_care_prescriptions WHERE id=$1 AND salon_id=$2 FOR UPDATE', [prescriptionId, req.user.salonId]);
       if (!existing.rows[0]) return false;
+      const createId = req.body.journal_record_id === undefined ? existing.rows[0].journal_create_id : requestedCreateId;
+      if (existing.rows[0].journal_create_id && (Number(existing.rows[0].client_id) !== clientId ||
+          Number(existing.rows[0].journal_create_id) !== Number(createId))) return false;
       const recordId = record_id === undefined ? existing.rows[0].record_id : requestedRecordId;
       if (clientId) {
         const check = await client.query('SELECT id FROM clients WHERE id=$1 AND salon_id=$2', [clientId, req.user.salonId]);
         if (!check.rows[0]) return false;
       }
-      if (recordId) {
-        const check = await client.query(
-          'SELECT id FROM records WHERE id=$1 AND salon_id=$2 AND ($3::int IS NULL OR client_id IS NULL OR client_id=$3)',
-          [recordId, req.user.salonId, clientId]
-        );
-        if (!check.rows[0]) return false;
-      }
+      if (createId && (recordId || !clientId)) return false;
+      if (recordId || createId) await visitLink.checkWrite(client, req.user.salonId, {recordId, createId, scope}, clientId);
       await client.query(
       `UPDATE home_care_prescriptions
           SET client_id=$1, face_procedures=$2, body_procedures=$3,
               hair_procedures=$4, vitamins=$5, notes=$6, record_id=$7,
-              start_date=$8, end_date=$9, updated_at=NOW()
+              start_date=$8, end_date=$9, journal_create_id=$12, updated_at=NOW()
         WHERE id=$10 AND salon_id=$11`,
       [
         clientId, face_procedures || null, body_procedures || null,
         hair_procedures || null, vitamins || null, notes || null,
-        recordId, startDateValue, endDateValue, prescriptionId, req.user.salonId,
+        recordId, startDateValue, endDateValue, prescriptionId, req.user.salonId, createId,
       ]
       );
       await client.query('DELETE FROM home_care_items WHERE prescription_id=$1', [prescriptionId]);
@@ -687,7 +621,7 @@ router.put('/:id', auth, editSheet, async (req, res) => {
     });
     if (!updated) return res.status(404).json({ error: 'Prescription, client or record not found' });
     res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+  } catch (e) { return visitError(res, e); }
 });
 
 router.delete('/:id', auth, editSheet, async (req, res) => {

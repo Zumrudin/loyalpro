@@ -4,7 +4,6 @@ const crypto = require('crypto');
 const { db } = require('../db');
 const kbAssistant = require('./kb-assistant');
 const { buildPrefixTsQuery } = require('./knowledge-base');
-const { ycGet } = require('./yclients');
 const { createLogger } = require('../logger');
 const logger = createLogger('AgentRAG');
 
@@ -190,9 +189,7 @@ async function retrieveChunks(salonId, query, opts = {}) {
 
 const CONTEXT_CHAR_BUDGET = 12000;
 
-// Живые цены/длительность услуг, привязанных к статьям через kb_article_links.
-// Цен в БД нет (services_config хранит только теги) → тянем из YClients live по
-// entity_yc_id. Любая ошибка/отсутствие интеграции → [] (контекст без блока цен).
+// Ссылки на услуги сохраняют исторические ключи каталога.
 async function serviceLinksForArticles(salonId, articleIds) {
   if (!articleIds.length) return [];
   return db.any(
@@ -208,20 +205,11 @@ async function liveServicesForArticles(salonId, articleIds, opts = {}) {
   if (!links.length) return [];
   const wanted = new Set(links.map(l => String(l.entity_yc_id)));
   try {
-    const salon = await db.oneOrNone(`SELECT * FROM salons WHERE id=$1`, [salonId]);
-    if (!salon || !salon.yclients_company_id) return [];
-    const data = await ycGet(salon, `/services/${salon.yclients_company_id}`);
-    const services = Array.isArray(data) ? data : [];
-    return services
-      .filter(s => wanted.has(String(s.id)))
-      .map(s => ({
-        title: s.title,
-        price_min: s.price_min,
-        price_max: s.price_max,
-        duration: s.duration,
-      }));
+    return await db.any(`SELECT title, price_min, price_max, duration
+      FROM service_catalog WHERE salon_id=$1 AND active AND yclients_id=ANY($2::bigint[])`,
+      [salonId, [...wanted]]);
   } catch (_) {
-    return [];   // YClients недоступен → контекст без цен
+    return [];
   }
 }
 

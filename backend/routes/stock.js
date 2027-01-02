@@ -143,11 +143,7 @@ router.get('/dictionaries', wrap('dictionaries', async (req, res) => {
 
 // ── Склады ──
 router.get('/storages', wrap('storages', async (req, res) => res.json(await store.listStorages(req.user.salonId))));
-router.post('/storages/sync', wrap('storages-sync', async (req, res) => {
-  const salon = await db.oneOrNone('SELECT * FROM salons WHERE id = $1', [req.user.salonId]);
-  if (!salon) return res.status(404).json({ error: 'Салон не найден.' });
-  res.json(await catalog.syncStorages(salon));
-}));
+router.post('/storages/sync', (_req,res) => res.sendStatus(410));
 router.post('/storages', wrap('storage-create', async (req, res) => {
   const b = bodyOf(req); const errors = [];
   if (typeof b.title !== 'string' || !b.title.trim() || b.title.trim().length > 200) errors.push('Название: от 1 до 200 символов.');
@@ -231,11 +227,7 @@ router.put('/local-categories/:id', wrap('category-update', async (req, res) => 
   if (!categoryId) return bad(res, ['Некорректная категория.']);
   res.json(await localCategories.save(req.user.salonId, categoryId, bodyOf(req)));
 }));
-router.post('/categories/sync', requireRole('owner'), wrap('categories-sync', async (req, res) => {
-  const salon = await db.oneOrNone('SELECT * FROM salons WHERE id = $1', [req.user.salonId]);
-  if (!salon) return res.status(404).json({ error: 'Салон не найден.' });
-  res.json(await catalog.syncCategories(salon, { force: bodyOf(req).force === true }));
-}));
+router.post('/categories/sync', requireRole('owner'), (_req,res) => res.sendStatus(410));
 router.get('/goods', wrap('goods', async (req, res) => {
   const goods = await store.listGoodsWithBalances(req.user.salonId, parseGoodsQuery(req.query));
   if (req.user.role !== 'admin_cashier') return res.json({ goods });
@@ -352,11 +344,7 @@ router.post('/inventories/:id/post', wrap('inventory-post', async (req, res) => 
   const did = id(req); if (!did) return bad(res, ['Некорректный id.']);
   res.json(await documents.inventoryPost(req.user.salonId, req.user.userId, did));
 }));
-router.post('/openings/reset', requireRole('owner'), wrap('opening-reset', async (req, res) => {
-  const salon = await db.oneOrNone('SELECT * FROM salons WHERE id = $1', [req.user.salonId]);
-  if (!salon) return res.status(404).json({ error: 'Салон не найден.' });
-  res.json(await documents.openingReset(salon, req.user.userId, bodyOf(req)));
-}));
+router.post('/openings/reset', requireRole('owner'), (_req,res) => res.sendStatus(410));
 
 async function salePaymentMethods(salonId) {
   const { get } = require('../services/finance-payment-defaults');

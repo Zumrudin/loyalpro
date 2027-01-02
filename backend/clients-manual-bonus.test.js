@@ -15,13 +15,14 @@ const { apiAuthGuard } = require('./routes/index');
 const clients = require('./routes/clients');
 
 // Exercise the API guard, route middleware and actual finance writer together.
-async function adjust(amount, { balance = 30, role = 'owner', salonId = 1 } = {}) {
+async function adjust(amount, { balance = 30, delta = 0, unresolved = false, role = 'owner', salonId = 1 } = {}) {
   const writes = { balances: [], loyalty: [], finance: [] };
   const query = jest.fn(async (sql, args) => {
     if (/SELECT .* FROM clients .*FOR UPDATE/i.test(sql)) {
       if (!/salon_id\s*=\s*\$2/i.test(sql) || Number(args[0]) !== 10 || args[1] !== 1) return { rows: [] };
       return { rows: [{ id: 10, salon_id: 1, bonus_balance: balance, yclients_card_id: 44 }] };
     }
+    if (/AS local_bonus_delta/.test(sql)) return {rows:[{bonus_balance:balance,local_bonus_delta:delta,unresolved}]};
     if (/SELECT yclients_client_id FROM clients/.test(sql)) return { rows: [{ yclients_client_id: 7 }] };
     if (/UPDATE clients SET bonus_balance/i.test(sql)) writes.balances.push(args[0]);
     if (/SELECT bonus_balance FROM clients WHERE id=\$1 AND salon_id=\$2/i.test(sql)) {
@@ -96,4 +97,13 @@ test('salon supplied in the body cannot grant access to another salon', async ()
   const { status, writes } = await adjust(-10, { salonId: 2 });
   expect(status).toBe(404);
   expect(writes).toEqual({ balances: [], loyalty: [], finance: [] });
+});
+
+test('manual debit checks confirmed local movements and outstanding operations', async () => {
+  for (const opts of [{delta:-25},{unresolved:true}]) {
+    const result = await adjust(-10,opts);
+    expect(result.status).toBe(409);
+    expect(result.writes.balances).toEqual([]);
+  }
+  expect((await adjust(-5,{delta:-25})).body.newBalance).toBe(0);
 });

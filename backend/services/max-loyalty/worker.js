@@ -1,7 +1,7 @@
 'use strict';
 const { configured, response } = require('./protocol');
 const { createStore } = require('./store');
-const { createYclients } = require('./yclients');
+const { createLocal } = require('./local');
 const { createMirror } = require('./mirror');
 const { createApi } = require('./api');
 const { handle } = require('./dialog');
@@ -24,7 +24,7 @@ async function processEvent(event, { store, crm, api, mirror }) {
   await store.done(event);
 }
 
-async function tick({ pool, config, makeCrm = createYclients, makeApi = createApi, makeMirror = createMirror }) {
+async function tick({ pool, config, makeCrm, makeApi = createApi, makeMirror = createMirror }) {
   if (!configured(config)) return;
   const client = await pool.connect();
   let locked = false;
@@ -36,7 +36,9 @@ async function tick({ pool, config, makeCrm = createYclients, makeApi = createAp
     const store = createStore(client, config.salonId);
     const salon = await store.salon();
     if (!salon || salon.is_active === false) throw new Error('MAX salon unavailable');
-    const crm = makeCrm(salon), api = makeApi(config.token), mirror = makeMirror(store, config.salonId);
+    const crm = makeCrm ? makeCrm(salon) : createLocal(store, config.salonId);
+    const api = makeApi(config.token);
+    const mirror = makeCrm ? makeMirror(store, config.salonId) : {};
     for (let i = 0; i < 20; i++) {
       const event = await store.next();
       if (!event) break;

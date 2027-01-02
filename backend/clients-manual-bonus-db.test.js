@@ -50,7 +50,8 @@ isolated.each([false, true])('manual bonuses on PostgreSQL, primary=%s', primary
       CREATE TABLE loyalty_card_transactions(id serial PRIMARY KEY, salon_id int, client_id int,
         yclients_card_id bigint, type text, amount numeric, balance_after numeric, title text,
         txn_date timestamptz, created_at timestamptz, record_id bigint, CHECK (amount <> -13));
-      CREATE TABLE journal_outbox(id int, salon_id int, steps jsonb, created_at timestamptz, updated_at timestamptz);
+      CREATE TABLE cashback_operations(salon_id int,client_id int,state text);
+      CREATE TABLE journal_outbox(overlay jsonb,id int, salon_id int, steps jsonb, created_at timestamptz, updated_at timestamptz);
       CREATE TABLE journal_financial_transactions(salon_id int, client_id int, state text, created_at timestamptz, updated_at timestamptz);
       CREATE TABLE revenue_operations(id int, salon_id int, operation_at timestamptz, created_at timestamptz);
       INSERT INTO salons VALUES(1),(2);

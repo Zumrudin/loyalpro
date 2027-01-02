@@ -20,7 +20,7 @@ jest.mock('./services/economics/store', () => ({
   listEquipment: jest.fn(), insertEquipment: jest.fn(), updateEquipment: jest.fn(), deleteEquipment: jest.fn(),
   listDictionaryStaff: jest.fn(), listRecentServices: jest.fn(),
 }));
-jest.mock('./services/economics/report', () => ({ buildReport: jest.fn(), serviceDetail: jest.fn(), coverage: jest.fn(), invalidate: jest.fn() }));
+jest.mock('./services/economics/report', () => ({ payrollCheck: jest.fn(), buildReport: jest.fn(), serviceDetail: jest.fn(), coverage: jest.fn(), invalidate: jest.fn() }));
 jest.mock('./services/economics/abonements', () => ({ syncPeriod: jest.fn() }));
 jest.mock('./services/economics/sync', () => ({ isRunning: jest.fn(() => false), runNightly: jest.fn(), syncTechCards: jest.fn(), lookupTechCardForService: jest.fn(),
   runExclusive: jest.fn(async (sid, fn) => fn()) }));
@@ -128,48 +128,14 @@ describe('POST /payroll-sync', () => {
     expect(abonements.syncPeriod).not.toHaveBeenCalled();
   });
 
-  test.each([undefined, '2028-13', '2028-02-01', '0000-02', ['2028-02'], { toString: null }].map(month => [month]))('отклоняет некорректный месяц %#', async (month) => {
-    const result = await call('POST', '/payroll-sync', { body: { month } });
-    expect(result.status).toBe(400);
-    expect(db.oneOrNone).not.toHaveBeenCalled();
-    expect(sync.runExclusive).not.toHaveBeenCalled();
-  });
-
-  test.each(['owner', 'admin'])('роль %s синхронизирует месяц для салона из токена', async (role) => {
-    const stats = { processed: 2, remaining: 1 };
-    abonements.syncPeriod.mockResolvedValueOnce(stats);
-    const result = await call('POST', '/payroll-sync', { user: { role, salonId: 1 }, body: { month: '2028-02', salonId: 999 } });
-    expect(result).toEqual({ status: 200, body: { ...stats, refreshBefore: expect.any(String) } });
-    expect(db.oneOrNone).toHaveBeenCalledWith(expect.stringContaining('FROM salons WHERE id=$1'), [1]);
-    expect(sync.runExclusive).toHaveBeenCalledWith(1, expect.any(Function));
-    expect(abonements.syncPeriod).toHaveBeenCalledWith(salon, '2028-02-01', '2028-02-29', { limit: 20, refreshBefore: result.body.refreshBefore });
-    expect(report.invalidate).toHaveBeenCalledWith(1);
-  });
-
-  test('continuation preserves a stable refresh cutoff and rejects invalid/future tokens', async () => {
-    const refreshBefore='2020-01-01T00:00:00.000Z';
-    abonements.syncPeriod.mockResolvedValueOnce({complete:false,pending:2,processed:20,failed:0});
-    const result=await call('POST','/payroll-sync',{body:{month:'2028-02',refreshBefore}});
-    expect(result.body.refreshBefore).toBe(refreshBefore);
-    expect(abonements.syncPeriod).toHaveBeenLastCalledWith(salon,'2028-02-01','2028-02-29',{limit:20,refreshBefore});
-    for(const bad of [[],{},'not-a-date','9999-01-01T00:00:00.000Z']) {
-      expect((await call('POST','/payroll-sync',{body:{month:'2028-02',refreshBefore:bad}})).status).toBe(400);
+  test.each(['owner','admin'])('retired payroll import returns 410 for %s', async role => {
+    for (const month of [undefined,'2028-02','2028-13']) {
+      const result = await call('POST','/payroll-sync',{user:{role,salonId:1},body:{month}});
+      expect(result.status).toBe(410);
     }
-  });
-
-  test('занятая синхронизация возвращает 409 до импорта', async () => {
-    sync.runExclusive.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'BUSY' }));
-    const result = await call('POST', '/payroll-sync', { body: { month: '2028-02' } });
-    expect(result.status).toBe(409);
+    expect(db.oneOrNone).not.toHaveBeenCalled();
     expect(abonements.syncPeriod).not.toHaveBeenCalled();
-    expect(report.invalidate).not.toHaveBeenCalled();
-  });
-
-  test('ошибка источника возвращает 502 со стандартным сообщением', async () => {
-    abonements.syncPeriod.mockRejectedValueOnce(new Error('synthetic upstream text'));
-    const result = await call('POST', '/payroll-sync', { body: { month: '2028-02' } });
-    expect(result).toEqual({ status: 502, body: { error: 'Не удалось обновить данные абонементов. Повторите позже.' } });
-    expect(report.invalidate).not.toHaveBeenCalled();
+    expect(sync.runExclusive).not.toHaveBeenCalled();
   });
 });
 
@@ -350,9 +316,9 @@ describe('роутер без HTTP', () => {
     expect(store.setPriceOverride).toHaveBeenCalledWith(1, 7, null, undefined, 9);
   });
 
-  test('POST /sync: идёт другой прогон — 409', async () => {
+  test('POST /sync: disabled even if another run exists', async () => {
     sync.isRunning.mockReturnValue(true);
-    expect((await call('POST', '/sync')).status).toBe(409);
+    expect((await call('POST', '/sync')).status).toBe(410);
     expect(sync.runNightly).not.toHaveBeenCalled();
   });
 });
@@ -450,14 +416,11 @@ describe('второе ревью', () => {
     expect(r.status).toBe(400);
     expect(store.copyFixedCosts).not.toHaveBeenCalled();
   });
-  test('п.4: импорт техкарт идёт под общей занятостью салона; занято — 409', async () => {
-    sync.syncTechCards.mockResolvedValue({ cards: 3 });
-    const ok = await call('POST', '/tech-cards/sync');
-    expect(ok.status).toBe(200);
-    expect(sync.runExclusive).toHaveBeenCalledWith(1, expect.any(Function));
-    sync.runExclusive.mockRejectedValueOnce(Object.assign(new Error('синк уже идёт'), { code: 'BUSY' }));
-    const busy = await call('POST', '/tech-cards/sync');
-    expect(busy.status).toBe(409);
+  test.each(['/tech-cards/sync','/services/1/tech-card/lookup'])('retired route %s', async path => {
+    expect((await call('POST',path)).status).toBe(410);
+    expect(sync.runExclusive).not.toHaveBeenCalled();
+    expect(sync.syncTechCards).not.toHaveBeenCalled();
+    expect(sync.lookupTechCardForService).not.toHaveBeenCalled();
   });
   test('п.6: отвязка — явный DELETE, снимает только ручную; ответ говорит, было ли что снимать', async () => {
     store.clearServiceTechCard.mockResolvedValueOnce(1);
@@ -512,21 +475,11 @@ test('второе ревью: невозможная дата в назначе
   expect(parseEquipment({ name: 'A', purchasePrice: 1, purchaseDate: '2026-13-45' }).error).toMatch(/дат/i);
 });
 
-describe('GET /payroll-check', () => {
-  test('месяц обязателен и проверяется — 400 без вызова отчёта', async () => {
-    report.payrollCheck = jest.fn();
-    expect((await call('GET', '/payroll-check', { query: {} })).status).toBe(400);
-    expect((await call('GET', '/payroll-check', { query: { month: '2026-13' } })).status).toBe(400);
-    expect(report.payrollCheck).not.toHaveBeenCalled();
-  });
-  test('валидный месяц → отчёт по салону', async () => {
-    const { db } = require('./db');
-    db.oneOrNone.mockResolvedValue({ id: 1, yclients_company_id: '1' });
-    report.payrollCheck = jest.fn().mockResolvedValue({ month: '2026-09', rows: [] });
-    const r = await call('GET', '/payroll-check', { query: { month: '2026-09' } });
-    expect(r.status).toBe(200);
-    expect(report.payrollCheck).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), '2026-09');
-  });
+test('no external payroll check for valid or invalid month', async () => {
+  for (const month of ['2028-02','invalid']) {
+    expect((await call('GET','/payroll-check',{query:{month}})).status).toBe(410);
+  }
+  expect(report.payrollCheck).not.toHaveBeenCalled();
 });
 
 describe('staff_ids report filter', () => {

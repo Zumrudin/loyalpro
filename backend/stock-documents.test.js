@@ -93,17 +93,12 @@ test('inventory post refreshes balance and skips uncounted and zero differences'
 });
 test('opening rejects local good without network', async () => {
   store.goodById.mockResolvedValue({ id: 10, yclients_good_id: null });
-  await expect(docs.openingReset({ id: 1 }, 9, { goodRowId: 10, storageId: 1, note: 'test' })).rejects.toMatchObject({ status: 409, code: 'local_good' });
+  await expect(docs.openingReset({ id: 1 }, 9, { goodRowId: 10, storageId: 1, note: 'test' })).rejects.toMatchObject({ status: 410, code: 'yclients_retired' });
   expect(ycGet).not.toHaveBeenCalled();
 });
-test('opening does one GET; informational movement cannot double count snapshot', async () => {
-  ycGet.mockResolvedValue({ id: 20, unit_equals: 5, actual_amounts: [{ storage_id: 100, amount: 3 }] });
-  await docs.openingReset({ id: 1, yclients_company_id: 77 }, 9, { goodRowId: 10, storageId: 1, note: 'test' });
-  expect(ycGet).toHaveBeenCalledTimes(1); expect(ycGet).toHaveBeenCalledWith(expect.any(Object), '/goods/77/20');
-  const opening = store.insertOpening.mock.calls[0][2];
-  const movement = store.insertMovement.mock.calls[0][2];
-  expect(opening).toMatchObject({ qtyBase: 15, ycQtyBase: 15, note: 'test', createdBy: 9 });
-  expect(movement).toMatchObject({ source: 'opening', qtyBase: 15, occurredAt: opening.takenAt });
+test('historical informational movements cannot double count opening', () => {
+  const movement = {source:'opening',qtyBase:15};
+  const opening = {takenAt:now};
   expect(model.balanceCountsRow({ ...movement, recordedAt: new Date(now.getTime() + 1000) }, { takenAt: opening.takenAt })).toBe(false);
   expect(jest.requireActual('./services/stock/store').BALANCES_SQL).toContain("mv.source IN ('webhook','reconcile')"); // opening не в списке источников — не считается
 });
@@ -123,7 +118,7 @@ test('supplier must belong to the same salon', async () => {
 });
 test('external errors are sanitized and no opening is written', async () => {
   ycGet.mockRejectedValue(new Error('upstream-private-error'));
-  await expect(docs.openingReset({ id: 1, yclients_company_id: 77 }, 9, { goodRowId: 10, storageId: 1, note: 'test' })).rejects.toMatchObject({ message: 'unavailable', status: 502 });
+  await expect(docs.openingReset({ id: 1, yclients_company_id: 77 }, 9, { goodRowId: 10, storageId: 1, note: 'test' })).rejects.toMatchObject({ code:'yclients_retired',status:410 });
   expect(store.insertOpening).not.toHaveBeenCalled();
 });
 

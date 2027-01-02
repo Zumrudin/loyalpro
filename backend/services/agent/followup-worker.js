@@ -166,15 +166,7 @@ const defaultDeps = {
   emitStatus: (salonId, key, status, stage) =>
     chatEvents.emitFollowupStatus(salonId, key, status, stage),
   // ── Бонусный довод (спека 2026-09-20-agent-followup-bonus-argument) ────
-  // Салон читается тут, а не в LEASE_SQL: карте нужны токены YClients и тип
-  // карты, а тащить их в RETURNING каждой аренды незачем.
-  readCardBalance: async (salonId, phone) => {
-    const salon = await realDb.oneOrNone(
-      `SELECT id, yclients_company_id, yclients_partner_token, yclients_user_token, yclients_card_type_id
-         FROM salons WHERE id=$1`, [salonId]);
-    if (!salon) return { status: 'unavailable', reason: 'no_salon' };
-    return cardBalance.readCardBalance(salon, phone);
-  },
+  readCardBalance: (salonId, phone) => cardBalance.readCardBalance({id:salonId}, phone),
   loadTurnEvents: (turnId) => toolEvents.loadTurn(turnId),
   // Правило «не чаще раза в 7 дней на номер» — по журналу ушедших фраз
   // (bonus_kind пишется только в захвате, то есть только у реально ушедших).

@@ -50,7 +50,7 @@ function ltab(t, el) {
 async function loadSvcCb() {
   const el = document.getElementById('svcCb');
   try {
-    if (!ycSvcs.length) ycSvcs = await api('GET', '/api/yclients/services');
+    if (!ycSvcs.length) ycSvcs = await api('GET', '/api/loyalty-services');
     const sv  = lsData.service_cashback || {};
     const def = (lsData.levels?.[0]?.cashback) || 5;
     el.innerHTML = ycSvcs.slice(0, 40).map(s => `
@@ -360,7 +360,7 @@ function renderStaffProfiles() {
   display.sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0));
 
   if (!display.length) {
-    list.innerHTML = toggleBtn + '<div style="color:#9ca3af;font-size:13px">Нет сотрудников. Выполните синхронизацию с YClients в разделе аналитики персонала.</div>';
+    list.innerHTML = toggleBtn + '<div style="color:#9ca3af;font-size:13px">Нет сотрудников.</div>';
     return;
   }
   list.innerHTML = toggleBtn + `

@@ -38,19 +38,9 @@ function overlay(services, rows) {
       price_min: mins.length ? Math.min(...mins) : null, price_max: maxs.length ? Math.max(...maxs) : null }];
   });
 }
-// Fresh per-staff API read, not the TTL catalog: local assignment is insufficient
-// authorization to create a pair that does not exist in the connected company.
 async function verifyExternal(salon, staffId, serviceIds, rows) {
   const managed = serviceIds.filter(id => rows.has(String(id)));
   if (!managed.length) return;
   managed.forEach(id => pair(rows, id, staffId));
-  const { ycGet } = require('./yclients');
-  let response;
-  try { response = await ycGet(salon, `/services/${salon.yclients_company_id}`, { staff_id: staffId }); }
-  catch (_) { throw new Error('Не удалось подтвердить назначения в YClients. Повторите проверку.'); }
-  const services = Array.isArray(response) ? response : response?.services;
-  if (!Array.isArray(services) || managed.some(id => !services.some(s => Number(s.id) === Number(id) && !s.deleted && !s.is_deleted && !s.archive))) {
-    throw new Error('Назначение услуги специалисту не подтверждено в YClients. Проверьте настройки интеграции.');
-  }
 }
 module.exports = { load, pair, overlay, verifyExternal };

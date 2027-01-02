@@ -37,7 +37,7 @@ function hcRenderRows(tbody, rows, currentRecordId = null, journalList = current
     return;
   }
   tbody.innerHTML = rows.map(r => {
-        const current = currentRecordId != null && String(r.record_id) === String(currentRecordId);
+        const current = currentRecordId != null && String(r.journal_record_id ?? r.record_id) === String(currentRecordId);
         const adh = r.adherence_pct;
         const adhText  = (adh === null || adh === undefined) ? '—' : `${adh}%`;
         const adhColor = (adh === null || adh === undefined) ? 'var(--t3)'
@@ -189,7 +189,7 @@ function hcSwitchTab(tab, el) {
 function hcOpenNew() {
   hcOverlayRequest++;
   const context = hcJournal?.context;
-  hcEditor = { editId: null, recordId: context?.record_id, scope: hcJournal };
+  hcEditor = { editId: null, recordId: context?.record_id, journalRecordId: context?.journal_record_id, scope: hcJournal };
   document.getElementById('hcFormTitle').textContent = 'Домашний уход';
   hcFillFormHeader(null);
   hcResetForm();
@@ -479,7 +479,6 @@ async function hcOpenPicker(uid, isService) {
   hcPickerIsService = isService;
   document.getElementById('hcPickerTitle').textContent            = isService ? 'Выберите услугу' : 'Выберите продукт';
   document.getElementById('hcPickerSearch').value                 = '';
-  document.getElementById('hcPickerSyncBtn').style.display        = isService ? 'none' : '';
   const body = document.getElementById('hcPickerBody');
   body.innerHTML = '<div style="padding:20px;text-align:center;color:var(--t3)">Загрузка...</div>';
   const overlay = document.getElementById('hcPickerOv');
@@ -494,27 +493,6 @@ async function hcOpenPicker(uid, isService) {
     hcPickerRender(hcPickerData);
   } catch(e) {
     if (request === hcPickerRequest) body.innerHTML = `<div style="padding:20px;color:var(--danger)">Ошибка: ${esc(e.message)}</div>`;
-  }
-}
-
-async function hcSyncGoodsCategories() {
-  const request = hcPickerRequest;
-  const btn = document.getElementById('hcPickerSyncBtn');
-  btn.disabled    = true;
-  btn.textContent = '↻ Синхронизация...';
-  try {
-    const r  = await api('POST', '/api/home-care/sync-goods-categories');
-    btn.textContent = `✓ ${r.updated} обновлено`;
-    const data = await api('GET', '/api/home-care/product-tree');
-    if (request === hcPickerRequest) {
-      hcPickerData = data;
-      hcPickerRender(hcPickerData);
-    }
-  } catch(e) {
-    btn.textContent = 'Ошибка';
-    alert('Ошибка синхронизации: ' + e.message);
-  } finally {
-    setTimeout(() => { btn.disabled = false; btn.textContent = '↻ Категории'; }, 3000);
   }
 }
 
@@ -709,6 +687,7 @@ async function hcSave() {
   };
   // An editor cannot change the visit. The server preserves the existing
   // link on PUT, including an association changed after the editor opened.
+  if (!editor.editId && editor.journalRecordId != null) body.journal_record_id = editor.journalRecordId;
   if (!editor.editId && editor.recordId != null) body.record_id = editor.recordId;
   const baseline = editor.scope ? hcFormSnapshot() : null;
   const creating = !editor.editId;

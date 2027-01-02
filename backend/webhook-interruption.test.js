@@ -76,8 +76,8 @@ if (typeof jest === 'undefined' && require.main === module) {
   test.each([
     ['after-ack', 77, ['ack']],
     ['between-record', 0, ['ack']],
-    ['between-finance', 77, ['received', 'ack', 'finance', 'next:loyalty']],
-    ['complete-finance', 0, ['received', 'ack', 'finance', 'next:loyalty', 'balance', 'processed']],
+    ['between-finance', 0, ['ack']],
+    ['complete-finance', 0, ['ack']],
     ['complete', 0, ['ack']],
     ['notification-error', 0, ['ack']],
   ])('T15 current webhook checkpoints — %s', (stop, status, steps) => {

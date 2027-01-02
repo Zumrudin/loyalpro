@@ -36,8 +36,6 @@ module.exports = {
     return secret;
   })(),
 
-  // YClients API
-  YC: 'https://api.yclients.com/api/v1',
   // Explicit per-environment opt-in; disabled unless configured.
   JOURNAL_ACCOUNT_PAYMENTS_ENABLED: process.env.JOURNAL_ACCOUNT_PAYMENTS_ENABLED === 'true',
   // Этап 3 спеки 2026-11-12-finance-operations: баланс бонусов = сумма бонусных строк finance_operations
@@ -173,11 +171,6 @@ module.exports = {
   // 0 — выключено. См. services/agent/window-handover.js.
   AGENT_WINDOW_HANDOVER_MIN: process.env.AGENT_WINDOW_HANDOVER_MIN != null
     ? parseInt(process.env.AGENT_WINDOW_HANDOVER_MIN, 10) : 60,
-  // User-токен приложения-интеграции LoyalPRO — используется ТОЛЬКО для СОЗДАНИЯ
-  // записей, чтобы автор в YClients был «LoyalPRO», а не личная УЗ владельца
-  // (иначе created_user_id = владелец yclients_user_token). Чтения слотов/каталога
-  // это не трогает. Пусто → запись создаётся под salons.yclients_user_token (как раньше).
-  YCLIENTS_INTEGRATION_USER_TOKEN: process.env.YCLIENTS_INTEGRATION_USER_TOKEN || '',
 
   // ── aitunnel.ru — OpenAI-совместимый агрегатор (обход геоблока, оплата ₽). ──
   // Единая точка для агента (Gemini 3.1 Flash Lite) и базы знаний (чат + эмбеддинги).
@@ -282,9 +275,6 @@ module.exports = {
   // Вердикты ИИ по перепискам: DIALOG_VERDICTS=false гасит РОВНО плановые прогоны
   // (крон 09:45 и 21:30 мск), кнопка «Проанализировать» работает всегда.
   DIALOG_VERDICTS: process.env.DIALOG_VERDICTS !== 'false',
-  // Экономика процедур: ночной синк YClients (каталог, техкарты, сверка транзакций).
-  // 'false' гасит ТОЛЬКО крон; вебхуки и ручной POST /api/economics/sync работают.
-  ECONOMICS_SYNC: process.env.ECONOMICS_SYNC !== 'false',
   // Провайдер базы знаний: 'aitunnel' | 'gemini' (старый релей/прямой вызов, откат).
   KB_PROVIDER:          process.env.KB_PROVIDER          || 'aitunnel',
   // Кто отвечает в «Спросить ИИ» базы знаний: 'agent' — цепочка Милы (прод: GPT через

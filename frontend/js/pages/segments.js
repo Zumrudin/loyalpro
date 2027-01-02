@@ -31,14 +31,12 @@ const SEG_HINTS = {
 
 let _segData = null;
 let segDrawerKey = null, segDrawerPage = 1, segDrawerQ = '';
-let _segYcCompanyId = null;
 
 async function loadSegments() {
   document.getElementById('segBody').innerHTML = '<div class="empty">Загрузка сегментов...</div>';
   try {
     const d = await api('GET', '/api/segments');
     _segData = d;
-    _segYcCompanyId = d.totals?.yclients_company_id || null;
     renderSegments(d);
   } catch(e) {
     document.getElementById('segBody').innerHTML = `<div class="empty" style="color:var(--danger)">Ошибка: ${esc(e.message)}</div>`;
@@ -141,9 +139,6 @@ async function loadSegDrawer() {
     el.innerHTML = d.clients.map(c => {
       const initials = (c.name || '?').split(' ').map(w => w[0] || '').join('').toUpperCase().slice(0, 2);
       const daysAgo = c.days_since_visit != null ? `${Math.round(c.days_since_visit)} дн. назад` : '—';
-      const ycUrl = (_segYcCompanyId && c.phone)
-        ? `https://yclients.com/clients/${_segYcCompanyId}/base/?fields%5B0%5D=name&fields%5B1%5D=phone&fields%5B2%5D=visits_count&fields%5B3%5D=sold_amount&fields%5B4%5D=last_visit_date&order_by=id&order_by_direction=desc&page=1&page_size=25&filters%5B0%5D%5Boperation%5D=OR&filters%5B0%5D%5Bfilters%5D%5B0%5D%5Boperation%5D=AND&filters%5B0%5D%5Bfilters%5D%5B0%5D%5Bfilters%5D%5B0%5D%5Boperation%5D=AND&filters%5B1%5D%5Btype%5D=quick_search&filters%5B1%5D%5Bstate%5D%5Bvalue%5D=${encodeURIComponent(c.phone)}`
-        : null;
       return `
         <div class="seg-client-row">
           <div class="seg-client-avatar" style="background:var(--a);cursor:default">${esc(initials)}</div>
@@ -154,9 +149,6 @@ async function loadSegDrawer() {
           <div class="seg-client-info" style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
             <div class="seg-client-spent">${Math.round(parseFloat(c.total_spent || 0)).toLocaleString('ru')} ₽</div>
             <div class="seg-client-visits">${c.visits_count} визит.</div>
-            ${ycUrl ? `<a href="${ycUrl}" target="_blank" rel="noopener"
-              ${UIEvents.attrs("click","segments-2",[])}
-              style="font-size:10px;color:var(--a);text-decoration:none;white-space:nowrap" title="Открыть в YClients">↗ YClients</a>` : ''}
           </div>
         </div>`;
     }).join('');

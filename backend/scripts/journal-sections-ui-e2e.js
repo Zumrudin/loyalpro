@@ -17,7 +17,7 @@ const journalScripts = [...index.matchAll(/<script src="(js\/pages\/journal[^"?]
 const journalStyles = ['css/journal.css', 'css/base.css', 'css/features.css', 'css/ivory-brass.css'];
 
 const RECORD = {
-  id: 701,
+  id: process.argv.includes('--local-visit') ? -701 : 701,
   staffId: 11,
   staffName: 'Специалист Тест',
   clientName: 'Синтетический клиент',
@@ -146,9 +146,19 @@ async function main() {
         Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: () => `synthetic-${++sequence}` });
       }
       jrStockBind = () => {};
-      window.api = async (method, url) => {
-        if (url.startsWith('/api/home-care/journal-context?')) return { client_id: 15, client_name: record.clientName, record_id: 25 };
-        if (url.startsWith('/api/home-care?')) return { total: 1, rows: [{ id: 1, record_id: 25, created_at: record.date }] };
+      const link = record.id < 0 ? {journal_record_id: record.id} : {record_id: 25};
+      window.api = async (method, url, body) => {
+        if (url === '/api/home-care/journal-context?record_id=' + record.id) return { client_id: 15, client_name: record.clientName, ...link };
+        if (url.startsWith('/api/home-care?')) {
+          const params = new URLSearchParams(url.split('?')[1]);
+          const key = record.id < 0 ? 'current_journal_record_id' : 'current_record_id';
+          if (params.get(key) !== String(record.id < 0 ? record.id : 25)) throw Error('Wrong visit filter');
+          return { total: 1, rows: [{ id: 1, ...link, created_at: record.date }] };
+        }
+        if (method === 'POST' && url === '/api/home-care') {
+          window.savedLink = [body.client_id, body.journal_record_id, body.record_id ?? null];
+          return {id: 2};
+        }
         if (url === '/api/template-settings') return {};
         throw new Error('Unexpected synthetic API request');
       };
@@ -168,7 +178,7 @@ async function main() {
       };
     }, RECORD, SUMMARY, LOYALTY, VISITS);
 
-    await page.evaluate(() => jrOpen(701));
+    await page.evaluate(id => jrOpen(id), RECORD.id);
     await page.waitForSelector('#jrModal[open] #jrCommentEdit', { timeout: 3000 });
     const initial = await page.evaluate(() => ({
       comment: document.getElementById('jrCommentEdit'),
@@ -207,6 +217,27 @@ async function main() {
       if (id === 'jrPrescriptionsOpen') {
         await page.waitForSelector('.jr-prescription-current', {timeout: 3000}).catch(async error => { throw new Error(await page.$eval('.jr-prescriptions', el => el.textContent)); });
         assert.match(await page.$eval('.jr-prescription-current', el => el.textContent), /Текущий визит/);
+        const preview = await page.evaluate(async () => {
+          const open = window.open, fetch = window.fetch;
+          const popup = open.call(window, '', '_blank');
+          let printed = 0, path;
+          try {
+            popup.print = () => printed++;
+            window.open = () => popup;
+            window.fetch = async url => {
+              path = url;
+              return new Response('<button id="hcPrintPreview">Print</button><button id="hcClosePreview">Close</button>');
+            };
+            await hcPrintById(1);
+            popup.document.getElementById('hcPrintPreview').click();
+            return {printed,path};
+          } finally {
+            window.open = open;
+            window.fetch = fetch;
+            popup.close();
+          }
+        });
+        assert.deepEqual(preview,{printed:1,path:'/api/home-care/1/preview'});
         await sleep(350);
         await page.click('#jrPrescriptionNew');
         assert(await page.$eval('.jr-prescriptions > #hcFormOv', el => el.classList.contains('open')));
@@ -214,6 +245,10 @@ async function main() {
         assert(await page.$eval('#hcFormOv', el => getComputedStyle(el).position === 'static' && el.getAttribute('role') === 'region' && !el.closest('[inert]')));
         assert(await page.$eval('.jr-prescription-head', el => el.parentElement.hidden));
         assert.equal(await page.$('#jrModal > #hcFormOv'), null);
+        if (RECORD.id < 0) {
+          assert(await page.evaluate(() => hcSave()));
+          assert.deepEqual(await page.evaluate(() => window.savedLink), [15, RECORD.id, null]);
+        }
         await page.screenshot({ path: '/tmp/journal-prescription-inline.png', fullPage: true });
         await page.keyboard.press('Escape');
         assert.equal(await page.$('.jr-prescriptions > #hcFormOv'), null);
@@ -334,7 +369,7 @@ async function main() {
 
     // A narrow reduced-motion window must remain within the viewport.
     await page.evaluate(() => jrClose(true));
-    await page.evaluate(() => jrOpen(701));
+    await page.evaluate(id => jrOpen(id), RECORD.id);
     await page.waitForSelector('#jrModal[open] #jrCommentEdit', { timeout: 3000 });
     // Width alone keeps the setContent fixture and its in-page API mock alive;
     // the responsive CSS uses the viewport width and does not need touch mode.

@@ -35,11 +35,11 @@ const RECORD = { id: 42, datetime: '2030-04-01T10:00:00+03:00', staff_id: 5, sea
 
 let state;
 function setup(over = {}) {
-  state = { salon: { id: 3, yclients_company_id: 77 }, user: null, record: RECORD, ledger: [], open: [], card: { yclients_card_id: 88, yclients_card_balance: 5000 }, outbox: null, inserted: [], ...over };
+  state = { salon: { id: 3, yclients_company_id: 77 }, user: null, record: RECORD, ledger: [], open: [], card: { yclients_card_id: 88, bonus_balance: 5000 }, outbox: null, inserted: [], ...over };
   db.oneOrNone.mockImplementation(async (sql, args) => {
     if (/WITH parent AS \(UPDATE journal_outbox/.test(sql)) { state.localCalls = [...(state.localCalls || []), { sql, args }]; return state.localCancel ?? null; }
     if (/FROM salons/.test(sql)) return state.salon;
-    if (/FROM records/.test(sql)) return state.record ? { raw_payload: state.record } : null;
+    if (/FROM records/.test(sql)) return state.record ? { client_id: 17, raw_payload: state.record } : null;
     if (/INSERT INTO clients/.test(sql)) return {id: 17};
     if (/FROM clients/.test(sql)) return state.card;
     if (/FROM users/.test(sql)) return state.user;

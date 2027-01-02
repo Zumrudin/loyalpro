@@ -292,7 +292,6 @@ function navStg(id, el) {
   if (sec) sec.classList.add('active');
   if (id === 'loyalty-services') loadSvcCb();
   if (id === 'loyalty-birthday') loadBdList();
-  if (id === 'sync-logs') loadSyncLogs();
   if (id === 'app-settings') loadAppSettings();
   if (id === 'access-rights') finAccessSettings(document.getElementById('settingsFinancePermissions'));
   if (id === 'staff-profiles') loadStaffProfiles();

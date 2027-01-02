@@ -14,7 +14,7 @@ async function jrOpenPrescriptions(record) {
   try {
     const query = new URLSearchParams({ record_id: record.id });
     const [context] = await Promise.all([
-      record.localClientId ? {client_id: record.localClientId, client_name: record.clientName} : api('GET', '/api/home-care/journal-context?' + query),
+      record.id == null && record.localClientId ? {client_id: record.localClientId, client_name: record.clientName} : api('GET', '/api/home-care/journal-context?' + query),
       loadHcTemplate(),
     ]);
     if (!isActive()) return false;
@@ -51,6 +51,7 @@ async function jrOpenPrescriptions(record) {
       try {
         const query = new URLSearchParams({
           client_id: context.client_id, ...(context.record_id ? {current_record_id: context.record_id} : {}),
+          ...(context.journal_record_id ? {current_journal_record_id: context.journal_record_id} : {}),
           page: pageNumber, limit: 20,
         });
         const { rows, total } = await api('GET', '/api/home-care?' + query);
@@ -58,7 +59,7 @@ async function jrOpenPrescriptions(record) {
         const lastPage = Math.max(1, Math.ceil(total / 20));
         if (pageNumber > lastPage) return loadPage(lastPage);
         scope.pageNumber = pageNumber;
-        hcRenderRows(tbody, rows, context.record_id, true);
+        hcRenderRows(tbody, rows, context.journal_record_id ?? context.record_id, true);
         hcRenderPager(pager, pageNumber, total);
         return true;
       } catch (e) {
