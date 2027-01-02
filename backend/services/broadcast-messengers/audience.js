@@ -14,7 +14,7 @@ const CONV_BATCH = 8;
 
 const digits = (raw) => String(raw == null ? '' : raw).replace(/\D+/g, '');
 
-const CLIENT_COLS = `c.id AS client_id, c.name AS name, c.phone AS phone, c.bonus_balance AS bonus_balance,
+const CLIENT_COLS = `c.id AS client_id, c.name AS name, c.phone AS phone, ${require('../local-balance').sql()} AS bonus_balance,
            c.birthday AS birthday, c.gender AS gender, c.is_blacklisted AS is_blacklisted,
            c.last_visit_at AS last_visit_at,
            EXTRACT(EPOCH FROM (NOW() - c.last_visit_at))/86400 AS days_since_visit`;
@@ -68,7 +68,7 @@ async function loadByFilters(salonId, filters) {
   const out = [];
   const seen = new Set();
   for (const c of rows) {
-    if (!matchesFilters(c, filters)) continue;
+    if (c.bonus_balance === null || !matchesFilters(c, filters)) continue;
     if (c.is_blacklisted) { skipped.blacklist++; continue; }
     const phone = canonPhone(c.phone);
     if (!phone || seen.has(phone)) continue; // негодный номер — без счёта; общий номер двух карточек — один получатель
@@ -103,6 +103,7 @@ async function loadByList(salonId, list) {
     const c = byPhone.get(i.phone);
     if (c) {
       if (c.is_blacklisted) { skipped.blacklist++; continue; }
+      if (c.bonus_balance === null) continue;
       people.push({ client_id: c.client_id, name: i.name || c.name || '', phone: i.phone, bonus_balance: Number(c.bonus_balance || 0), salon_name: c.salon_name || '' });
     } else {
       if (salonName == null) salonName = await loadSalonName(salonId);

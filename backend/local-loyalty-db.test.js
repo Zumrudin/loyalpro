@@ -19,6 +19,7 @@ const socket = process.env.LOCAL_LOYALTY_PG_SOCKET;
     await pg.query('CREATE SCHEMA rewards_test; SET LOCAL search_path=rewards_test');
     await pg.query(require('fs').readFileSync(require.resolve('./scripts/bootstrap-base-schema.sql'),'utf8'));
     const ddl = require('./migrations');
+    await pg.query('ALTER TABLE loyalty_settings ADD COLUMN bonuses_enabled boolean NOT NULL DEFAULT true');
     await pg.query(ddl.MAX_LOYALTY_DDL);
     await pg.query(ddl.LOCAL_CARD_DDL);
     await pg.query(ddl.LOCAL_CARD_DDL);
@@ -80,6 +81,107 @@ const socket = process.env.LOCAL_LOYALTY_PG_SOCKET;
     await pg.query('UPDATE clients SET bonus_balance=bonus_balance+10 WHERE salon_id=$1',[salonId]);
     expect((await read()).bonus_balance).toBe(Number(opening)+10);
   });
+  test('reminder preview, grant, disabled program and foreign client use local data', async () => {
+    const {reminder} = require('./services/local-loyalty');
+    const tx = jest.spyOn(require('./db'),'withTransaction').mockImplementation(fn => fn(pg));
+    try {
+      const {clientId} = await crm.register(contact,'Test','2000-01-01');
+      const tiers = [{action:'accrue',up_to:600,amount:20}];
+      expect(await reminder(salonId,clientId,tiers,true)).toMatchObject({balanceBefore:500,txnOk:null});
+      expect(await reminder(salonId+1,clientId,tiers)).toMatchObject({accrued:0});
+      expect(await reminder(salonId,clientId,tiers)).toMatchObject({balanceBefore:500,txnOk:true,accrued:20});
+      await pg.query('INSERT INTO loyalty_settings(salon_id,bonuses_enabled) VALUES($1,false)',[salonId]);
+      expect(await reminder(salonId,clientId,tiers)).toMatchObject({accrued:0});
+      expect((await pg.query('SELECT bonus_balance FROM clients WHERE salon_id=$1',[salonId])).rows[0].bonus_balance).toBe(520);
+    } finally { tx.mockRestore(); }
+  });
+
+  test('disabled program issues a local card without welcome or birthday grants', async () => {
+    await pg.query('INSERT INTO loyalty_settings(salon_id,bonuses_enabled) VALUES($1,false)',[salonId]);
+    const client = await crm.register(contact,'Test','2000-01-01');
+    expect(client.welcome).toBe(false);
+    expect(await require('./services/local-loyalty').birthday(pg,salonId,client.clientId,20)).toBe(false);
+    expect((await pg.query('SELECT bonus_balance FROM clients WHERE salon_id=$1',[salonId])).rows[0].bonus_balance).toBe(0);
+  });
+
+  test('new local settlement, retry, reversal, and re-payment use one scoped parent', async () => {
+    const {settle} = require('./services/journal/cashback');
+    const q = pg.query.bind(pg);
+    await q('ALTER TABLE journal_outbox ADD COLUMN yclients_record_id bigint');
+    const {clientId} = await crm.register(contact,'Test','2000-01-01');
+    await q(`INSERT INTO loyalty_settings(salon_id,service_cashback) VALUES($1,'{"-9":8}')`,[salonId]);
+    await q(`INSERT INTO journal_outbox(id,salon_id,overlay) VALUES
+      (1,$1,'{"kind":"create","localVisit":true,"localCashback":{}}'),
+      (2,$1,'{"kind":"create","localVisit":true}')`,[salonId]);
+    const summary = {total:1000,paidConfirmed:1000,paidQueued:0,due:0};
+    const visit = {clientId:Number(clientId),attendance:1,services:[{id:-9}],options:{summary,items:[],payments:[]}};
+    const balance = async () => (await q('SELECT bonus_balance FROM clients WHERE salon_id=$1 AND id=$2',[salonId,clientId])).rows[0].bonus_balance;
+    await settle(q,salonId+1,1,visit);
+    await settle(q,salonId,2,visit);
+    for (const change of [{discount:1},{bonusSpent:5},{due:1},{hasAbonement:true}]) {
+      await settle(q,salonId,1,{...visit,options:{...visit.options,summary:{...summary,...change}}});
+    }
+    expect(await balance()).toBe(500);
+    await settle(q,salonId,1,visit);
+    await settle(q,salonId,1,visit);
+    expect(await balance()).toBe(580);
+    summary.paidQueued=-1000;
+    summary.due=1000;
+    await settle(q,salonId,1,visit);
+    await settle(q,salonId,1,visit);
+    expect(await balance()).toBe(500);
+    summary.paidQueued=0;
+    summary.due=0;
+    await settle(q,salonId,1,visit);
+    expect(await balance()).toBe(580);
+    expect((await q('SELECT visits_count,total_spent::int FROM clients WHERE salon_id=$1',[salonId])).rows[0])
+      .toEqual({visits_count:1,total_spent:1000});
+  });
+
+  test('local debit and refund appear once in balance and history, overdraw fails', async () => {
+    const {recordJournalStep} = require('./services/finance-ops');
+    const local = require('./services/local-balance');
+    const q = pg.query.bind(pg);
+    const {clientId} = await crm.register(contact,'Test','2000-01-01');
+    const overlay = {localVisit:true,client:{localId:Number(clientId)}};
+    await q('INSERT INTO journal_outbox(id,salon_id,overlay) VALUES(7,$1,$2)',[salonId,overlay]);
+    const write = (amount,transactionId) => recordJournalStep({id:7,salon_id:salonId,overlay}, {
+      opId:require('crypto').randomUUID(),kind:transactionId ? 'remove_payment' : 'pay',state:'done',
+      params:{method:'loyalty_card',methodId:Number(clientId),amount,transactionId}}, {q});
+    const read = async () => Number((await q(`SELECT ${local.sql()} AS balance FROM clients c WHERE salon_id=$1 AND id=$2`,
+      [salonId,clientId])).rows[0].balance);
+    const debit = await write(400);
+    expect(await read()).toBe(100);
+    await expect(write(101)).rejects.toMatchObject({status:409});
+    await write(400,-Number(debit.row.id));
+    expect(await read()).toBe(500);
+    expect((await q(`SELECT amount::int FROM ${local.history} h WHERE salon_id=$1 AND client_id=$2 ORDER BY amount`,
+      [salonId,clientId])).rows.map(r=>r.amount)).toEqual([-400,400,500]);
+  });
+
+  test('primary ledger never makes the rounded fraction available for a second payment', async () => {
+    const config = require('./config');
+    const original = config.BONUS_LEDGER_PRIMARY;
+    const local = require('./services/local-balance');
+    const q = pg.query.bind(pg);
+    try {
+      config.BONUS_LEDGER_PRIMARY = true;
+      const {clientId} = await crm.register(contact,'Test','2000-01-01');
+      await q(`INSERT INTO finance_operations(salon_id,client_id,occurred_at,op_date,origin,kind,method,amount,status)
+        VALUES($1,$2,now(),current_date,'opening','bonus_opening','bonus',0,'confirmed')`,[salonId,clientId]);
+      const overlay = {localVisit:true,client:{localId:Number(clientId)}};
+      await q('INSERT INTO journal_outbox(id,salon_id,overlay) VALUES(7,$1,$2)',[salonId,overlay]);
+      const debit = amount => require('./services/finance-ops').recordJournalStep({id:7,salon_id:salonId,overlay}, {
+        opId:require('crypto').randomUUID(),kind:'pay',state:'done',
+        params:{method:'loyalty_card',methodId:Number(clientId),amount}}, {q});
+      await debit(499.4);
+      const client = await require('./services/local-loyalty').lockClient(q,salonId,clientId);
+      expect(client.bonus_balance).toBe(0.6);
+      expect(Number((await q(`SELECT ${local.sql()} AS available FROM clients c WHERE salon_id=$1`,[salonId])).rows[0].available)).toBe(0.6);
+      await expect(debit(1)).rejects.toMatchObject({status:409});
+    } finally { config.BONUS_LEDGER_PRIMARY = original; }
+  });
+
   test('uncertain external grant is never replayed',async () => {
     await store.saveRegistration(contact,{stage:'bonus_sending'});
     expect(await crm.register(contact,'Test','2000-01-01')).toEqual({stage:'review'});

@@ -185,10 +185,14 @@ describe('localPaymentOptions', () => {
       available: false, configurationDisabled: true, unavailableReason: 'Оплата в кассу временно отключена.',
     });
   });
+  test('local level explicitly disabling redemption wins over the previous cached percentage', () => {
+    const card = {id:17,balance:5000,maxRedemptionPct:0};
+    expect(method(localOptions(base({card,bonusPercent:10})), 'loyalty_card').limit).toBe(0);
+  });
   test('positive id: mirror + ledger + open outbox steps + card', async () => {
     db.oneOrNone.mockImplementation(async sql => {
       if (/FROM records/.test(sql)) return { raw_payload: { ...rec(), client: { id: 55, name: 'Анна' } } };
-      if (/FROM clients/.test(sql)) return { yclients_card_id: 77, bonus_balance: 5000 };
+      if (/FROM clients/.test(sql)) return { yclients_card_id: 77, bonus_balance: 5000, levels:[{minSpent:0,maxRedemptionPct:10}] };
       return null;
     });
     db.any.mockImplementation(async sql => {

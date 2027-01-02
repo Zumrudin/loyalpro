@@ -447,7 +447,8 @@ async function validate(salonId, session, appointmentAccess, offerPasses=false, 
     options.certificateAccess = certificateVisit.accessOf(appointmentAccess, session.recordId);
     if (options.certificateAccess.undo) options.savedCertificates = (ctx.certificateUses || []).filter(item => item.eventId);
   }
-  return { steps, overlay, beforeRecord, postConsumables, reverseConsumables, options, redemption, undone, certificatePlan, drops: session.dropPayments || [],
+  return { cashback: { attendance, options, services: ctx.record.services || [] },
+    steps, overlay, beforeRecord, postConsumables, reverseConsumables, options, redemption, undone, certificatePlan, drops: session.dropPayments || [],
     audit: audit.build({ session, overlay, beforeRecord, droppedPayments, accounts: ctx.accounts, steps }) };
 }
 
@@ -655,6 +656,7 @@ async function enqueueAgent(salonId, items, guard) {
         const c = overlay.client;
         await attachLocalClient(salonId, c, q);
         clients.set(c.phone, c.localId);
+        overlay.localCashback = {};
         overlay.notify_client = session.create.notifyClient !== false;
       }
       const stored = { ...audit.attach(overlay, draft, { name: 'Мила' }), localVisit: true, agentVisit: true };
@@ -705,11 +707,12 @@ async function enqueue(salonId, userId, session, appointmentAccess, guard) {
           [salonId, recordId]);
       }
       const { steps, overlay, beforeRecord, drops, postConsumables, reverseConsumables,
-        redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
+        cashback, redemption, undone, certificatePlan, audit: auditDraft } = await validate(salonId, session, appointmentAccess);
       const q = client.query.bind(client);
       if (guard) await guard(q, beforeRecord);
       if (session.create) {
         await attachLocalClient(salonId, overlay.client, q);
+        overlay.localCashback = {};
         overlay.notify_client = session.create.notifyClient !== false;
       }
       const storedOverlay = { ...audit.attach(overlay, auditDraft, actor), localVisit: true };
@@ -737,6 +740,12 @@ async function enqueue(salonId, userId, session, appointmentAccess, guard) {
         await finOps.recordJournalPackage({ ...row, salon_id: salonId, user_id: owner,
           yclients_record_id: recordId, create_outbox_id: parent?.id, overlay: storedOverlay
         }, steps, { q });
+      }
+      if (recordId == null && (session.create || parent?.overlay?.localCashback) &&
+          (session.payments.length || session.removePayments.length || session.edit?.attendance != null ||
+           session.certificates || session.removeCertificates || session.abonements || session.removeAbonements)) {
+        const profile = overlay.client || overlay.patch?.client || beforeRecord?.client;
+        await require('./cashback').settle(q, salonId, parent?.id ?? row.id, {...cashback, clientId:profile?.localId});
       }
       let stockChanged = false;
       if (postConsumables || reverseConsumables) {

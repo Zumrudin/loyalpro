@@ -114,7 +114,7 @@ async function resolveAudience(salonId, filters = {}) {
            c.name                AS name,
            c.phone               AS phone,
            c.yclients_client_id  AS yclients_client_id,
-           c.bonus_balance       AS bonus_balance,
+           ${require('./local-balance').sql()}       AS bonus_balance,
            c.birthday            AS birthday,
            c.gender              AS gender,
            c.is_blacklisted      AS is_blacklisted,
@@ -141,7 +141,7 @@ async function resolveAudience(salonId, filters = {}) {
       const np = normPhone(c.phone);
       if (np) sub = subs.byPhone.get(np);
     }
-    if (!sub || !sub.tg_id) continue;
+    if (!sub || !sub.tg_id || c.bonus_balance === null) continue;
 
     // ── фильтры ─────────────────────────────────────────────
     if (segKeys.length && (!c.segment_key || !segKeys.includes(c.segment_key))) continue;

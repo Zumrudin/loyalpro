@@ -25,11 +25,12 @@ function createLocal(store, salonId) {
         client = (await q(`INSERT INTO clients(salon_id,name,phone,birthday) VALUES($1,$2,$3,$4)
           RETURNING id,bonus_balance`, [salonId,name,phone,birthday])).rows[0];
       }
-      const welcome = !previous.stage && !loyalty.hasCard(client);
-      if (welcome) {
+      const issue = !previous.stage && !loyalty.hasCard(client);
+      const welcome = issue && await loyalty.enabled(q,salonId);
+      if (issue) {
         await q(`UPDATE clients SET local_card_at=NOW(), birthday=COALESCE(birthday,$3),updated_at=NOW()
           WHERE salon_id=$1 AND id=$2`, [salonId, client.id, birthday]);
-        await loyalty.credit(q, salonId, client, 500, 'Приветственные бонусы за регистрацию в MAX');
+        if (welcome) await loyalty.credit(q, salonId, client, 500, 'Приветственные бонусы за регистрацию в MAX');
       }
       const state = { stage:'done', local:true, clientId:String(client.id), welcome: welcome || !!previous.welcome };
       await store.saveRegistration(phone, state);

@@ -1,3 +1,4 @@
+const localBalance = require('../services/local-balance');
 const router = require('express').Router();
 const { pool, db, botDb } = require('../db');
 const { auth } = require('../middleware/auth');
@@ -139,7 +140,7 @@ router.get('/analytics/dashboard', auth, async (req, res) => {
         COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) as accrued,
         COALESCE(SUM(CASE WHEN amount < 0 THEN ABS(amount) ELSE 0 END), 0) as redeemed
       FROM (
-        SELECT amount FROM loyalty_card_transactions lct JOIN clients c ON c.id=lct.client_id
+        SELECT amount FROM ${localBalance.history} lct JOIN clients c ON c.id=lct.client_id AND c.salon_id=lct.salon_id
         WHERE c.salon_id=$1 AND (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date
         UNION ALL
         SELECT amount FROM bonus_transactions bt WHERE bt.salon_id=$1
@@ -205,13 +206,13 @@ router.get('/analytics/dashboard', auth, async (req, res) => {
       db.one('SELECT COUNT(*) FROM clients WHERE salon_id=$1',[sid]),
       db.one(`SELECT COUNT(*) FROM clients WHERE salon_id=$1 AND (last_visit_at AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date`,p),
       db.one(`SELECT COUNT(*) FROM clients WHERE salon_id=$1 AND last_visit_at<NOW()-INTERVAL '60 days' AND visits_count>0`,[sid]),
-      db.one(`SELECT COALESCE(SUM(bonus_balance),0) as tb, COALESCE(SUM(total_spent),0) as ts FROM clients WHERE salon_id=$1`,[sid]),
+      db.one(`SELECT COALESCE(SUM(${localBalance.sql()}),0) as tb, COALESCE(SUM(total_spent),0) as ts FROM clients c WHERE salon_id=$1`,[sid]),
     ]);
     const [nc, rev, bonusStat, cardCount] = await Promise.all([
       db.one(primaryClientsSql,p),
       db.one(`SELECT COUNT(*) as rc, COALESCE(SUM(amount),0) as rv FROM records WHERE salon_id=$1 AND status IN ('completed','confirmed','arrived') AND COALESCE((visit_datetime AT TIME ZONE 'Europe/Moscow')::date, visit_date::date) BETWEEN $2::date AND $3::date`,p),
       db.one(bonusStatsSql,p),
-      db.one(`SELECT COUNT(*) FROM clients WHERE salon_id=$1 AND yclients_card_id IS NOT NULL`,[sid]),
+      db.one(`SELECT COUNT(*) FROM clients WHERE salon_id=$1 AND (yclients_card_id IS NOT NULL OR local_card_at IS NOT NULL)`,[sid]),
     ]);
     // db.any() — may be empty if no completed records in period
     const [topSvc, lvlDist, daily] = await Promise.all([
@@ -225,12 +226,12 @@ router.get('/analytics/dashboard', auth, async (req, res) => {
       // db.any() — may be empty if no clients yet
       db.any(`SELECT loyalty_level, COUNT(*) as cnt FROM clients WHERE salon_id=$1 GROUP BY loyalty_level`,[sid]),
       // db.any() — may be empty if no revenue data in period
-      db.any(`WITH rev AS (SELECT COALESCE((visit_datetime AT TIME ZONE 'Europe/Moscow')::date, visit_date::date)::date as d, COUNT(*) as records, COALESCE(SUM(amount),0) as revenue FROM records WHERE salon_id=$1 AND status IN ('completed','confirmed','arrived') AND COALESCE((visit_datetime AT TIME ZONE 'Europe/Moscow')::date, visit_date::date) BETWEEN $2::date AND $3::date GROUP BY COALESCE((visit_datetime AT TIME ZONE 'Europe/Moscow')::date, visit_date::date)), bon AS (SELECT (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date as d, COALESCE(SUM(CASE WHEN lct.amount>0 THEN lct.amount ELSE 0 END),0) as bonuses_accrued, COALESCE(SUM(CASE WHEN lct.amount<0 THEN ABS(lct.amount) ELSE 0 END),0) as bonuses_redeemed FROM loyalty_card_transactions lct JOIN clients c ON c.id=lct.client_id WHERE c.salon_id=$1 AND (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date GROUP BY (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date) SELECT rev.d::text as visit_date, rev.records, rev.revenue, COALESCE(bon.bonuses_accrued,0) as bonuses_accrued, COALESCE(bon.bonuses_redeemed,0) as bonuses_redeemed FROM rev LEFT JOIN bon ON bon.d=rev.d ORDER BY rev.d`,p),
+      db.any(`WITH rev AS (SELECT COALESCE((visit_datetime AT TIME ZONE 'Europe/Moscow')::date, visit_date::date)::date as d, COUNT(*) as records, COALESCE(SUM(amount),0) as revenue FROM records WHERE salon_id=$1 AND status IN ('completed','confirmed','arrived') AND COALESCE((visit_datetime AT TIME ZONE 'Europe/Moscow')::date, visit_date::date) BETWEEN $2::date AND $3::date GROUP BY COALESCE((visit_datetime AT TIME ZONE 'Europe/Moscow')::date, visit_date::date)), bon AS (SELECT (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date as d, COALESCE(SUM(CASE WHEN lct.amount>0 THEN lct.amount ELSE 0 END),0) as bonuses_accrued, COALESCE(SUM(CASE WHEN lct.amount<0 THEN ABS(lct.amount) ELSE 0 END),0) as bonuses_redeemed FROM ${localBalance.history} lct JOIN clients c ON c.id=lct.client_id AND c.salon_id=lct.salon_id WHERE c.salon_id=$1 AND (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date GROUP BY (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date) SELECT rev.d::text as visit_date, rev.records, rev.revenue, COALESCE(bon.bonuses_accrued,0) as bonuses_accrued, COALESCE(bon.bonuses_redeemed,0) as bonuses_redeemed FROM rev LEFT JOIN bon ON bon.d=rev.d ORDER BY rev.d`,p),
     ]);
     // db.oneOrNone() — sync may never have run; db.one() would throw on 0 rows
     const [recentTx, lastSync, tgCount, bonEconomy, revByCatRows] = await Promise.all([
       // db.any() — may be empty if no transactions yet
-      db.any(`SELECT sub.*, c.name as client_name FROM (SELECT DISTINCT ON (client_id, title, txn_date::date, amount) lct.id, lct.txn_date as created_at, lct.amount, lct.title as description, lct.client_id FROM loyalty_card_transactions lct JOIN clients c2 ON c2.id=lct.client_id WHERE c2.salon_id=$1 ORDER BY client_id, title, txn_date::date, amount, lct.txn_date DESC NULLS LAST) sub JOIN clients c ON c.id=sub.client_id ORDER BY sub.created_at DESC NULLS LAST LIMIT 15`,[sid]),
+      db.any(`SELECT sub.*, c.name as client_name FROM (SELECT DISTINCT ON (client_id, title, txn_date::date, amount) lct.id, lct.txn_date as created_at, lct.amount, lct.title as description, lct.client_id FROM ${localBalance.history} lct JOIN clients c2 ON c2.id=lct.client_id AND c2.salon_id=lct.salon_id WHERE c2.salon_id=$1 ORDER BY client_id, title, txn_date::date, amount, lct.txn_date DESC NULLS LAST) sub JOIN clients c ON c.id=sub.client_id AND c.salon_id=$1 ORDER BY sub.created_at DESC NULLS LAST LIMIT 15`,[sid]),
       optionalAnalyticsQuery('dashboard sync status failed', () =>
         db.oneOrNone(`SELECT * FROM sync_logs WHERE salon_id=$1 ORDER BY started_at DESC LIMIT 1`,[sid]), null),
       optionalAnalyticsQuery('dashboard telegram clients failed', () =>
@@ -239,7 +240,7 @@ router.get('/analytics/dashboard', auth, async (req, res) => {
                 JOIN mobile_telegram_links mtl ON mtl.phone = c.phone
                 WHERE c.salon_id=$1`, [sid]), { count: 0 }),
       // db.any() — may be empty if no transactions in period
-      db.any(`SELECT CASE WHEN lct.title ILIKE '%день рождения%' OR lct.title ILIKE '%ДР%' OR lct.title ILIKE '%подарок%' THEN 'birthday' WHEN lct.type='redemption' AND lct.title ILIKE '%отмена%' THEN 'cancellation' WHEN lct.type='redemption' THEN 'redemption' ELSE 'accrual' END as type, COALESCE(SUM(ABS(lct.amount)),0) as total FROM loyalty_card_transactions lct JOIN clients c ON c.id=lct.client_id WHERE c.salon_id=$1 AND (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date GROUP BY 1 ORDER BY total DESC`,p),
+      db.any(`SELECT CASE WHEN lct.title ILIKE '%день рождения%' OR lct.title ILIKE '%ДР%' OR lct.title ILIKE '%подарок%' THEN 'birthday' WHEN lct.type='redemption' AND lct.title ILIKE '%отмена%' THEN 'cancellation' WHEN lct.type='redemption' THEN 'redemption' ELSE 'accrual' END as type, COALESCE(SUM(ABS(lct.amount)),0) as total FROM ${localBalance.history} lct JOIN clients c ON c.id=lct.client_id AND c.salon_id=lct.salon_id WHERE c.salon_id=$1 AND (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date GROUP BY 1 ORDER BY total DESC`,p),
       // db.any() — revenue breakdown by category; empty if revenue_operations has no rows in period
       optionalAnalyticsQuery('dashboard revenue category breakdown failed', () => db.any(`
         SELECT category, COALESCE(SUM(amount),0) AS total
@@ -472,7 +473,7 @@ router.get('/analytics/bonuses', auth, async (req, res) => {
         SELECT (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date as day,
           CASE WHEN lct.amount>0 THEN lct.amount ELSE 0 END as accrued,
           CASE WHEN lct.amount<0 THEN ABS(lct.amount) ELSE 0 END as redeemed
-        FROM loyalty_card_transactions lct JOIN clients c ON c.id=lct.client_id
+        FROM ${localBalance.history} lct JOIN clients c ON c.id=lct.client_id AND c.salon_id=lct.salon_id
         WHERE c.salon_id=$1 AND (COALESCE(lct.txn_date,lct.created_at) AT TIME ZONE 'Europe/Moscow')::date BETWEEN $2::date AND $3::date
         UNION ALL
         SELECT (bt.created_at AT TIME ZONE 'Europe/Moscow')::date as day,
@@ -618,10 +619,20 @@ router.get('/loyalty-settings', auth, async (req, res) => {
 });
 
 router.put('/loyalty-settings', auth, async (req, res) => {
+  if (!['owner','admin'].includes(req.user.role)) return res.sendStatus(403);
   try {
     const { levels, service_cashback, birthday_bonus, birthday_days_before, birthday_enabled,
             referral_enabled, referral_bonus_sender, referral_bonus_receiver, bonus_expiry_days,
             bonuses_enabled } = req.body;
+    const percent = n => Number.isFinite(n) && n >= 0 && n <= 100;
+    if (!Array.isArray(levels) || !levels.length || levels.some(l => !l ||
+        !Number.isFinite(l.minSpent) || l.minSpent < 0 || !percent(l.cashback) ||
+        (l.maxRedemptionPct != null && !percent(l.maxRedemptionPct))) ||
+        Object.values(service_cashback || {}).some(v => !percent(v)) ||
+        (birthday_enabled && (!Number.isSafeInteger(birthday_bonus) || birthday_bonus <= 0 ||
+          !Number.isSafeInteger(birthday_days_before) || birthday_days_before < 0 || birthday_days_before > 365))) {
+      return res.status(400).json({error:'Проверьте уровни, проценты и настройки подарка.'});
+    }
     await db.query(
       `INSERT INTO loyalty_settings
          (salon_id,levels,service_cashback,birthday_bonus,birthday_days_before,birthday_enabled,

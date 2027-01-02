@@ -4,7 +4,7 @@ const CLIENT_SORT_MAP = {
   name:          'c.name',
   phone:         'c.phone',
   loyalty_level: 'c.loyalty_level',
-  bonus_balance: 'c.bonus_balance',
+  get bonus_balance() { return require('./services/local-balance').sql(); },
   total_spent:   'c.total_spent',
   visits_count:  'c.visits_count',
   last_visit_at: 'c.last_visit_at',
@@ -44,8 +44,8 @@ function buildClientsQuery(query, salonId) {
   if (status === 'risk')     where.push(`c.last_visit_at < NOW()-INTERVAL '30 days' AND c.last_visit_at > NOW()-INTERVAL '60 days'`);
   if (status === 'new')      where.push(`c.created_at > NOW()-INTERVAL '30 days'`);
 
-  if (bonus_min != null && bonus_min !== '') { where.push(`c.bonus_balance >= $${i}`); params.push(parseFloat(bonus_min)); i++; }
-  if (bonus_max != null && bonus_max !== '') { where.push(`c.bonus_balance <= $${i}`); params.push(parseFloat(bonus_max)); i++; }
+  if (bonus_min != null && bonus_min !== '') { where.push(`${CLIENT_SORT_MAP.bonus_balance} >= $${i}`); params.push(parseFloat(bonus_min)); i++; }
+  if (bonus_max != null && bonus_max !== '') { where.push(`${CLIENT_SORT_MAP.bonus_balance} <= $${i}`); params.push(parseFloat(bonus_max)); i++; }
   if (spent_min != null && spent_min !== '') { where.push(`c.total_spent >= $${i}`); params.push(parseFloat(spent_min)); i++; }
   if (spent_max != null && spent_max !== '') { where.push(`c.total_spent <= $${i}`); params.push(parseFloat(spent_max)); i++; }
   if (visits_min != null && visits_min !== '') { where.push(`c.visits_count >= $${i}`); params.push(parseInt(visits_min)); i++; }

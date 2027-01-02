@@ -25,6 +25,7 @@ async function invoke(path, method = 'GET', extra = {}) {
   const res = { status: jest.fn(() => res), set: jest.fn() };
   await new Promise((resolve, reject) => {
     res.json = jest.fn(resolve);
+    res.sendStatus = jest.fn(resolve);
     router(req, res, err => reject(err || new Error('Missing route')));
   });
   return { req, res };
@@ -60,7 +61,7 @@ test('foreign client cannot receive a manual bonus or a card sync', async () => 
   const card = await invoke('/:id/card-transactions');
   expect(card.res.status).toHaveBeenCalledWith(404);
   const sync = await invoke('/:id/sync-card', 'POST', { body: { salonId: 2 } });
-  expect(sync.res.status).toHaveBeenCalledWith(404);
+  expect(sync.res.sendStatus).toHaveBeenCalledWith(410);
   expect(mockLinkCard).not.toHaveBeenCalled();
 });
 
@@ -74,15 +75,12 @@ test('card history cannot read transactions through a global client id', async (
   }
 });
 
-test('card sync gets credentials and transaction count only from the current salon', async () => {
-  db.oneOrNone.mockResolvedValue({ id: 10, salon_id: 1, yclients_client_id: 55 });
-  db.one.mockResolvedValueOnce({ id: 1, yclients_card_type_id: 20 }).mockResolvedValueOnce({ count: '0' });
-  mockLinkCard.mockResolvedValue({ yclients_card_balance: 0 });
-  const { res } = await invoke('/:id/sync-card', 'POST', { body: { salonId: 2, yclients_company_id: '999' } });
-  expect(res.status).not.toHaveBeenCalled();
-  expect(db.one.mock.calls[0][1]).toEqual([1]);
-  expect(mockLinkCard).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), expect.objectContaining({ id: 10 }), {});
-  expect(db.one.mock.calls[1][1]).toEqual([10, 1]);
+test('retired card sync cannot read credentials or call an integration', async () => {
+  const { res } = await invoke('/:id/sync-card', 'POST', { body: { salonId: 2 } });
+  expect(res.sendStatus).toHaveBeenCalledWith(410);
+  expect(db.one).not.toHaveBeenCalled();
+  expect(db.oneOrNone).not.toHaveBeenCalled();
+  expect(mockLinkCard).not.toHaveBeenCalled();
 });
 
 test.each(['owner', 'admin', 'admin_cashier', 'specialist', 'unknown'])(

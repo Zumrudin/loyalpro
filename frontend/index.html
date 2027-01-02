@@ -919,7 +919,7 @@
           <div class="stg-hdr"><span>⭐</span>Уровни и кэшбэк</div>
           <div id="bonuses-disabled-banner" style="display:none;background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:12px 16px;margin-bottom:16px;align-items:center;gap:10px">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-            <div style="font-size:13px;font-weight:600;color:#92400e">Начисление бонусов отключено — вебхуки принимаются, транзакции логируются, но бонусы не начисляются</div>
+            <div style="font-size:13px;font-weight:600;color:#92400e">Автоматическое начисление бонусов отключено. Списание доступно в пределах баланса и лимита уровня.</div>
           </div>
           <div class="g2">
             <div class="card"><div class="ct">Уровни лояльности <button class="btn btn-pri btn-sm" data-static-onclick="s112">Сохранить</button></div><div id="lvlEditor"></div></div>
@@ -927,7 +927,7 @@
               <div class="ct">Правила начисления</div>
               <div class="srow"><div><div class="srow-l" style="font-weight:600">🔴 Начисление бонусов</div><div class="srow-h">Глобальное включение / отключение</div></div><label class="tgl"><input type="checkbox" id="ls-bonuses-on" checked data-static-onchange="s113"><span class="ts"></span></label></div>
               <div class="div" style="margin:10px 0"></div>
-              <div class="srow"><div><div class="srow-l">Срок действия бонусов (дней)</div><div class="srow-h">0 = бессрочно</div></div><input type="number" id="ls-exp" value="0" style="width:80px"></div>
+              <div class="srow"><div><div class="srow-l">Срок действия бонусов (дней)</div><div class="srow-h">Автоматическое сгорание пока не действует</div></div><input disabled type="number" id="ls-exp" value="0" style="width:80px"></div>
               <div class="div"></div>
               <div style="font-size:12.5px;color:var(--t2);line-height:1.7;margin-top:10px">Для расчёта бонусов используются данные LoyalPro.</div>
               <div style="margin-top:14px"><button class="btn btn-pri" data-static-onclick="s112">Сохранить правила</button></div>
@@ -940,7 +940,7 @@
           <div class="stg-hdr"><span>✂️</span>Кэшбэк по услугам</div>
           <div class="card">
             <div class="ct">Индивидуальный кэшбэк <button class="btn btn-pri btn-sm" data-static-onclick="s112">Сохранить</button></div>
-            <div style="font-size:12.5px;color:var(--t2);margin-bottom:12px">Переопределяет базовый кэшбэк уровня для конкретных услуг. Оставьте поле пустым чтобы использовать базовый процент.</div>
+            <div style="font-size:12.5px;color:var(--t2);margin-bottom:12px">За визит применяется наибольший процент среди уровня и выбранных услуг. Оставьте поле пустым для ставки уровня.</div>
             <div id="svcCb"><div class="empty"><span class="spinner"></span> Загружаем услуги…</div></div>
           </div>
         </div>
@@ -969,7 +969,7 @@
           <div class="g2">
             <div class="card">
               <div class="ct">Настройки программы</div>
-              <div class="srow"><div><div class="srow-l">Программа активна</div><div class="srow-h">Клиенты могут приглашать друзей</div></div><label class="tgl"><input type="checkbox" id="ls-ref-on" checked><span class="ts"></span></label></div>
+              <div class="srow"><div><div class="srow-l">Программа активна</div><div class="srow-h">Автоматические начисления за приглашения пока не действуют</div></div><label class="tgl"><input type="checkbox" id="ls-ref-on" checked><span class="ts"></span></label></div>
               <div class="fg" style="margin-top:14px"><label class="fl">Бонус пригласившему</label><input type="number" id="ls-ref-s" value="200"></div>
               <div class="fg"><label class="fl">Бонус приглашённому</label><input type="number" id="ls-ref-r" value="150"></div>
               <button class="btn btn-pri" data-static-onclick="s112">Сохранить</button>
@@ -2781,7 +2781,7 @@
 <script src="js/pages/journal-loyalty.js?v=gift-sale-20261228"></script>
 <script src="js/pages/journal-chat.js?v=2026-11-17-private-attachments"></script>
 <script src="js/pages/records.js?v=2026-11-08p"></script>
-<script src="js/pages/settings.js?v=20270101-local"></script>
+<script src="js/pages/settings.js?v=20270102-local-bonuses"></script>
 <script src="js/pages/portfolio.js"></script>
 <script src="js/pages/chat-dialog-sort.js?v=2026-07-31a"></script>
 <script src="js/pages/chat-wait-status.js?v=2026-08-12c"></script>

@@ -346,6 +346,21 @@ async function recordJournalStep(row, step, opts) {
   if (row.overlay?.localVisit && step.params?.method === 'loyalty_card' && !ctx.client.client_id) {
     throw new Error('local_bonus_client_unresolved');
   }
+  if (!opts?.reconcile && row.overlay?.localVisit && step.params?.method === 'loyalty_card' && step.state === 'done') {
+    const q = qOf(opts);
+    const client = await require('./local-loyalty').lockClient(q, row.salon_id, ctx.client.client_id);
+    const p = step.params;
+    const conflict = () => require('./journal/model').fail('Баланс или владелец бонусов изменился. Обновите визит.', 409);
+    if (!client) conflict();
+    if (step.kind === 'pay') {
+      if (Number(client.yclients_card_id ?? client.id) !== p.methodId || client.bonus_balance < p.amount) conflict();
+    } else if (p.transactionId < 0) {
+      const original = await q(`SELECT 1 FROM finance_operations WHERE salon_id=$1 AND id=$2 AND client_id=$3
+        AND method='bonus' AND kind='bonus_redemption' AND status='confirmed' AND amount=-$4::numeric`,
+      [row.salon_id, -p.transactionId, client.id, p.amount]);
+      if (!original.rows.length) conflict();
+    }
+  }
   const op = buildJournalOp(row, step, ctx);
   if (!op) return null;
   return upsertOp(op, opts);
@@ -512,7 +527,7 @@ async function syncSources(salonId, { since = null, origin = null, q = null, onR
   for (const row of outbox) {
     for (const step of Array.isArray(row.steps) ? row.steps : []) {
       if (!STEP_KINDS.includes(step?.kind)) continue;
-      await guard('journal', () => recordJournalStep(row, step, opts));
+      await guard('journal', () => recordJournalStep(row, step, {...opts, reconcile:true}));
     }
   }
   // 2. аудит оплат журнала (в т.ч. старые, до очереди): ключ тот же opId шага

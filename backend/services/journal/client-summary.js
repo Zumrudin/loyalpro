@@ -13,10 +13,10 @@ function canonPhone(v) {
 }
 const countOf = v => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
 const local = require('../local-balance');
-const CLIENT_COLS = `id, name, phone, yclients_client_id, ${local.columns}, yclients_card_balance, loyalty_level, total_spent,
+const CLIENT_COLS = `id, name, phone, yclients_client_id, ${local.columns}, loyalty_level, total_spent,
   to_char(birthday, 'YYYY-MM-DD') AS birthday, NULLIF(btrim(yclients_data->>'comment'), '') AS note,
   NULLIF(btrim(yclients_data->'custom_fields'->>'nomer-dogovra'), '') AS contract_no`;
-const CLIENT_ORDER = `ORDER BY ($2::bigint IS NOT NULL AND yclients_client_id=$2) DESC, (yclients_card_balance IS NOT NULL) DESC,
+const CLIENT_ORDER = `ORDER BY ($2::bigint IS NOT NULL AND yclients_client_id=$2) DESC, (local_card_at IS NOT NULL OR yclients_card_id IS NOT NULL) DESC,
   (yclients_client_id IS NOT NULL) DESC, id LIMIT 1`;
 // Exact phone forms ($3 = text[]) hit idx_clients_salon_phone; the suffix match is the fallback only.
 const CLIENT_SQL = `SELECT ${CLIENT_COLS} FROM clients WHERE salon_id=$1
@@ -168,7 +168,7 @@ async function search(salonId, query = '') {
   if (typeof query !== 'string' || query.length > 255) m.fail('Некорректный запрос поиска клиента.');
   const { whereSql, params } = buildClientsQuery({ search: query.trim() }, salonId);
   const clients = await db.any(
-    `SELECT id, yclients_client_id, name, phone, email, visits_count, bonus_balance FROM clients c WHERE ${whereSql}
+    `SELECT id, yclients_client_id, name, phone, email, visits_count, ${require('../local-balance').sql()} AS bonus_balance FROM clients c WHERE ${whereSql}
      ORDER BY last_visit_at DESC NULLS LAST, id DESC LIMIT 6`, params);
   return { clients };
 }

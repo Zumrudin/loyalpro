@@ -1,3 +1,4 @@
+const localBalance = require('../services/local-balance');
 const router = require('express').Router();
 const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
@@ -129,12 +130,12 @@ router.post('/verify-otp', otpVerifyLimiter, async (req, res) => {
 router.get('/me', mobileAuth, async (req, res) => {
   try {
     const client = await db.one(
-      `SELECT id,name,phone,email,bonus_balance,yclients_card_balance,loyalty_level
+      `SELECT id,name,phone,email,${localBalance.columns},loyalty_level
        FROM clients WHERE id=$1 AND salon_id=$2`,
       [req.client.clientId, req.client.salonId]
     );
     if (!client) return res.status(404).json({ error: 'Клиент не найден' });
-    return res.json({ success: true, user: client });
+    return res.json({ success: true, user: localBalance.present(client) });
   } catch (e) {
     logger.error('Get mobile profile failed');
     return res.status(500).json({ error: 'Внутренняя ошибка сервера' });

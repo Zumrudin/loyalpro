@@ -26,8 +26,10 @@ describe('CLIENT_SORT_MAP', () => {
     ]);
   });
 
-  test('all values are prefixed with c.', () => {
-    Object.values(CLIENT_SORT_MAP).forEach(v => expect(v).toMatch(/^c\./));
+  test('sort keys reference client columns, including the scoped balance expression', () => {
+    const {bonus_balance, ...columns} = CLIENT_SORT_MAP;
+    Object.values(columns).forEach(v => expect(v).toMatch(/^c\./));
+    expect(bonus_balance).toContain('f.salon_id=c.salon_id AND f.client_id=c.id');
   });
 });
 
@@ -147,13 +149,13 @@ describe('buildClientsQuery — status filters (no extra params)', () => {
 describe('buildClientsQuery — numeric range filters', () => {
   test('bonus_min → bonus_balance >= param', () => {
     const { whereSql, params } = build({ bonus_min: '500' });
-    expect(whereSql).toContain('c.bonus_balance >=');
+    expect(whereSql).toContain(CLIENT_SORT_MAP.bonus_balance + ' >=');
     expect(params).toContain(500);
   });
 
   test('bonus_max → bonus_balance <= param', () => {
     const { whereSql, params } = build({ bonus_max: '10000' });
-    expect(whereSql).toContain('c.bonus_balance <=');
+    expect(whereSql).toContain(CLIENT_SORT_MAP.bonus_balance + ' <=');
     expect(params).toContain(10000);
   });
 
@@ -269,7 +271,8 @@ describe('buildClientsQuery — edge cases', () => {
       level: 'platinum', bonus_min: '1000', bonus_max: '99999',
       sort: 'bonus_balance', sort_dir: 'desc',
     });
-    expect(orderCol).toBe('c.bonus_balance');
+    expect(orderCol).toContain('local_bonus_delta');
+    expect(orderCol).toContain('unresolved');
     expect(orderDir).toBe('DESC');
     expect(params).toContain('platinum');
     expect(params).toContain(1000);

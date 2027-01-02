@@ -70,7 +70,7 @@ router.get('/:id', auth, async (req, res) => {
       `SELECT id,
               COALESCE(txn_date, created_at) as created_at,
               amount, title as description, type, balance_after, 'card' as source
-       FROM loyalty_card_transactions WHERE client_id=$1 AND salon_id=$2
+       FROM ${localBalance.history} h WHERE client_id=$1 AND salon_id=$2
        UNION ALL
        SELECT id, created_at, amount, description, type, balance_after, 'manual' as source
        FROM bonus_transactions WHERE client_id=$1 AND salon_id=$2 AND description NOT LIKE '%импорт%'
@@ -131,6 +131,13 @@ router.post('/:id/bonus', auth, async (req, res) => {
       await pg.query('ROLLBACK');
       return res.status(409).json({error:'Баланс бонусов требует сверки'});
     }
+    const loyalty = require('../services/local-loyalty');
+    if (description === loyalty.birthdayTitle && amount > 0 &&
+        (!await loyalty.enabled(pg.query.bind(pg), req.user.salonId) ||
+         await loyalty.birthdayPosted(pg.query.bind(pg), req.user.salonId, client.id))) {
+      await pg.query('ROLLBACK');
+      return res.status(409).json({error:'Подарок уже начислен или начисления отключены'});
+    }
     const baseAfter = client.bonus_balance + amount;
     const newBal = available + amount;
     if (amount < 0 && newBal < 0) {
@@ -184,8 +191,8 @@ router.get('/:id/card-transactions', auth, async (req, res) => {
     if (!client) return res.status(404).json({ error: 'Клиент не найден' });
     const lct = await db.any(
       `SELECT id, txn_date as created_at, amount, title, balance_after, type
-       FROM loyalty_card_transactions WHERE client_id=$1 AND salon_id=$2
-       ORDER BY txn_date DESC NULLS LAST LIMIT 500`,
+       FROM ${localBalance.history} h WHERE client_id=$1 AND salon_id=$2
+       ORDER BY created_at DESC NULLS LAST LIMIT 500`,
       [client.id, req.user.salonId]
     );
     const bonus = await db.any(

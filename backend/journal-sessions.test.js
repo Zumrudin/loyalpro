@@ -35,7 +35,7 @@ const RECORD = { id: 42, datetime: '2030-04-01T10:00:00+03:00', staff_id: 5, sea
 
 let state;
 function setup(over = {}) {
-  state = { salon: { id: 3, yclients_company_id: 77 }, user: null, record: RECORD, ledger: [], open: [], card: { yclients_card_id: 88, bonus_balance: 5000 }, outbox: null, inserted: [], ...over };
+  state = { salon: { id: 3, yclients_company_id: 77 }, user: null, record: RECORD, ledger: [], open: [], card: { yclients_card_id: 88, bonus_balance: 5000, levels:[{minSpent:0,maxRedemptionPct:100}] }, outbox: null, inserted: [], ...over };
   db.oneOrNone.mockImplementation(async (sql, args) => {
     if (/WITH parent AS \(UPDATE journal_outbox/.test(sql)) { state.localCalls = [...(state.localCalls || []), { sql, args }]; return state.localCancel ?? null; }
     if (/FROM salons/.test(sql)) return state.salon;
@@ -326,7 +326,24 @@ describe('enqueue', () => {
     expect([salonId, sessionId, userId, ycId, parent]).toEqual([3, SID, 4, null, null]);
     expect(hash).toMatch(/^[a-f0-9]{64}$/);
     expect(JSON.parse(steps)[0].kind).toBe('create');
-    expect(JSON.parse(overlay)).toMatchObject({kind:'create',client:{localId:17}});
+    expect(JSON.parse(overlay)).toMatchObject({kind:'create',localCashback:{},client:{localId:17}});
+  });
+  test('validated local payment hands the parent, profile and final prices to cashback once', async () => {
+    const settle = jest.spyOn(require('./services/journal/cashback'),'settle').mockResolvedValue();
+    try {
+      state.row = {id:5,status:'queued',yclients_record_id:null,steps:[],overlay:{
+        kind:'create',localVisit:true,localCashback:{},client:{localId:17},attendance:0,
+        date:CREATE.date,time:CREATE.time,staffId:5,duration:60,services:[{id:-9,cost:3000}],
+      }};
+      const body = {recordId:-5,payments:[pay('account',10,3000,{confirmArrival:true})]};
+      await s.enqueue(3,4,parse(body));
+      await s.enqueue(3,4,parse(body));
+      expect(settle).toHaveBeenCalledTimes(1);
+      expect(settle).toHaveBeenCalledWith(expect.any(Function),3,5,expect.objectContaining({
+        clientId:17,attendance:1,services:[expect.objectContaining({id:-9})],
+        options:expect.objectContaining({summary:expect.objectContaining({total:3000,paidQueued:3000,due:0})}),
+      }));
+    } finally { settle.mockRestore(); }
   });
   test('existing record keeps its id', async () => {
     expect(await s.enqueue(3, 4, parse({ recordId: 42, status: 'confirm' }))).toEqual({ outboxId: 7, recordId: 42, status: 'queued' });

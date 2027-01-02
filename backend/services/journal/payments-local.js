@@ -13,7 +13,7 @@ const certificateVisit = require('../certificate-visit');
 
 // Локальные оплаты входят в основной баланс только при открытом бонусном журнале.
 const local = require('../local-balance');
-const CARD_COLS = `id, local_card_at, yclients_card_id, ${local.columns}`;
+const CARD_COLS = `id, local_card_at, yclients_card_id, total_spent, (SELECT levels FROM loyalty_settings WHERE salon_id=clients.salon_id) AS levels, ${local.columns}`;
 
 const kop = v => Math.round((Number(v) || 0) * 100);
 const rub = c => c / 100;
@@ -167,8 +167,8 @@ function localOptions({ recordId, record, ledger, queued, accounts, card, bonusP
     const spendable = ledgerNow != null ? ledgerNow : balance - Math.max(0, bonusQueued);
     const already = paid.filter(p => p.method === 'loyalty_card').reduce((n, p) => n + kop(p.amount), 0)
       + qPays.filter(x => x.method === 'loyalty_card').reduce((n, x) => n + kop(x.amount), 0);
-    const pct = Number(bonusPercent);
-    const cap = pct > 0 ? Math.floor(total * pct / 100) - already : Infinity;
+    const pct = Number(card.maxRedemptionPct ?? bonusPercent);
+    const cap = card.maxRedemptionPct != null || pct > 0 ? Math.floor(total * pct / 100) - already : Infinity;
     const limit = Math.max(0, Math.min(spendable, due, cap));
     methods.push({
       method: 'loyalty_card', id: Number(card.id), title: 'Бонусы', cash: false, available: limit > 0, limit: rub(limit),
@@ -208,7 +208,10 @@ async function cardBy(sql, args) {
   const balance = local.balance(row);
   if (balance == null || (!row.yclients_card_id && !row.local_card_at && !balance)) return null;
   const ledger = bonusLedger.isPrimary() && row.ledger_open ? balance : null;
-  return { id: row.yclients_card_id ?? row.id, balance, ledger };
+  const level = require('../local-loyalty').levelFor(Number(row.total_spent),row.levels);
+  const maxRedemptionPct = Number(level?.maxRedemptionPct ?? 30);
+  return { id: row.yclients_card_id ?? row.id, balance, ledger,
+    maxRedemptionPct: maxRedemptionPct >= 0 && maxRedemptionPct <= 100 ? maxRedemptionPct : 0 };
 }
 
 async function cardForClient(salonId, client) {
@@ -224,10 +227,10 @@ async function cardForClient(salonId, client) {
 
 async function references(salonId) {
   const defaults = require('../finance-payment-defaults');
-  const [accounts, bonusPercent, settings] = await Promise.all([
-    reference.getReference(salonId, 'accounts'), reference.getBonusPercent(salonId), defaults.getVisit(salonId),
+  const [accounts, settings] = await Promise.all([
+    reference.getReference(salonId, 'accounts'), defaults.getVisit(salonId),
   ]);
-  return { accounts: defaults.visitRules(accounts, settings), bonusPercent };
+  return { accounts: defaults.visitRules(accounts, settings) };
 }
 
 // Inputs of localOptions for an existing (positive) or queued (negative) record.

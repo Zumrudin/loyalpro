@@ -56,7 +56,7 @@ function certificateView(c, todayKey) {
   };
 }
 
-const HISTORY_SQL = `SELECT yclients_card_id, txn_date, created_at, amount, title, type FROM loyalty_card_transactions
+const HISTORY_SQL = `SELECT yclients_card_id, txn_date, created_at, amount, title, type FROM ${require('../local-balance').history} h
   WHERE salon_id=$1 AND client_id=$2 ORDER BY COALESCE(txn_date, created_at) DESC NULLS LAST, id DESC LIMIT ${HISTORY_LIMIT}`;
 const LINKED_CARD_SQL = 'SELECT yclients_card_id FROM clients WHERE salon_id=$1 AND id=$2';
 
@@ -65,7 +65,7 @@ const LINKED_CARD_SQL = 'SELECT yclients_card_id FROM clients WHERE salon_id=$1 
 function historyFor(card, rows, linkedCardId) {
   return rows.filter(r => r.yclients_card_id != null
     ? Number(r.yclients_card_id) === card.id
-    : linkedCardId != null && card.id === Number(linkedCardId))
+    : linkedCardId == null ? card.id == null : card.id === Number(linkedCardId))
     .map(r => {
       const at = r.txn_date || r.created_at;
       return { date: at ? mskToday(new Date(at)) : null, title: String(r.title || (Number(r.amount) >= 0 ? 'Начисление' : 'Списание')), amount: Number(r.amount) || 0 };
@@ -81,7 +81,7 @@ async function load(salonId, query = {}, deps = {}) {
   if (client) {
     try {
       const linked = await db.oneOrNone(LINKED_CARD_SQL, [salonId, client.id]);
-      if (linked?.yclients_card_id != null || client.bonus_balance != null) {
+      if (client.bonus_balance != null) {
         const card = cardView({ id: linked?.yclients_card_id, balance: client.bonus_balance,
           visits_count: client.visits_count }, linked?.yclients_card_id);
         card.history = historyFor(card, await db.any(HISTORY_SQL, [salonId, client.id]), linked?.yclients_card_id);

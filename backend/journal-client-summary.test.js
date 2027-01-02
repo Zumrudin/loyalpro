@@ -62,10 +62,10 @@ test('ledger flag on but no opening balance → local balance', async () => {
   config.BONUS_LEDGER_PRIMARY = true; setup({ client: { ...CLIENT, ledger_open: false } });
   expect(await cs.summary(3, { ycClientId: '555' })).toMatchObject({ bonusBalance: 700, bonusesSource: 'card' });
 });
-test('duplicate cards: the card with a reading wins in ORDER BY; exact phone forms passed', async () => {
+test('duplicate cards: prefer a registered card over a stale external reading in ORDER BY; exact phone forms passed', async () => {
   await cs.summary(3, { phone: '9200255591' });
   const call = db.oneOrNone.mock.calls.find(c => /FROM clients/.test(c[0]));
-  expect(call[0].replace(/\s+/g, ' ')).toMatch(/ORDER BY \(\$2::bigint IS NOT NULL AND yclients_client_id=\$2\) DESC, \(yclients_card_balance IS NOT NULL\) DESC, \(yclients_client_id IS NOT NULL\) DESC, id/);
+  expect(call[0].replace(/\s+/g, ' ')).toMatch(/ORDER BY \(\$2::bigint IS NOT NULL AND yclients_client_id=\$2\) DESC, \(local_card_at IS NOT NULL OR yclients_card_id IS NOT NULL\) DESC, \(yclients_client_id IS NOT NULL\) DESC, id/);
   expect(call[1][2]).toEqual(['79200255591', '+79200255591', '89200255591']);
 });
 test('known yc id: record queries by id only, no phone scans; counters from freshest changed record', async () => {

@@ -27,7 +27,7 @@ const SEG_MAP = Object.fromEntries(SEGMENT_DEFS.map(s => [s.key, s]));
 const SEG_CLIENTS_SQL = `
   SELECT
     c.id, c.yclients_client_id, c.name, c.phone, c.email,
-    c.visits_count, c.total_spent, c.bonus_balance, c.loyalty_level, c.last_visit_at,
+    c.visits_count, c.total_spent, ${require('./local-balance').sql()} AS bonus_balance, c.loyalty_level, c.last_visit_at,
     cs.days_since_visit, cs.zone
   FROM client_segments cs
   JOIN clients c ON c.id = cs.client_id AND c.salon_id = cs.salon_id

@@ -18,7 +18,7 @@ function renderLvlEditor() {
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
         <div><label class="fl" style="font-size:10px">Мин. покупки ₽</label><input type="number" value="${l.minSpent || 0}" id="lm_${i}"></div>
         <div><label class="fl" style="font-size:10px">Кэшбэк %</label><input type="number" value="${l.cashback || 0}" id="lc_${i}"></div>
-        <div><label class="fl" style="font-size:10px">Макс. списание %</label><input type="number" value="${l.maxRedemptionPct || 30}" id="lx_${i}"></div>
+        <div><label class="fl" style="font-size:10px">Макс. списание %</label><input type="number" value="${l.maxRedemptionPct ?? 30}" id="lx_${i}"></div>
       </div>
     </div>`).join('');
 }
@@ -29,7 +29,7 @@ function populateLsForm() {
   s('ls-exp',        lsData.bonus_expiry_days || 0);
   s('ls-bd-on',      lsData.birthday_enabled !== false);
   s('ls-bd-bonus',   lsData.birthday_bonus || 500);
-  s('ls-bd-days',    lsData.birthday_days_before || 3);
+  s('ls-bd-days',    lsData.birthday_days_before ?? 3);
   s('ls-ref-on',     lsData.referral_enabled !== false);
   s('ls-ref-s',      lsData.referral_bonus_sender || 200);
   s('ls-ref-r',      lsData.referral_bonus_receiver || 150);
@@ -52,11 +52,11 @@ async function loadSvcCb() {
   try {
     if (!ycSvcs.length) ycSvcs = await api('GET', '/api/loyalty-services');
     const sv  = lsData.service_cashback || {};
-    const def = (lsData.levels?.[0]?.cashback) || 5;
-    el.innerHTML = ycSvcs.slice(0, 40).map(s => `
+    const def = lsData.levels?.[0]?.cashback ?? 5;
+    el.innerHTML = ycSvcs.map(s => `
       <div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--bd)">
         <div style="flex:1;font-size:13px">${esc(s.title)}</div>
-        <input type="number" value="${sv[s.id] || def}" min="0" max="50" style="width:65px" id="sc_${s.id}">
+        <input type="number" value="${escAttr(String(sv[s.id] ?? ''))}" placeholder="${Number(def)}" min="0" max="100"  style="width:65px" id="sc_${s.id}">
         <span style="font-size:12px;color:var(--t3)">%</span>
       </div>`).join('');
   } catch(e) { el.innerHTML = `<div class="empty" style="color:var(--danger)">${esc(e.message)}</div>`; }
@@ -97,18 +97,24 @@ async function saveLs() {
   const levels = (lsData.levels || []).map((l, i) => ({...l,
     emoji:           document.getElementById('le_' + i)?.value || l.emoji,
     name:            document.getElementById('ln_' + i)?.value || l.name,
-    minSpent:        parseInt(document.getElementById('lm_' + i)?.value) || l.minSpent,
-    cashback:        parseInt(document.getElementById('lc_' + i)?.value) || l.cashback,
-    maxRedemptionPct:parseInt(document.getElementById('lx_' + i)?.value) || l.maxRedemptionPct,
+    minSpent:        document.getElementById('lm_' + i)?.valueAsNumber ?? l.minSpent,
+    cashback:        document.getElementById('lc_' + i)?.valueAsNumber ?? l.cashback,
+    maxRedemptionPct:document.getElementById('lx_' + i)?.valueAsNumber ?? l.maxRedemptionPct,
   }));
-  const sc = {}; ycSvcs.forEach(s => { const e = document.getElementById('sc_' + s.id); if (e) sc[s.id] = parseInt(e.value) || 5; });
+  const sc = {...lsData.service_cashback};
+  ycSvcs.forEach(s => {
+    const input = document.getElementById('sc_' + s.id);
+    if (!input) return;
+    if (input.value === '') delete sc[s.id];
+    else sc[s.id] = input.valueAsNumber;
+  });
   const g = id => document.getElementById(id);
   const payload = {
     levels, service_cashback: sc,
     bonuses_enabled:          g('ls-bonuses-on')?.checked !== false,
     birthday_enabled:         g('ls-bd-on')?.checked,
     birthday_bonus:           parseInt(g('ls-bd-bonus')?.value) || 500,
-    birthday_days_before:     parseInt(g('ls-bd-days')?.value) || 3,
+    birthday_days_before:     g('ls-bd-days')?.valueAsNumber ?? 3,
     referral_enabled:         g('ls-ref-on')?.checked,
     referral_bonus_sender:    parseInt(g('ls-ref-s')?.value) || 200,
     referral_bonus_receiver:  parseInt(g('ls-ref-r')?.value) || 150,
