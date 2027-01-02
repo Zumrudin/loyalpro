@@ -1,9 +1,12 @@
 'use strict';
 
 // With an opening entry the primary ledger already includes local payments.
-// Otherwise the client balance is the base for confirmed journal movements.
+// bonus_balance is an integer. Retain only the rounding difference from the
+// last local card snapshot so later integer adjustments remain authoritative.
 const movements = `
-  (SELECT COALESCE(SUM(f.amount),0) FROM finance_operations f
+  CASE WHEN clients.yclients_card_id IS NULL THEN 0
+       ELSE COALESCE(clients.yclients_card_balance - round(clients.yclients_card_balance),0) END
+  + (SELECT COALESCE(SUM(f.amount),0) FROM finance_operations f
     JOIN journal_outbox o ON o.id=f.outbox_id AND o.salon_id=f.salon_id
     WHERE f.salon_id=clients.salon_id AND f.client_id=clients.id AND f.method='bonus'
       AND f.status='confirmed' AND o.overlay->>'localVisit'='true') AS local_bonus_delta,

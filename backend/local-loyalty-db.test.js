@@ -71,6 +71,15 @@ const socket = process.env.LOCAL_LOYALTY_PG_SOCKET;
     const result = await pg.query('SELECT bonus_balance FROM clients WHERE salon_id=$1 AND id=$2',[salonId,id]);
     expect(result.rows[0].bonus_balance).toBe(20);
   });
+  test.each([['19.50',20],['20.25',20]])('retains the fractional opening balance %s after local adjustments',async (opening, rounded) => {
+    const {lookup} = require('./services/local-loyalty');
+    await pg.query(`INSERT INTO clients(salon_id,name,phone,bonus_balance,yclients_card_id,yclients_card_balance)
+      VALUES ($1,'Test',$2,$3,11,$4)`,[salonId,contact,rounded,opening]);
+    const read = () => lookup(salonId,contact,pg.query.bind(pg));
+    expect((await read()).bonus_balance).toBe(Number(opening));
+    await pg.query('UPDATE clients SET bonus_balance=bonus_balance+10 WHERE salon_id=$1',[salonId]);
+    expect((await read()).bonus_balance).toBe(Number(opening)+10);
+  });
   test('uncertain external grant is never replayed',async () => {
     await store.saveRegistration(contact,{stage:'bonus_sending'});
     expect(await crm.register(contact,'Test','2000-01-01')).toEqual({stage:'review'});

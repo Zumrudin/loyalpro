@@ -46,7 +46,7 @@ isolated.each([false, true])('manual bonuses on PostgreSQL, primary=%s', primary
     await pg.query(`CREATE SCHEMA ${schema};
       CREATE TABLE salons(id int PRIMARY KEY);
       CREATE TABLE clients(id int PRIMARY KEY, salon_id int, bonus_balance int, yclients_client_id bigint,
-        yclients_card_id bigint, updated_at timestamptz);
+        yclients_card_id bigint, updated_at timestamptz, yclients_card_balance numeric);
       CREATE TABLE loyalty_card_transactions(id serial PRIMARY KEY, salon_id int, client_id int,
         yclients_card_id bigint, type text, amount numeric, balance_after numeric, title text,
         txn_date timestamptz, created_at timestamptz, record_id bigint, CHECK (amount <> -13));
