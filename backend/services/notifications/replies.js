@@ -142,6 +142,36 @@ async function lastJob(salonId, phoneKey, type, hours) {
     [salonId, phoneKey, type, hours]);
 }
 
+// У скрытого номера нет общей привязки к карте. Разрешаем только ответ на
+// конкретное сообщение этого аккаунта, не меняя телефон и ключ диалога.
+async function telegramReminder(salonId, msg) {
+  const rows = await db.any(
+    `WITH last_out AS (
+       SELECT external_message_id, customer_id, chat_id, authored_by, provider, channel, text, msg_ts
+         FROM chatpush_messages
+        WHERE salon_id = $1 AND ${DIALOG_KEY_SQL} = $2 AND direction = 'outgoing'
+        ORDER BY ${MSG_TS_SQL} DESC, id DESC LIMIT 1
+     )
+     SELECT j.id, j.yclients_record_id, j.client_id, j.phone, j.visit_datetime, j.meta,
+            j.rendered_text, j.sent_at, m.text AS letter
+       FROM last_out m
+       JOIN messenger_accounts a ON a.salon_id = $1 AND a.id = $3 AND a.id = m.customer_id
+         AND a.provider = 'gateway' AND a.channel = 'tdlib' AND a.status = 'active'
+       JOIN notification_jobs j ON j.salon_id = a.salon_id AND j.account_id = a.id::text
+         AND j.channel_used = 'tdlib' AND j.event_source = 'loyalpro'
+       JOIN gateway_deliveries d ON d.account_id = a.id
+         AND d.id = substring(j.delivery_id FROM '^g([0-9]+)$')::bigint
+         AND d.chat_id = $2::text::bigint AND d.phone = j.phone AND d.status_id IN (2,3,4)
+      WHERE m.provider = 'gateway' AND m.channel = 'tdlib' AND m.authored_by = 'system'
+        AND m.chat_id = $2 AND m.external_message_id = m.chat_id || ':' || d.tdlib_message_id
+        AND m.msg_ts <= $4 AND ($5::text IS NULL OR m.external_message_id = $5)
+        AND j.trigger_type = 'visit_reminder' AND j.status = 'sent' AND j.yclients_record_id <> 0
+        AND j.sent_at > NOW() - make_interval(hours => $6)
+      LIMIT 2`,
+    [salonId, msg.chatId, msg.customerId, msg.timestamp, msg.replyToMessageId || null, CONFIRM_WINDOW_H]);
+  return rows.length === 1 ? rows[0] : null;
+}
+
 /** Атомарный захват job'а. true — этот ответ первый; false — job уже обработан (повтор/параллельный вебхук). */
 async function claim(salonId, jobId) {
   const r = await db.query(
@@ -222,9 +252,9 @@ async function staleReminder(salonId, job) {
   return null;
 }
 
-async function handleConfirmation(salonId, msg, cfg, phoneKey, last) {
+async function handleConfirmation(salonId, msg, cfg, phoneKey, last, matchedJob) {
   if (cfg.event_source !== 'loyalpro') return NOT_HANDLED;
-  const job = await lastJob(salonId, phoneKey, 'visit_reminder', CONFIRM_WINDOW_H);
+  const job = matchedJob || await lastJob(salonId, phoneKey, 'visit_reminder', CONFIRM_WINDOW_H);
   if (job && cfg.source_version && await require('./label-opt-out').isBlocked(salonId,job.yclients_record_id)) return NOT_HANDLED;
   if (!job || !(job.meta && job.meta.askConfirmation)) return NOT_HANDLED;
   if (!isOurLetter(last, job)) {
@@ -312,13 +342,23 @@ async function handleIncoming(salonId, msg) {
     if (groupChat.isGroupMessage(msg)) return NOT_HANDLED;
     const text = typeof msg.text === 'string' ? msg.text.trim() : '';
     const phoneKey = normalizePhoneKey(msg.phone);
-    if (!text || !phoneKey) return NOT_HANDLED;
+    if (!text) return NOT_HANDLED;
     // Дешёвые чистые проверки — ДО любого обращения к БД: сюда попадает КАЖДОЕ входящее салона, а
     // подтверждением или оценкой бывают единицы.
     const confirming = isPureConfirmation(text);
     const rating = confirming ? null : parseRating(text);
     if (!confirming && rating == null) return NOT_HANDLED;
+    if (!phoneKey && (!confirming || msg.phone?.trim() || msg.provider !== 'gateway' ||
+        msg.channel !== 'tdlib' || !/^[1-9]\d{0,15}$/.test(msg.chatId) ||
+        !msg.customerId || !msg.timestamp)) return NOT_HANDLED;
     const cfg = await settingsSvc.getSettings(salonId, { fresh:true });
+    if (!phoneKey) {
+      if (cfg?.event_source !== 'loyalpro' || !['live', 'shadow'].includes(cfg.mode)) return NOT_HANDLED;
+      const job = await telegramReminder(salonId, msg);
+      if (!job?.phone || !isReminder(job.letter)) return NOT_HANDLED;
+      if (cfg.mode === 'shadow' && !settingsSvc.isPilotPhone(cfg, job.phone)) return NOT_HANDLED;
+      return await handleConfirmation(salonId, msg, cfg, job.phone, { text: job.letter }, job);
+    }
     // live — все; shadow — только пилотные номера (им письма реально уходят, см. worker.js); off — никто.
     const live = !!cfg && (cfg.mode === 'live' || (cfg.mode === 'shadow' && settingsSvc.isPilotPhone(cfg, phoneKey)));
     if (!live) return NOT_HANDLED;

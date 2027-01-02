@@ -128,6 +128,7 @@ test('/gateway: салон резолвится strict ДО ответа, provid
   await handle({ baseUrl: '/gateway', query: { key: 'gwsecret' }, body: flatBody(9) }, res);
 
   expect(accounts.resolveSalon).toHaveBeenCalledWith('gateway', 9, { strict: true });
+  expect(notifyReplies.handleIncoming).toHaveBeenCalledWith(3, expect.objectContaining({ provider: 'gateway', customerId: 9 }));
   expect(accounts.resolveSalon.mock.invocationCallOrder[0]).toBeLessThan(res.json.mock.invocationCallOrder[0]);
   expect(res.json).toHaveBeenCalledWith({ ok: true });
 

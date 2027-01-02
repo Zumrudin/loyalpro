@@ -343,7 +343,7 @@ router.post('/webhook', async (req, res) => {
     let notifyHandled = false;
     if (storedNew && salonId && msg && msg.direction === 'incoming') {
       try {
-        const r = await notifyReplies.handleIncoming(salonId, msg);
+        const r = await notifyReplies.handleIncoming(salonId, { ...msg, provider, customerId });
         notifyHandled = !!(r && r.handled);
         if (notifyHandled) logger.info(`notify reply: ${r.kind}${r.rating ? ' ' + r.rating : ''} — Мила не вызывается`);
       } catch (e) {

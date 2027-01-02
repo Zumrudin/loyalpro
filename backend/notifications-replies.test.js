@@ -971,3 +971,48 @@ describe('fail-open: любой сбой → ход уходит Миле, ис�
     nothingTouched();
   });
 });
+
+describe('Telegram без номера — только конкретная доставка напоминания', () => {
+  const hidden = { phone: null, provider: 'gateway', customerId: 3, timestamp: SENT_SEC + 60 };
+  const job = { ...REM_JOB, phone: KEY, letter: REMINDER };
+  test('подтверждает визит и отвечает по chatId без раскрытия номера', async () => {
+    setup();
+    db.any.mockResolvedValue([job]);
+    const incoming = msg('Да', hidden);
+    expect(await replies.handleIncoming(7, incoming)).toEqual({ handled: true, kind: 'confirmed' });
+    expect(db.any).toHaveBeenCalledWith(expect.stringContaining('gateway_deliveries'),
+      [7, '123', 3, SENT_SEC + 60, null, 48]);
+    expect(booking.confirm).toHaveBeenCalledWith(7, job);
+    expect(incoming.phone).toBeNull();
+    expect(transport.sendMessage.mock.calls[0][1].tdlib_user_id).toBe('123');
+    expect(transport.sendMessage.mock.calls[0][1]).not.toHaveProperty('phone');
+  });
+  test.each([[], [job, job], [{ ...job, letter: REMINDER + '!' }], [{ ...job, meta: {} }]])(
+    'нет однозначного совпадения или запроса подтверждения %#', async (...rows) => {
+    setup();
+    db.any.mockResolvedValue(rows);
+    expect(await replies.handleIncoming(7, msg('Да', hidden))).toEqual({ handled: false });
+    nothingTouched();
+  });
+  test.each([{ provider: 'chatpush' }, { channel: 'max' }, { customerId: null }, { chatId: '-1' }])(
+    'неподходящий канал или адресат %#', async over => {
+      setup();
+      db.any.mockResolvedValue([job]);
+      expect(await replies.handleIncoming(7, msg('Да', { ...hidden, ...over }))).toEqual({ handled: false });
+      expect(db.any).not.toHaveBeenCalled();
+      nothingTouched();
+    });
+  test.each([{ state: { deleted: true } }, { context: { hit: 1 } }, { mode: 'shadow' }, { mode: 'off' }])(
+    'отмена, живой диалог и ограничения режима сохраняются %#', async options => {
+      setup(options);
+      db.any.mockResolvedValue([job]);
+      expect(await replies.handleIncoming(7, msg('Да', hidden))).toEqual({ handled: false });
+      nothingTouched();
+    });
+  test('повтор не меняет запись и не шлёт вторую отбивку', async () => {
+    setup({ capture: 0 });
+    db.any.mockResolvedValue([job]);
+    expect(await replies.handleIncoming(7, msg('Да', hidden))).toEqual({ handled: true, kind: 'duplicate' });
+    nothingTouched();
+  });
+});
